@@ -1,0 +1,13 @@
+[package]
+name = "jouleon-io"
+description = "Jouleon project file format (.jouleon) and import/export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+jouleon-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
