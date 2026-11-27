@@ -1,0 +1,3 @@
+# Byte-exact round-trip tests compare against these files; keep LF on every platform
+# (Windows checkouts with core.autocrlf would otherwise turn them into CRLF).
+* text eol=lf
