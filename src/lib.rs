@@ -4,25 +4,33 @@
 //! `project.json` plus binary results later. Every file carries an integer `format_version`;
 //! older versions are migrated on load, newer ones are rejected with a clear error.
 //!
-//! The schema of the current version ([`FORMAT_VERSION`] = 2) and the migration history are
+//! The schema of the current version ([`FORMAT_VERSION`] = 3) and the migration history are
 //! documented in `crates/jouleon-io/SCHEMA.md`. This crate only stores data: it holds no
 //! physics and checks only structure (finite numbers, unique and resolvable ids), never
 //! physical validity, which `jouleon-core` checks when it calculates.
+//!
+//! [`evaluate`] runs the study of a project: it resolves the parts in `jouleon-library`, maps
+//! the thermal setup to `jouleon-core` types and calls the core's coupled loss functions. It
+//! only maps data; every formula lives in `jouleon-core`.
 
+mod evaluate;
 mod v1;
+mod v2;
+
+pub use evaluate::{evaluate, DeviceResult, ProjectResult};
 
 use jouleon_core::thermal::{Cauer, Foster};
-use jouleon_core::topology::BuckOperatingPoint;
+use jouleon_core::topology::{B6OperatingPoint, BuckOperatingPoint, HalfBridgeOperatingPoint};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Current project format version, written by [`Project::to_json`].
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 
 /// Oldest project format version that [`Project::from_json`] can still open (and migrate).
 pub const OLDEST_SUPPORTED_VERSION: u32 = 1;
 
-/// A Jouleon project (format version 2).
+/// A Jouleon project (format version 3).
 ///
 /// The format version is not a field: it is written by [`Project::to_json`] and checked by
 /// [`Project::from_json`].
@@ -138,8 +146,10 @@ pub enum ThermalSetup {
     },
 }
 
-/// The kind of study in a project. New topologies (half-bridge, B6) are added as new
-/// variants in a later format version.
+/// The kind of study in a project.
+// A project holds exactly one study, so the size of the B6 variant (12 ids inline) does not
+// matter; boxing it would only complicate construction and pattern matching.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Study {
@@ -151,6 +161,30 @@ pub enum Study {
         high_side: String,
         /// [`PartRef::id`] of the low-side switch.
         low_side: String,
+    },
+    /// Synchronous DC-DC half bridge (MOSFET leg), simulation mode 1. Since format version 3.
+    HalfBridge {
+        /// Operating point (SI units, see [`HalfBridgeOperatingPoint`]).
+        operating_point: HalfBridgeOperatingPoint,
+        /// [`PartRef::id`] of the high-side switch (kind `mosfet`).
+        high_side: String,
+        /// [`PartRef::id`] of the low-side switch (kind `mosfet`).
+        low_side: String,
+    },
+    /// Three-phase B6 inverter with sine PWM (IGBT + antiparallel diode per position),
+    /// simulation mode 1. Since format version 3.
+    ///
+    /// Position order of both arrays (the order of `jouleon_core`'s B6 heat sink):
+    /// a upper, a lower, b upper, b lower, c upper, c lower. The core model assumes identical
+    /// devices, so all six IGBT placements (and all six diode placements) must use the same
+    /// library part when the project is evaluated.
+    B6 {
+        /// Operating point (SI units, see [`B6OperatingPoint`]).
+        operating_point: B6OperatingPoint,
+        /// [`PartRef::id`]s of the six IGBTs (kind `igbt`), in position order.
+        igbts: [String; 6],
+        /// [`PartRef::id`]s of the six antiparallel diodes (kind `diode`), in position order.
+        diodes: [String; 6],
     },
 }
 
@@ -165,8 +199,15 @@ pub enum IoError {
     /// newer Jouleon) or older than [`OLDEST_SUPPORTED_VERSION`].
     UnsupportedVersion(u64),
     /// The project is well-formed JSON but inconsistent (e.g. a dangling part id or a
-    /// non-finite number); the text says where.
+    /// non-finite number); the text says where. [`evaluate`] also uses it for a project that
+    /// cannot be evaluated as stored (unknown library id, part kind mismatch, missing thermal
+    /// entry).
     Invalid(String),
+    /// [`evaluate`]: the project is valid but asks for a combination that `jouleon-core` does
+    /// not offer yet (e.g. a buck on a shared heat sink); the text says which.
+    Unsupported(String),
+    /// [`evaluate`]: `jouleon-core` rejected the inputs or did not converge.
+    Calculation(jouleon_core::Error),
 }
 
 impl std::fmt::Display for IoError {
@@ -187,6 +228,8 @@ impl std::fmt::Display for IoError {
                  {OLDEST_SUPPORTED_VERSION} to {FORMAT_VERSION})"
             ),
             IoError::Invalid(msg) => write!(f, "invalid project: {msg}"),
+            IoError::Unsupported(msg) => write!(f, "not supported: {msg}"),
+            IoError::Calculation(e) => write!(f, "calculation failed: {e}"),
         }
     }
 }
@@ -195,6 +238,7 @@ impl std::error::Error for IoError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             IoError::Json(e) => Some(e),
+            IoError::Calculation(e) => Some(e),
             _ => None,
         }
     }
@@ -239,8 +283,11 @@ impl Project {
             .and_then(|v| v.as_u64())
             .ok_or(IoError::MissingVersion)?;
         let project = match version {
-            1 => serde_json::from_value::<v1::ProjectV1>(value)?.migrate(),
-            2 => serde_json::from_value::<Project>(value)?,
+            1 => serde_json::from_value::<v1::ProjectV1>(value)?
+                .migrate()
+                .migrate(),
+            2 => serde_json::from_value::<v2::ProjectV2>(value)?.migrate(),
+            3 => serde_json::from_value::<Project>(value)?,
             v => return Err(IoError::UnsupportedVersion(v)),
         };
         project.validate()?;
@@ -314,24 +361,83 @@ impl Project {
             }
         }
 
-        match &self.study {
+        // (field name, value) of every operating-point number and (field path, part id) of
+        // every part reference of the study.
+        type StudyFields<'a> = (Vec<(&'static str, f64)>, Vec<(String, &'a String)>);
+        let (numbers, ids): StudyFields = match &self.study {
             Study::Buck {
                 operating_point: op,
                 high_side,
                 low_side,
-            } => {
-                for (name, x) in [
+            } => (
+                vec![
                     ("v_in", op.v_in),
                     ("v_out", op.v_out),
                     ("i_out", op.i_out),
                     ("i_ripple", op.i_ripple),
                     ("f_sw", op.f_sw),
-                ] {
-                    finite(&format!("study.operating_point.{name}"), x)?;
+                ],
+                vec![
+                    ("study.high_side".into(), high_side),
+                    ("study.low_side".into(), low_side),
+                ],
+            ),
+            Study::HalfBridge {
+                operating_point: op,
+                high_side,
+                low_side,
+            } => (
+                vec![
+                    ("v_dc", op.v_dc),
+                    ("v_out", op.v_out),
+                    ("i_l_avg", op.i_l_avg),
+                    ("i_ripple", op.i_ripple),
+                    ("f_sw", op.f_sw),
+                ],
+                vec![
+                    ("study.high_side".into(), high_side),
+                    ("study.low_side".into(), low_side),
+                ],
+            ),
+            Study::B6 {
+                operating_point: op,
+                igbts,
+                diodes,
+            } => {
+                let ids: Vec<(String, &String)> = igbts
+                    .iter()
+                    .enumerate()
+                    .map(|(k, id)| (format!("study.igbts[{k}]"), id))
+                    .chain(
+                        diodes
+                            .iter()
+                            .enumerate()
+                            .map(|(k, id)| (format!("study.diodes[{k}]"), id)),
+                    )
+                    .collect();
+                // Each of the 12 positions is its own device on the heat sink.
+                for (k, (field, id)) in ids.iter().enumerate() {
+                    if ids[..k].iter().any(|(_, other)| other == id) {
+                        return invalid(format!("{field}: part \"{id}\" is used twice"));
+                    }
                 }
-                resolve("study.high_side", high_side)?;
-                resolve("study.low_side", low_side)?;
+                (
+                    vec![
+                        ("v_dc", op.v_dc),
+                        ("i_peak", op.i_peak),
+                        ("m", op.m),
+                        ("cos_phi", op.cos_phi),
+                        ("f_sw", op.f_sw),
+                    ],
+                    ids,
+                )
             }
+        };
+        for (name, x) in numbers {
+            finite(&format!("study.operating_point.{name}"), x)?;
+        }
+        for (field, id) in ids {
+            resolve(&field, id)?;
         }
         Ok(())
     }
@@ -436,7 +542,7 @@ mod tests {
     fn round_trip_is_lossless() {
         let p = full_project();
         let s = p.to_json().unwrap();
-        assert!(s.trim_start().starts_with("{\n  \"format_version\": 2,"));
+        assert!(s.trim_start().starts_with("{\n  \"format_version\": 3,"));
         let q = Project::from_json(&s).unwrap();
         assert_eq!(q, p);
         // Writing again gives the identical text.
@@ -459,21 +565,21 @@ mod tests {
         assert_eq!(Project::from_json(&p.to_json().unwrap()).unwrap(), p);
     }
 
-    fn v2_text() -> String {
+    fn v3_text() -> String {
         full_project().to_json().unwrap()
     }
 
     fn edit(f: impl FnOnce(&mut Value)) -> String {
-        let mut v: Value = serde_json::from_str(&v2_text()).unwrap();
+        let mut v: Value = serde_json::from_str(&v3_text()).unwrap();
         f(&mut v);
         v.to_string()
     }
 
     #[test]
     fn newer_version_is_rejected_with_clear_message() {
-        let s = edit(|v| v["format_version"] = 3.into());
+        let s = edit(|v| v["format_version"] = 4.into());
         let e = Project::from_json(&s).unwrap_err();
-        assert!(matches!(e, IoError::UnsupportedVersion(3)));
+        assert!(matches!(e, IoError::UnsupportedVersion(4)));
         assert!(e.to_string().contains("newer"), "{e}");
         assert!(e.to_string().contains("update Jouleon"), "{e}");
     }
@@ -569,7 +675,10 @@ mod tests {
         let mut p = full_project();
         let Study::Buck {
             operating_point, ..
-        } = &mut p.study;
+        } = &mut p.study
+        else {
+            unreachable!()
+        };
         operating_point.f_sw = f64::INFINITY;
         assert!(matches!(p.to_json(), Err(IoError::Invalid(_))));
 
@@ -587,7 +696,7 @@ mod tests {
 
     #[test]
     fn malformed_input_does_not_panic() {
-        let text = v2_text();
+        let text = v3_text();
         // Every prefix of a valid file (truncation) must give an error, never a panic.
         for (k, _) in text.char_indices() {
             assert!(Project::from_json(&text[..k]).is_err());

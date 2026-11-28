@@ -1,6 +1,6 @@
 //! Migration tests: stored files of older format versions must keep opening.
 //!
-//! The expected v2 projects are written out by hand from the documented migration rules in
+//! The expected (current-version) projects are written out by hand from the documented migration rules in
 //! `SCHEMA.md`, not produced by the migration code under test.
 
 use jouleon_core::topology::BuckOperatingPoint;
@@ -123,6 +123,35 @@ fn stored_v2_file_opens_and_writes_back_identically() {
         ..expected_v2_from_v1_buck()
     };
     assert_eq!(p, expected);
-    // The stored text is exactly what the writer produces (stable, canonical output).
-    assert_eq!(p.to_json().unwrap(), V2_SHARED.trim_end());
+    // v2 → v3 changes nothing but the version: the writer produces the stored text with only
+    // the version number replaced (stable, canonical output).
+    let v3_text = V2_SHARED.replacen("\"format_version\": 2,", "\"format_version\": 3,", 1);
+    assert_eq!(p.to_json().unwrap(), v3_text.trim_end());
+}
+
+#[test]
+fn stored_v1_file_migrates_through_v2_to_the_current_version() {
+    assert_eq!(FORMAT_VERSION, 3);
+    let p = Project::from_json(V1_BUCK).unwrap();
+    let s = p.to_json().unwrap();
+    assert!(s.starts_with("{\n  \"format_version\": 3,"));
+    assert_eq!(p, expected_v2_from_v1_buck());
+}
+
+#[test]
+fn v3_study_types_are_rejected_in_a_v2_file() {
+    // Version 2 knew only the buck study; a half bridge or B6 in a v2 file is a schema error.
+    for study in [
+        r#"{"type": "half_bridge", "operating_point": {"v_dc": 800.0, "v_out": 400.0,
+            "i_l_avg": 20.0, "i_ripple": 8.0, "f_sw": 50000.0},
+            "high_side": "high_side", "low_side": "low_side"}"#,
+        r#"{"type": "b6"}"#,
+    ] {
+        let mut v: serde_json::Value = serde_json::from_str(V2_SHARED).unwrap();
+        v["study"] = serde_json::from_str(study).unwrap();
+        assert!(matches!(
+            Project::from_json(&v.to_string()),
+            Err(jouleon_io::IoError::Json(_))
+        ));
+    }
 }

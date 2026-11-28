@@ -1,4 +1,4 @@
-//! Format version 1 (phase 0) and its migration to version 2.
+//! Format version 1 (phase 0) and its migration to version 2 (then on to 3 via `v2`).
 //!
 //! These types are frozen: they describe files that already exist on disk. Never change them;
 //! add a new version instead.
@@ -6,7 +6,8 @@
 use jouleon_core::topology::BuckOperatingPoint;
 use serde::Deserialize;
 
-use crate::{DeviceToAmbient, PartKind, PartRef, Project, Study, ThermalSetup, UnitSystem};
+use crate::v2::{ProjectV2, StudyV2};
+use crate::{DeviceToAmbient, PartKind, PartRef, ThermalSetup, UnitSystem};
 
 /// A version 1 project (without the `format_version` key).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -44,7 +45,7 @@ impl ProjectV1 {
     /// - `r_th_case_ambient` becomes a per-device thermal setup with the same value for both
     ///   switches and the junction-to-case model taken from the library part;
     /// - `t_ambient` moves to the thermal setup.
-    pub(crate) fn migrate(self) -> Project {
+    pub(crate) fn migrate(self) -> ProjectV2 {
         match self.study {
             StudyV1::Buck {
                 operating_point,
@@ -58,7 +59,7 @@ impl ProjectV1 {
                     r_case_ambient: r_th_case_ambient,
                     junction_case: None,
                 };
-                Project {
+                ProjectV2 {
                     name: self.name,
                     units: UnitSystem::Si,
                     parts: vec![
@@ -77,7 +78,7 @@ impl ProjectV1 {
                         t_ambient,
                         devices: vec![device(BUCK_HIGH_SIDE_ID), device(BUCK_LOW_SIDE_ID)],
                     },
-                    study: Study::Buck {
+                    study: StudyV2::Buck {
                         operating_point,
                         high_side: BUCK_HIGH_SIDE_ID.into(),
                         low_side: BUCK_LOW_SIDE_ID.into(),

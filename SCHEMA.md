@@ -18,7 +18,60 @@ Rules for every version:
 - **Part data is not copied:** the project references library parts by id; values and their
   provenance live in `jouleon-library`.
 
-## Version 2 (current)
+## Version 3 (current)
+
+Version 3 is version 2 plus two study variants. Everything else (parts, thermal setup,
+`junction_case`, validation rules) is unchanged from version 2 below.
+
+```jsonc
+"study": {
+  "type": "half_bridge",               // synchronous DC-DC half bridge (MOSFET leg)
+  "operating_point": { "v_dc": 800.0, "v_out": 400.0, "i_l_avg": 20.0, "i_ripple": 8.0, "f_sw": 50000.0 },
+  "high_side": "high_side",            // part ids, kind "mosfet"
+  "low_side": "low_side"
+}
+```
+
+`operating_point` is `jouleon_core::topology::HalfBridgeOperatingPoint` (V, V, A signed, A, Hz).
+
+```jsonc
+"study": {
+  "type": "b6",                        // three-phase B6 inverter, sine PWM
+  "operating_point": { "v_dc": 600.0, "i_peak": 100.0, "m": 0.9, "cos_phi": 0.85, "f_sw": 10000.0 },
+  // part ids in position order a upper, a lower, b upper, b lower, c upper, c lower
+  "igbts":  [ "igbt_a_upper", "igbt_a_lower", "igbt_b_upper", "igbt_b_lower", "igbt_c_upper", "igbt_c_lower" ],
+  "diodes": [ "diode_a_upper", "diode_a_lower", "diode_b_upper", "diode_b_lower", "diode_c_upper", "diode_c_lower" ]
+}
+```
+
+`operating_point` is `jouleon_core::topology::B6OperatingPoint` (V, A, 1, 1, Hz). Both arrays
+have exactly six entries; the 12 ids must be distinct (structural check). IGBT placements have
+kind `igbt`, diode placements kind `diode`; a `diode` placement refers to an IGBT library
+record (switch position with antiparallel diode) and uses its diode.
+
+Example files: `tests/data/v3_buck.jouleon`, `tests/data/v3_half_bridge.jouleon`,
+`tests/data/v3_b6_shared_heatsink.jouleon` (inputs of the reference cases
+`tests/reference/topology/{buck-48v-12v-20a-si,half-bridge-dcdc-d05,b6-shared-heatsink}`).
+
+### Migration v2 → v3 (`src/v2.rs`)
+
+Nothing changes but `format_version`: a v2 file is a valid v3 file. A v2 file with a
+`half_bridge` or `b6` study is rejected (frozen v2 study enum). Version 1 migrates to v2
+(`src/v1.rs`) and then to v3.
+
+### Evaluation (`jouleon_io::evaluate`)
+
+Not part of the file format, documented here because it defines what a stored project means.
+Parts are resolved in the built-in `jouleon-library`; `junction_case` overrides the library
+Z_th,jc. Supported: buck and half bridge with `per_device` thermal (R_th,ja = R_th,jc +
+`r_case_ambient`, core `losses_coupled`), B6 with a `shared_heatsink` holding exactly its 12
+devices (core `B6OperatingPoint::losses_coupled`). Other combinations give
+`IoError::Unsupported`; unknown library ids, kind mismatches (role vs. placement kind, placement
+kind vs. library record) and missing thermal entries give `IoError::Invalid`; core errors give
+`IoError::Calculation`. `ProjectResult::efficiency` stays `None` until `jouleon-core` defines
+P_out per topology.
+
+## Version 2
 
 ```jsonc
 {
@@ -112,5 +165,4 @@ Example file: `tests/data/v1_buck.jouleon`.
    v2) and add a test whose expected result is written out by hand.
 4. Document the new version and the migration in this file.
 
-Planned candidates for v3: `half_bridge` and `b6` study variants once their operating points
-exist in `jouleon-core`, results section, ZIP container.
+Planned candidates for v4: results section, ZIP container.

@@ -9,5 +9,11 @@ rust-version.workspace = true
 
 [dependencies]
 jouleon-core = { workspace = true }
+jouleon-library = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+# Cross-check of `evaluate` against the AI tool results (no cycle: jouleon-ai does not
+# depend on jouleon-io).
+jouleon-ai = { workspace = true }
