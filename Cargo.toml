@@ -14,6 +14,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-# Cross-check of `evaluate` against the AI tool results (no cycle: jouleon-ai does not
-# depend on jouleon-io).
+# Cross-check of `evaluate` against the AI tool results. jouleon-ai depends on jouleon-io
+# (project tools); this test-only edge back is a dev-dependency cycle, which cargo allows.
 jouleon-ai = { workspace = true }
