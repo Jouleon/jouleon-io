@@ -36,9 +36,11 @@ pub struct ProjectResult {
     pub devices: Vec<DeviceResult>,
     /// Total loss of the study's devices in W (the core's `total()` of the topology result).
     pub total_loss: f64,
-    /// Efficiency P_out / (P_out + P_loss), dimensionless. `None` while `jouleon-core` does
-    /// not define the output power of the topology (it does not for any topology yet; this
-    /// crate does not compute it itself).
+    /// Efficiency of the semiconductors, dimensionless (0 ≤ η ≤ 1), from the core's
+    /// `p_out()` of the topology and `total_loss` via `jouleon_core::topology::efficiency`
+    /// (forward flow P_out/(P_out + P_loss), reverse flow (|P_out| − P_loss)/|P_out|). `None`
+    /// where the core leaves η undefined (no power flow, or losses above the input power in
+    /// reverse flow).
     pub efficiency: Option<f64>,
     /// Heat-sink temperature in °C for a shared heat sink, `None` for per-device paths.
     pub t_sink: Option<f64>,
@@ -55,7 +57,11 @@ pub struct ProjectResult {
 ///
 /// - buck, per-device thermal: `BuckOperatingPoint::losses_coupled` with
 ///   R_th,ja = `ThermalPath::r_th_ja` (Z_th,jc + `r_case_ambient`);
-/// - half bridge, per-device thermal: `HalfBridgeOperatingPoint::losses_coupled`, same mapping;
+/// - buck, shared heat sink holding exactly the two switches:
+///   `BuckOperatingPoint::losses_coupled_shared_heatsink` (device 0 high side, 1 low side)
+///   with default `FixedPointOptions`;
+/// - half bridge, per-device thermal or shared heat sink: the same mappings with
+///   `HalfBridgeOperatingPoint::losses_coupled` / `losses_coupled_shared_heatsink`;
 /// - B6, shared heat sink holding exactly the 12 devices of the study:
 ///   `B6OperatingPoint::losses_coupled` with default `FixedPointOptions`.
 ///
@@ -65,8 +71,9 @@ pub struct ProjectResult {
 ///   kind does not fit its role in the study or the library record, a device has no thermal
 ///   entry, a role uses one placement twice, B6 placements use different library parts, or a
 ///   library record lacks loss data.
-/// - [`IoError::Unsupported`]: buck / half bridge on a shared heat sink, B6 with per-device
-///   paths or with extra devices on the heat sink (not offered by `jouleon-core` yet).
+/// - [`IoError::Unsupported`]: buck / half bridge with extra devices on the shared heat sink,
+///   B6 with per-device paths or with extra devices on the heat sink (not offered by
+///   `jouleon-core` yet).
 /// - [`IoError::Calculation`]: the core rejects the values or does not converge.
 ///
 /// Never panics.
@@ -78,18 +85,31 @@ pub fn evaluate(project: &Project) -> Result<ProjectResult, IoError> {
             high_side,
             low_side,
         } => {
-            let (hs, ls, r_th_ja, t_a) = mosfet_pair(project, high_side, low_side)?;
-            let r = op
-                .losses_coupled(&hs.electrical, &ls.electrical, r_th_ja, t_a)
-                .map_err(IoError::Calculation)?;
+            let (hs, ls, thermal, t_a) = mosfet_pair(project, high_side, low_side)?;
+            let (hs, ls) = (&hs.electrical, &ls.electrical);
+            let (losses, t_j, t_sink) = match thermal {
+                MosfetThermal::PerDevice(r_th_ja) => {
+                    let r = op
+                        .losses_coupled(hs, ls, r_th_ja, t_a)
+                        .map_err(IoError::Calculation)?;
+                    (r.losses, (r.t_j_high_side, r.t_j_low_side), None)
+                }
+                MosfetThermal::Shared(sink) => {
+                    let r = op
+                        .losses_coupled_shared_heatsink(hs, ls, &sink, t_a, &options())
+                        .map_err(IoError::Calculation)?;
+                    let t = &r.temperatures;
+                    (r.losses, (t.t_j[0], t.t_j[1]), Some(t.t_sink))
+                }
+            };
             Ok(ProjectResult {
                 devices: vec![
-                    switch_result(high_side, &r.losses.high_side, r.t_j_high_side),
-                    switch_result(low_side, &r.losses.low_side, r.t_j_low_side),
+                    switch_result(high_side, &losses.high_side, t_j.0),
+                    switch_result(low_side, &losses.low_side, t_j.1),
                 ],
-                total_loss: r.losses.total(),
-                efficiency: None,
-                t_sink: None,
+                total_loss: losses.total(),
+                efficiency: eta(op.p_out(), losses.total())?,
+                t_sink,
             })
         }
         Study::HalfBridge {
@@ -97,18 +117,31 @@ pub fn evaluate(project: &Project) -> Result<ProjectResult, IoError> {
             high_side,
             low_side,
         } => {
-            let (hs, ls, r_th_ja, t_a) = mosfet_pair(project, high_side, low_side)?;
-            let r = op
-                .losses_coupled(&hs.electrical, &ls.electrical, r_th_ja, t_a)
-                .map_err(IoError::Calculation)?;
+            let (hs, ls, thermal, t_a) = mosfet_pair(project, high_side, low_side)?;
+            let (hs, ls) = (&hs.electrical, &ls.electrical);
+            let (losses, t_j, t_sink) = match thermal {
+                MosfetThermal::PerDevice(r_th_ja) => {
+                    let r = op
+                        .losses_coupled(hs, ls, r_th_ja, t_a)
+                        .map_err(IoError::Calculation)?;
+                    (r.losses, (r.t_j_high_side, r.t_j_low_side), None)
+                }
+                MosfetThermal::Shared(sink) => {
+                    let r = op
+                        .losses_coupled_shared_heatsink(hs, ls, &sink, t_a, &options())
+                        .map_err(IoError::Calculation)?;
+                    let t = &r.temperatures;
+                    (r.losses, (t.t_j[0], t.t_j[1]), Some(t.t_sink))
+                }
+            };
             Ok(ProjectResult {
                 devices: vec![
-                    switch_result(high_side, &r.losses.high_side.losses, r.t_j_high_side),
-                    switch_result(low_side, &r.losses.low_side.losses, r.t_j_low_side),
+                    switch_result(high_side, &losses.high_side.losses, t_j.0),
+                    switch_result(low_side, &losses.low_side.losses, t_j.1),
                 ],
-                total_loss: r.losses.total(),
-                efficiency: None,
-                t_sink: None,
+                total_loss: losses.total(),
+                efficiency: eta(op.p_out(), losses.total())?,
+                t_sink,
             })
         }
         Study::B6 {
@@ -118,7 +151,7 @@ pub fn evaluate(project: &Project) -> Result<ProjectResult, IoError> {
         } => {
             let (igbt, diode, sink, t_a) = b6_setup(project, igbts, diodes)?;
             let r = op
-                .losses_coupled(&igbt, &diode, &sink, t_a, &FixedPointOptions::default())
+                .losses_coupled(&igbt, &diode, &sink, t_a, &options())
                 .map_err(IoError::Calculation)?;
             let ids = igbts.iter().chain(diodes.iter());
             let devices = ids
@@ -142,11 +175,24 @@ pub fn evaluate(project: &Project) -> Result<ProjectResult, IoError> {
             Ok(ProjectResult {
                 devices,
                 total_loss: r.total(),
-                efficiency: None,
+                efficiency: eta(op.p_out(), r.total())?,
                 t_sink: Some(r.temperatures.t_sink),
             })
         }
     }
+}
+
+/// Fixed-point options of every coupled solve (the core defaults).
+fn options() -> FixedPointOptions {
+    FixedPointOptions::default()
+}
+
+/// Efficiency from the core's `p_out()` and total loss; `None` where the core leaves it
+/// undefined (`jouleon_core::topology::efficiency` returns an error only then, the inputs are
+/// already validated by the loss solve).
+fn eta(p_out: jouleon_core::Result<f64>, total_loss: f64) -> Result<Option<f64>, IoError> {
+    let p_out = p_out.map_err(IoError::Calculation)?;
+    Ok(jouleon_core::topology::efficiency(p_out, total_loss).ok())
 }
 
 fn switch_result(id: &str, l: &Losses, t_j: f64) -> DeviceResult {
@@ -228,9 +274,17 @@ fn junction_case(over: &Option<JunctionCase>, library: &Foster) -> Result<Foster
     }
 }
 
-type MosfetPair = (Switch, Switch, (f64, f64), f64);
+/// Thermal setup of a buck / half bridge.
+enum MosfetThermal {
+    /// R_th,ja in K/W of (high side, low side).
+    PerDevice((f64, f64)),
+    /// Both switches on one heat sink (device 0 high side, 1 low side).
+    Shared(SharedHeatsink),
+}
 
-/// Both MOSFETs of a buck / half bridge with their R_th,ja in K/W and T_a in °C.
+type MosfetPair = (Switch, Switch, MosfetThermal, f64);
+
+/// Both MOSFETs of a buck / half bridge with their thermal setup and T_a in °C.
 fn mosfet_pair(project: &Project, high_side: &str, low_side: &str) -> Result<MosfetPair, IoError> {
     if high_side == low_side {
         return Err(invalid(format!(
@@ -239,12 +293,38 @@ fn mosfet_pair(project: &Project, high_side: &str, low_side: &str) -> Result<Mos
     }
     let hs = library_mosfet(project, "study.high_side", high_side)?;
     let ls = library_mosfet(project, "study.low_side", low_side)?;
-    let ThermalSetup::PerDevice { t_ambient, devices } = &project.thermal else {
-        return Err(IoError::Unsupported(
-            "buck and half bridge on a shared heat sink (jouleon-core offers per-device \
-             thermal paths only for these topologies)"
-                .into(),
-        ));
+    let (t_ambient, devices) = match &project.thermal {
+        ThermalSetup::PerDevice { t_ambient, devices } => (t_ambient, devices),
+        ThermalSetup::SharedHeatsink {
+            t_ambient,
+            r_sink_ambient,
+            devices: mounts,
+        } => {
+            if mounts.len() != 2 {
+                return Err(IoError::Unsupported(format!(
+                    "buck / half bridge heat sink with {} devices: jouleon-core needs exactly \
+                     the two switches of the study on it",
+                    mounts.len()
+                )));
+            }
+            let mount = |role: &str, id: &str, lib: &Foster| -> Result<HeatsinkDevice, IoError> {
+                let m = mounts.iter().find(|m| m.part == id).ok_or_else(|| {
+                    invalid(format!("{role}: part \"{id}\" has no thermal entry"))
+                })?;
+                Ok(HeatsinkDevice {
+                    junction_case: junction_case(&m.junction_case, lib)?,
+                    r_case_sink: m.r_case_sink,
+                })
+            };
+            let sink = SharedHeatsink {
+                devices: vec![
+                    mount("study.high_side", high_side, &hs.z_th_jc)?,
+                    mount("study.low_side", low_side, &ls.z_th_jc)?,
+                ],
+                r_sink_ambient: *r_sink_ambient,
+            };
+            return Ok((hs, ls, MosfetThermal::Shared(sink), *t_ambient));
+        }
     };
     let r_th_ja = |role: &str, id: &str, lib: &Foster| -> Result<f64, IoError> {
         let d = devices
@@ -262,7 +342,7 @@ fn mosfet_pair(project: &Project, high_side: &str, low_side: &str) -> Result<Mos
         r_th_ja("study.high_side", high_side, &hs.z_th_jc)?,
         r_th_ja("study.low_side", low_side, &ls.z_th_jc)?,
     );
-    Ok((hs, ls, r, *t_ambient))
+    Ok((hs, ls, MosfetThermal::PerDevice(r), *t_ambient))
 }
 
 type B6Setup = (IgbtParams, DiodeParams, SharedHeatsink, f64);

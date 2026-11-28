@@ -64,12 +64,14 @@ Nothing changes but `format_version`: a v2 file is a valid v3 file. A v2 file wi
 Not part of the file format, documented here because it defines what a stored project means.
 Parts are resolved in the built-in `jouleon-library`; `junction_case` overrides the library
 Z_th,jc. Supported: buck and half bridge with `per_device` thermal (R_th,ja = R_th,jc +
-`r_case_ambient`, core `losses_coupled`), B6 with a `shared_heatsink` holding exactly its 12
-devices (core `B6OperatingPoint::losses_coupled`). Other combinations give
+`r_case_ambient`, core `losses_coupled`) or with a `shared_heatsink` holding exactly their two
+switches (core `losses_coupled_shared_heatsink`), B6 with a `shared_heatsink` holding exactly its
+12 devices (core `B6OperatingPoint::losses_coupled`). Other combinations give
 `IoError::Unsupported`; unknown library ids, kind mismatches (role vs. placement kind, placement
 kind vs. library record) and missing thermal entries give `IoError::Invalid`; core errors give
-`IoError::Calculation`. `ProjectResult::efficiency` stays `None` until `jouleon-core` defines
-P_out per topology.
+`IoError::Calculation`. `ProjectResult::efficiency` is the core's
+`jouleon_core::topology::efficiency` of the topology's `p_out()` and the total loss (`None` where
+the core leaves η undefined); `t_sink` is set for every shared heat sink.
 
 ## Version 2
 

@@ -67,6 +67,29 @@ fn assert_close_1e12(a: &Value, b: &Value, path: &str) {
     );
 }
 
+/// Efficiency by hand from the signed port power `p_out` in W and the independent total loss
+/// `p_loss` in W of a reference case: P_in = P_delivered + P_loss, η = P_delivered / P_in
+/// (forward p_out/(p_out + p_loss), reverse (|p_out| − p_loss)/|p_out|).
+fn eta_by_hand(p_out: f64, p_loss: f64) -> f64 {
+    if p_out >= 0.0 {
+        p_out / (p_out + p_loss)
+    } else {
+        (-p_out - p_loss) / -p_out
+    }
+}
+
+/// The reference case's `/total_w` expected value in W.
+fn case_total(c: &Value) -> f64 {
+    c["expected"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["path"] == "/total_w")
+        .unwrap()["value"]
+        .as_f64()
+        .unwrap()
+}
+
 /// The `evaluate` result in the shape of the two-switch tool outputs.
 fn two_switch_view(r: &ProjectResult) -> Value {
     let side = |k: usize| {
@@ -75,7 +98,6 @@ fn two_switch_view(r: &ProjectResult) -> Value {
         json!({ "conduction_w": d.conduction, "switching_w": d.switching, "t_j_c": d.t_j })
     };
     assert_eq!(r.devices.len(), 2);
-    assert_eq!(r.efficiency, None);
     assert_eq!(r.t_sink, None);
     json!({ "high_side": side(0), "low_side": side(1), "total_w": r.total_loss })
 }
@@ -87,6 +109,16 @@ fn check_two_switch(project: Project, case_text: &str, tool: &str) {
     assert_eq!(r.devices[0].part, "high_side");
     assert_eq!(r.devices[1].part, "low_side");
     let got = two_switch_view(&r);
+    // η from the case's own inputs and total (P_out = V_out · I, I = i_out or the signed
+    // i_l_avg); rel 1e-6 is the tolerance of the case's total_w.
+    let i = &c["input"];
+    let current = i.get("i_out").or_else(|| i.get("i_l_avg")).unwrap();
+    let p_out = i["v_out"].as_f64().unwrap() * current.as_f64().unwrap();
+    assert!(close(
+        r.efficiency.unwrap(),
+        eta_by_hand(p_out, case_total(&c)),
+        1e-6
+    ));
     let tool_out = jouleon_ai::tools::call(tool, &c["input"]).unwrap();
     for path in [
         "/high_side/conduction_w",
@@ -164,7 +196,17 @@ fn b6_project_matches_tool_and_reference_case() {
     assert_eq!(c["tool"], "b6_thermal");
     let r = evaluate(&b6()).unwrap();
     assert_eq!(r.devices.len(), 12);
-    assert_eq!(r.efficiency, None);
+    // P_out = 3/2 · (m·V_dc/2) · Î · cos φ from the case inputs (600 V, 0.9, 100 A, 0.85:
+    // 34 425 W), η against the case's independent total loss.
+    let i = &c["input"];
+    let f = |k: &str| i[k].as_f64().unwrap();
+    let p_out = 1.5 * (f("m") * f("v_dc") / 2.0) * f("i_peak") * f("cos_phi");
+    assert!(close(p_out, 34425.0, 1e-12));
+    assert!(close(
+        r.efficiency.unwrap(),
+        eta_by_hand(p_out, case_total(&c)),
+        1e-9
+    ));
     // Same view as the tool output: the core reports diode recovery as `switching_w`.
     let devices: Vec<Value> = r
         .devices
@@ -288,8 +330,13 @@ fn other_evaluation_errors() {
     let mut p = b6();
     p.parts[2].library_id = "example-igbt-1200v-100a".into();
     assert!(invalid(&p).contains("identical devices"));
-    // Combinations the core does not offer.
+    // Combinations the core does not offer. A buck on a shared heat sink with exactly its two
+    // switches is supported since P2-CORE-10 (see `buck_on_shared_heatsink_evaluates`); a
+    // third device on that heat sink is not.
     let mut p = buck();
+    let mut extra = p.parts[0].clone();
+    extra.id = "extra".into();
+    p.parts.push(extra);
     let mount = |part: &str| jouleon_io::HeatsinkMount {
         part: part.into(),
         r_case_sink: 0.2,
@@ -298,7 +345,7 @@ fn other_evaluation_errors() {
     p.thermal = ThermalSetup::SharedHeatsink {
         t_ambient: 40.0,
         r_sink_ambient: 0.5,
-        devices: vec![mount("high_side"), mount("low_side")],
+        devices: vec![mount("high_side"), mount("low_side"), mount("extra")],
     };
     assert!(matches!(evaluate(&p), Err(IoError::Unsupported(_))));
     let mut p = b6();
@@ -335,4 +382,58 @@ fn other_evaluation_errors() {
         diodes[0] = "igbt_a_upper".into();
     }
     assert!(invalid(&p).contains("used twice"));
+}
+
+const V2_SHARED: &str = include_str!("data/v2_buck_shared_heatsink.jouleon");
+
+/// The stored v2 example (buck 48→12 V, 20 A, both `example-si-100v` on one heat sink) now
+/// evaluates. Checked against the network closed form T_s = T_a + R_sa·ΣP,
+/// T_j = T_s + (R_jc + R_cs)·P with the file's resistances (R_sa = 0.5, R_cs = 0.2 K/W; HS
+/// R_jc = 0.1 + 0.3 = 0.4 K/W from the file's override, LS R_jc = 0.15 + 0.35 = 0.5 K/W of the
+/// library part), tolerance 1e-5 K (fixed-point residual 1e-6 K), and η = 240/(240 + ΣP).
+#[test]
+fn buck_on_shared_heatsink_evaluates() {
+    let p = Project::from_json(V2_SHARED).unwrap();
+    let r = evaluate(&p).unwrap();
+    assert_eq!(r.devices.len(), 2);
+    let (hs, ls) = (&r.devices[0], &r.devices[1]);
+    let p_hs = hs.conduction + hs.switching;
+    let p_ls = ls.conduction + ls.switching;
+    assert!(close(r.total_loss, p_hs + p_ls, 1e-12));
+    let t_s = r.t_sink.unwrap();
+    assert!((t_s - (40.0 + 0.5 * r.total_loss)).abs() < 1e-5);
+    assert!((hs.t_j - (t_s + 0.6 * p_hs)).abs() < 1e-5);
+    assert!((ls.t_j - (t_s + 0.7 * p_ls)).abs() < 1e-5);
+    // High-side switching loss is temperature independent: 7.5264 W (topology/buck-48v-12v-20a-si).
+    assert!(close(hs.switching, 7.5264, 1e-9));
+    assert!(close(
+        r.efficiency.unwrap(),
+        240.0 / (240.0 + r.total_loss),
+        1e-12
+    ));
+
+    // Same thermal setup for a half bridge in boost mode (I = −20 A): η by the reverse rule.
+    let mut q = half_bridge();
+    q.parts = p.parts.clone();
+    q.thermal = p.thermal.clone();
+    if let Study::HalfBridge {
+        operating_point: op,
+        ..
+    } = &mut q.study
+    {
+        (op.v_dc, op.v_out, op.i_l_avg, op.i_ripple, op.f_sw) = (48.0, 12.0, -20.0, 4.0, 200e3);
+    }
+    let r = evaluate(&q).unwrap();
+    let t_s = r.t_sink.unwrap();
+    assert!((t_s - (40.0 + 0.5 * r.total_loss)).abs() < 1e-5);
+    let (hs, ls) = (&r.devices[0], &r.devices[1]);
+    assert!((hs.t_j - (t_s + 0.6 * (hs.conduction + hs.switching))).abs() < 1e-5);
+    assert!((ls.t_j - (t_s + 0.7 * (ls.conduction + ls.switching))).abs() < 1e-5);
+    // Mirror of the buck case: the low side switches hard, 7.5264 W.
+    assert!(close(ls.switching, 7.5264, 1e-9));
+    assert!(close(
+        r.efficiency.unwrap(),
+        (240.0 - r.total_loss) / 240.0,
+        1e-12
+    ));
 }
