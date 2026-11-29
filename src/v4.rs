@@ -64,7 +64,7 @@ impl ProjectV4 {
                     high_side,
                     low_side,
                 } => Study::Buck {
-                    operating_point,
+                    operating_point: operating_point.into(),
                     high_side,
                     low_side,
                     inductor: None,

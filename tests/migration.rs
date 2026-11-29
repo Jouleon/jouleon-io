@@ -42,7 +42,8 @@ fn expected_v2_from_v1_buck() -> Project {
                 i_out: 20.0,
                 i_ripple: 4.0,
                 f_sw: 200e3,
-            },
+            }
+            .into(),
             high_side: "high_side".into(),
             low_side: "low_side".into(),
             inductor: None,
@@ -130,7 +131,7 @@ fn stored_v2_file_opens_and_writes_back_identically() {
     // text with the version number replaced and that section appended (stable, canonical
     // output).
     let v5_text = V2_SHARED
-        .replacen("\"format_version\": 2,", "\"format_version\": 5,", 1)
+        .replacen("\"format_version\": 2,", "\"format_version\": 6,", 1)
         .trim_end()
         .strip_suffix("\n}")
         .unwrap()
@@ -141,10 +142,10 @@ fn stored_v2_file_opens_and_writes_back_identically() {
 
 #[test]
 fn stored_v1_file_migrates_through_v2_to_the_current_version() {
-    assert_eq!(FORMAT_VERSION, 5);
+    assert_eq!(FORMAT_VERSION, 6);
     let p = Project::from_json(V1_BUCK).unwrap();
     let s = p.to_json().unwrap();
-    assert!(s.starts_with("{\n  \"format_version\": 5,"));
+    assert!(s.starts_with("{\n  \"format_version\": 6,"));
     assert_eq!(p.simulation, jouleon_io::Simulation::default());
     let f = jouleon_io::ProjectFile::from_json(V1_BUCK).unwrap();
     assert_eq!(f.simulation, jouleon_io::Simulation::default());

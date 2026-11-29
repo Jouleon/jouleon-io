@@ -51,7 +51,8 @@ pub fn buck() -> Project {
                 i_out: 20.0,
                 i_ripple: 4.0,
                 f_sw: 200e3,
-            },
+            }
+            .into(),
             high_side: "high_side".into(),
             low_side: "low_side".into(),
             inductor: None,

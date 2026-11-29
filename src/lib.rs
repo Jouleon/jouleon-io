@@ -4,7 +4,7 @@
 //! `project.json` plus binary results later. Every file carries an integer `format_version`;
 //! older versions are migrated on load, newer ones are rejected with a clear error.
 //!
-//! The schema of the current version ([`FORMAT_VERSION`] = 5) and the migration history are
+//! The schema of the current version ([`FORMAT_VERSION`] = 6) and the migration history are
 //! documented in `crates/jouleon-io/SCHEMA.md`. This crate only stores data: it holds no
 //! physics and checks only structure (finite numbers, unique and resolvable ids), never
 //! physical validity, which `jouleon-core` checks when it calculates.
@@ -30,8 +30,9 @@ mod v4;
 
 pub use evaluate::{
     evaluate, evaluate_file, evaluate_file_with_waveforms, evaluate_file_with_waveforms_observed,
-    evaluate_with, evaluate_with_waveforms, evaluate_with_waveforms_observed, inductor_params,
-    periodic_inputs, DeviceResult, Evaluation, InductorResult, PeriodicStats, ProjectResult,
+    evaluate_with, evaluate_with_waveforms, evaluate_with_waveforms_observed, inductor_fit_range,
+    inductor_params, loss_warning_message, periodic_inputs, DeviceResult, Evaluation,
+    InductorResult, PeriodicStats, ProjectResult,
 };
 pub use inductor::{
     AcFactor, CoreMaterial, Fem2dAcFactor, Fem2dWindingModel, Inductor, InductorThermal,
@@ -44,12 +45,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Current project format version, written by [`ProjectFile::to_json`] and [`Project::to_json`].
-pub const FORMAT_VERSION: u32 = 5;
+pub const FORMAT_VERSION: u32 = 6;
 
 /// Oldest project format version that [`Project::from_json`] can still open (and migrate).
 pub const OLDEST_SUPPORTED_VERSION: u32 = 1;
 
-/// A Jouleon project (format version 5): parts, thermal setup, study and simulation settings.
+/// A Jouleon project (format version 6): parts, thermal setup, study and simulation settings.
 ///
 /// The format version is not a field: it is written by [`Project::to_json`] and checked by
 /// [`Project::from_json`].
@@ -169,6 +170,65 @@ pub enum ThermalSetup {
     },
 }
 
+/// Operating point of a buck study (format version 6): [`BuckOperatingPoint`] with the
+/// peak-to-peak ripple given directly, as the output inductance, or both.
+///
+/// [`BuckPoint::operating_point`] maps it with
+/// `BuckOperatingPoint::from_ripple_or_inductance` (CCM volt-second balance in the core; when
+/// both are given they must agree within `RIPPLE_INDUCTANCE_REL_TOL`). The file stores only
+/// what was given.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct BuckPoint {
+    /// Input voltage in V.
+    pub v_in: f64,
+    /// Output voltage in V.
+    pub v_out: f64,
+    /// Output (inductor DC) current in A.
+    pub i_out: f64,
+    /// Peak-to-peak inductor ripple in A; optional since format version 6 when `l` is given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub i_ripple: Option<f64>,
+    /// Output inductance in H (since format version 6); the ripple follows from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub l: Option<f64>,
+    /// Switching frequency in Hz.
+    pub f_sw: f64,
+}
+
+impl BuckPoint {
+    /// The core operating point: `BuckOperatingPoint::from_ripple_or_inductance`.
+    ///
+    /// # Errors
+    ///
+    /// [`IoError::Calculation`] when neither `i_ripple` nor `l` is given, when both disagree,
+    /// or for values the core rejects.
+    pub fn operating_point(&self) -> Result<BuckOperatingPoint, IoError> {
+        BuckOperatingPoint::from_ripple_or_inductance(
+            self.v_in,
+            self.v_out,
+            self.i_out,
+            self.f_sw,
+            self.i_ripple,
+            self.l,
+        )
+        .map_err(IoError::Calculation)
+    }
+}
+
+impl From<BuckOperatingPoint> for BuckPoint {
+    /// The point with the ripple given (no inductance).
+    fn from(op: BuckOperatingPoint) -> Self {
+        Self {
+            v_in: op.v_in,
+            v_out: op.v_out,
+            i_out: op.i_out,
+            i_ripple: Some(op.i_ripple),
+            l: None,
+            f_sw: op.f_sw,
+        }
+    }
+}
+
 /// The kind of study in a project.
 // A project holds exactly one study, so the size of the B6 variant (12 ids inline) does not
 // matter; boxing it would only complicate construction and pattern matching.
@@ -178,8 +238,9 @@ pub enum ThermalSetup {
 pub enum Study {
     /// Synchronous buck converter, simulation mode 1.
     Buck {
-        /// Operating point (SI units, see [`BuckOperatingPoint`]).
-        operating_point: BuckOperatingPoint,
+        /// Operating point (SI units); since format version 6 the ripple may be given as the
+        /// inductance instead ([`BuckPoint`]).
+        operating_point: BuckPoint,
         /// [`PartRef::id`] of the high-side switch.
         high_side: String,
         /// [`PartRef::id`] of the low-side switch.
@@ -486,7 +547,27 @@ impl Project {
                 .migrate()
                 .migrate(),
             4 => serde_json::from_value::<v4::ProjectV4>(value)?.migrate(),
-            5 => serde_json::from_value::<Project>(value)?,
+            // Version 6 only adds optional keys (`operating_point.l`, an optional
+            // `i_ripple` next to it, `core.fit_range`), so a version-5 file is a valid
+            // version-6 file; a v5 buck point always has `i_ripple`.
+            5 => {
+                let p = serde_json::from_value::<Project>(value)?;
+                if let Study::Buck {
+                    operating_point: op,
+                    ..
+                } = &p.study
+                {
+                    if op.i_ripple.is_none() || op.l.is_some() {
+                        return Err(IoError::Invalid(
+                            "format version 5: study.operating_point needs i_ripple and has no l \
+                             (added in version 6)"
+                                .into(),
+                        ));
+                    }
+                }
+                p
+            }
+            6 => serde_json::from_value::<Project>(value)?,
             v => return Err(IoError::UnsupportedVersion(v)),
         };
         project.validate()?;
@@ -578,13 +659,17 @@ impl Project {
                 low_side,
                 ..
             } => (
-                vec![
-                    ("v_in", op.v_in),
-                    ("v_out", op.v_out),
-                    ("i_out", op.i_out),
+                [
+                    ("v_in", Some(op.v_in)),
+                    ("v_out", Some(op.v_out)),
+                    ("i_out", Some(op.i_out)),
                     ("i_ripple", op.i_ripple),
-                    ("f_sw", op.f_sw),
-                ],
+                    ("l", op.l),
+                    ("f_sw", Some(op.f_sw)),
+                ]
+                .into_iter()
+                .filter_map(|(k, x)| x.map(|x| (k, x)))
+                .collect(),
                 vec![
                     ("study.high_side".into(), high_side),
                     ("study.low_side".into(), low_side),
@@ -739,7 +824,7 @@ mod tests {
                 ],
             },
             study: Study::Buck {
-                operating_point: op(),
+                operating_point: op().into(),
                 high_side: "hs".into(),
                 low_side: "ls".into(),
                 inductor: None,
@@ -752,7 +837,7 @@ mod tests {
     fn round_trip_is_lossless() {
         let p = full_project();
         let s = p.to_json().unwrap();
-        assert!(s.trim_start().starts_with("{\n  \"format_version\": 5,"));
+        assert!(s.trim_start().starts_with("{\n  \"format_version\": 6,"));
         let q = Project::from_json(&s).unwrap();
         assert_eq!(q, p);
         // Writing again gives the identical text.
@@ -787,9 +872,9 @@ mod tests {
 
     #[test]
     fn newer_version_is_rejected_with_clear_message() {
-        let s = edit(|v| v["format_version"] = 6.into());
+        let s = edit(|v| v["format_version"] = 7.into());
         let e = Project::from_json(&s).unwrap_err();
-        assert!(matches!(e, IoError::UnsupportedVersion(6)));
+        assert!(matches!(e, IoError::UnsupportedVersion(7)));
         assert!(e.to_string().contains("newer"), "{e}");
         assert!(e.to_string().contains("update Jouleon"), "{e}");
     }
