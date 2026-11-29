@@ -943,6 +943,12 @@ fn periodic(
     mode: PeriodicMode,
 ) -> Result<Evaluation, IoError> {
     let (setup, t_j, opts) = periodic_setup(project, sim, mode)?;
+    // The inductor model needs only the operating point (and fails fast on bad inductor
+    // data before the simulation runs).
+    let inductor = match &setup.inductor {
+        Some((op, l)) => inductor_result(op, &Some(l.clone()), setup.t_ambient, None)?,
+        None => None,
+    };
     let r: PeriodicResult =
         simulate_periodic(&setup.template, &t_j, &opts).map_err(IoError::Calculation)?;
     let devices = setup
@@ -964,10 +970,6 @@ fn periodic(
             }
         })
         .collect();
-    let inductor = match &setup.inductor {
-        Some((op, l)) => inductor_result(op, &Some(l.clone()), setup.t_ambient, None)?,
-        None => None,
-    };
     let total = with_inductor(r.losses.total(), &inductor);
     let result = ProjectResult {
         devices,
