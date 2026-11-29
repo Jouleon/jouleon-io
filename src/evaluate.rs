@@ -248,6 +248,9 @@ pub fn evaluate_file_with_waveforms_observed(
 ///   template device (in the study order of [`ProjectResult::devices`]); `efficiency` uses
 ///   the operating point's `p_out()` like the analytic mode; [`ProjectResult::periodic`]
 ///   holds the solver statistics.
+/// - Buck inductor (if present, every mode except analytic): the core's analytic
+///   operating-point inductor model at `t_ambient` (the simulated inductor current is not
+///   used); a heat-sink thermal reference is not available in these modes.
 ///
 /// # Errors
 ///
