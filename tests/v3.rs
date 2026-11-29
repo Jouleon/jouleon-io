@@ -209,7 +209,8 @@ fn b6_project_matches_tool_and_reference_case() {
         eta_by_hand(p_out, case_total(&c)),
         1e-9
     ));
-    // Same view as the tool output: the core reports diode recovery as `switching_w`.
+    // Same view as the tool output: IGBTs `switching_w` and `reverse_recovery_w` = 0; diodes
+    // `reverse_recovery_w`, repeated as the deprecated alias `switching_w` (P4-AI-01).
     let devices: Vec<Value> = r
         .devices
         .iter()
@@ -223,6 +224,7 @@ fn b6_project_matches_tool_and_reference_case() {
             json!({
                 "conduction_w": d.conduction,
                 "switching_w": d.switching + d.reverse_recovery,
+                "reverse_recovery_w": d.reverse_recovery,
                 "t_j_c": d.t_j,
             })
         })
@@ -248,7 +250,7 @@ fn b6_project_matches_tool_and_reference_case() {
         "/t_j_max_diode_c".into(),
     ];
     for k in 0..12 {
-        for f in ["conduction_w", "switching_w", "t_j_c"] {
+        for f in ["conduction_w", "switching_w", "reverse_recovery_w", "t_j_c"] {
             paths.push(format!("/devices/{k}/{f}"));
         }
     }
