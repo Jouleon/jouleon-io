@@ -64,9 +64,9 @@
 //! waveform is a `PULSE` with `0 < pw < per` and `td + pw ≤ per`. With v_c the control
 //! voltage inside the pulse and v_o outside it (both after the sign of the node order):
 //!
-//! - v_c > VT + VH and v_o < VT − VH: on during the pulse,
+//! - v_c > VT + VH and v_o ≤ VT − VH: on during the pulse,
 //!   `Pwm { f_sw: 1/per, duty: pw/per, phase: td/per, t_dead: 0, complementary: false }`;
-//! - v_o > VT + VH and v_c < VT − VH: on outside the pulse, the same with
+//! - v_o > VT + VH and v_c ≤ VT − VH: on outside the pulse, the same with
 //!   `complementary: true`;
 //! - otherwise (the switch would never toggle, or toggles inside the hysteresis band): error.
 //!
@@ -200,6 +200,8 @@ pub fn parse_value(s: &str) -> Option<f64> {
     if digits == 0 {
         return None;
     }
+    let mantissa = &lower[..i];
+    let mut exp: i32 = 0;
     if i < b.len() && b[i] == b'e' {
         let mut j = i + 1;
         if j < b.len() && (b[j] == b'+' || b[j] == b'-') {
@@ -210,39 +212,44 @@ pub fn parse_value(s: &str) -> Option<f64> {
             j += 1;
         }
         if j > start {
+            // Saturate absurd exponents; the result is then rejected as non-finite or 0.
+            exp = lower[i + 1..j]
+                .parse::<i32>()
+                .unwrap_or(if b[i + 1] == b'-' { -100_000 } else { 100_000 });
             i = j;
         }
     }
-    let mantissa: f64 = lower[..i].parse().ok()?;
     let rest = &lower[i..];
     let (scale, unit) = if let Some(u) = rest.strip_prefix("meg") {
-        (1e6, u)
+        (6, u)
     } else if rest.starts_with("mil") {
         return None;
     } else if let Some(u) = rest.strip_prefix('µ') {
-        (1e-6, u)
+        (-6, u)
     } else {
         let scale = match rest.chars().next() {
-            Some('f') => 1e-15,
-            Some('p') => 1e-12,
-            Some('n') => 1e-9,
-            Some('u') => 1e-6,
-            Some('m') => 1e-3,
-            Some('k') => 1e3,
-            Some('g') => 1e9,
-            Some('t') => 1e12,
-            _ => 1.0,
+            Some('f') => Some(-15),
+            Some('p') => Some(-12),
+            Some('n') => Some(-9),
+            Some('u') => Some(-6),
+            Some('m') => Some(-3),
+            Some('k') => Some(3),
+            Some('g') => Some(9),
+            Some('t') => Some(12),
+            _ => None,
         };
-        if scale == 1.0 {
-            (1.0, rest)
-        } else {
-            (scale, &rest[1..])
+        match scale {
+            Some(e) => (e, &rest[1..]),
+            None => (0, rest),
         }
     };
     if !unit.chars().all(|c| c.is_alphabetic()) {
         return None;
     }
-    let v = mantissa * scale;
+    // Decimal scaling in the exponent, so that `10u` is exactly the double nearest 1e-5.
+    let v: f64 = format!("{mantissa}e{}", exp.saturating_add(scale))
+        .parse()
+        .ok()?;
     v.is_finite().then_some(v)
 }
 
@@ -788,9 +795,9 @@ fn switch_gate(
         )));
     }
     let (on, off) = (vt + vh, vt - vh);
-    let complementary = if v_in > on && v_out < off {
+    let complementary = if v_in > on && v_out <= off {
         false
-    } else if v_out > on && v_in < off {
+    } else if v_out > on && v_in <= off {
         true
     } else {
         return Err(p.at.err(format!(
