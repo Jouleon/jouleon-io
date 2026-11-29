@@ -18,7 +18,55 @@ Rules for every version:
 - **Part data is not copied:** the project references library parts by id; values and their
   provenance live in `jouleon-library`.
 
-## Version 5 (current)
+## Version 6 (current)
+
+Version 6 is version 5 with three additive changes (BETA-AI-01):
+
+1. **Ripple from the inductance.** The buck `operating_point` (`jouleon_io::BuckPoint`) takes
+   the output inductance `l` in H as an alternative to `i_ripple` in A; at least one is given.
+   `BuckPoint::operating_point` maps it with the core's
+   `BuckOperatingPoint::from_ripple_or_inductance` (ΔI = (V_in − V_out)·D/(L·f_sw), CCM).
+   With both, they must agree within `RIPPLE_INDUCTANCE_REL_TOL` (1e-3 relative), otherwise
+   evaluation fails (`IoError::Calculation`). Only the given keys are written.
+2. **Steinmetz fit range.** An inline core `{ "type": "steinmetz", k, alpha, beta }` may carry
+   `fit_range` (`jouleon_core::losses::SteinmetzFitRange`: `f_min`, `f_max` in Hz,
+   `b_peak_min`, `b_peak_max` in T, `t_min`, `t_max` in °C, each optional). A library
+   material uses the range stored in `jouleon-library` (`MagneticMaterial::core_fit_range`,
+   f and B̂ bounds; the library states one curve temperature, so no temperature bound).
+3. **Warnings in the result** (not in the file): `ProjectResult::warnings` and
+   `InductorResult::warnings` hold the core's `LossWarning`s (`OutsideSteinmetzFitRange`,
+   `BuckDiscontinuousConduction`); display text from `jouleon_io::loss_warning_message`.
+
+```jsonc
+"operating_point": { "v_in": 48.0, "v_out": 12.0, "i_out": 20.0, "l": 1.5e-05, "f_sw": 200000.0 },
+"inductor": { ..., "core": { "type": "steinmetz", "k": 1.5, "alpha": 1.4, "beta": 2.5,
+  "fit_range": { "f_min": 20000.0, "f_max": 500000.0, "b_peak_min": 0.05, "b_peak_max": 0.3 } } }
+```
+
+`inductor.l` of version 5 stays informational and is not used; the ripple comes from
+`operating_point` (`i_ripple` or `l`).
+
+Evaluation changes with version 6:
+
+- Analytic buck: the total is the core's `BuckLosses::total_with_inductor` (`LossTotal`) with
+  the model warnings (`BuckOperatingPoint::model_warnings`) and the inductor's fit-range
+  warnings (`BuckOperatingPoint::inductor_fit_warnings` at the winding temperature).
+- Switching / shooting buck: the inductor losses come from the **simulated inductor current**
+  of the same run, `PeriodicResult::inductor_losses_coupled("L", params, r_th, t_ambient,
+  fit_range)` (iGSE of the simulated flux, winding loss of its spectrum), summed with
+  `LossTotal::new`. Version 5 used the analytic model of the operating point here; in CCM
+  both agree within about 1 %.
+
+Example file: `tests/data/v6_buck_inductance_fit_range.jouleon` (ripple from L, fit-range
+warning on B̂).
+
+### Migration v5 → v6
+
+Every v5 key keeps its meaning, so a v5 file is read with the v6 types; the only check is that
+a v5 buck point has `i_ripple` and no `l` (`IoError::Invalid` otherwise). Written back, a v5
+file differs only in the version number (test `stored_v5_files_open_and_round_trip_losslessly`).
+
+## Version 5
 
 Version 5 is version 4 with two changes:
 

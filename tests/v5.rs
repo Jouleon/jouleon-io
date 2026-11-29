@@ -81,11 +81,14 @@ fn dowell() -> DowellWinding {
 fn dowell_inductor(reference: ThermalReference) -> Inductor {
     Inductor {
         l: None,
-        core: CoreMaterial::Steinmetz(SteinmetzParams {
-            k: 1.5,
-            alpha: 1.4,
-            beta: 2.5,
-        }),
+        core: CoreMaterial::Steinmetz {
+            steinmetz: SteinmetzParams {
+                k: 1.5,
+                alpha: 1.4,
+                beta: 2.5,
+            },
+            fit_range: None,
+        },
         winding: Winding {
             r_dc_20: 3e-3,
             alpha_t: Some(0.00393),
@@ -172,7 +175,7 @@ fn expected_shooting() -> Project {
 
 #[test]
 fn stored_v5_files_open_and_round_trip_losslessly() {
-    assert_eq!(FORMAT_VERSION, 5);
+    assert_eq!(FORMAT_VERSION, 6);
     for (text, expected) in [
         (V5_TABLE, expected_table()),
         (V5_HEATSINK, expected_heatsink()),
@@ -183,7 +186,10 @@ fn stored_v5_files_open_and_round_trip_losslessly() {
         let s = p.to_json().unwrap();
         // Same JSON values as the stored file (number formatting may differ), and writing
         // again gives the identical text.
-        let a: Value = serde_json::from_str(text).unwrap();
+        // (apart from the version: v5 → v6 adds only optional keys).
+        let mut a: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(a["format_version"], 5);
+        a["format_version"] = 6.into();
         let b: Value = serde_json::from_str(&s).unwrap();
         assert_eq!(a, b);
         let q = Project::from_json(&s).unwrap();
@@ -400,7 +406,7 @@ fn buck_total_is_devices_plus_core_plus_winding() {
     let direct = op()
         .inductor_losses_coupled(&table_params_by_hand(), 15.0, 40.0)
         .unwrap();
-    let l = r.inductor.unwrap();
+    let l = r.inductor.clone().unwrap();
     assert_eq!(l.p_core, direct.losses.p_core);
     assert_eq!(l.p_winding, direct.losses.p_winding);
     assert_eq!(
@@ -448,7 +454,7 @@ fn inductor_on_the_heat_sink_uses_the_solved_sink_temperature() {
     let direct = op()
         .inductor_losses_coupled(&dowell_params_by_hand(), 15.0, t_sink)
         .unwrap();
-    let l = r.inductor.unwrap();
+    let l = r.inductor.clone().unwrap();
     assert_eq!(l.t_ref, t_sink);
     assert_eq!(l.t_winding, direct.t_winding);
     assert_rel(
@@ -531,7 +537,7 @@ fn fem2d_foil_winding_ac_factor_is_recomputed_on_evaluate() {
     let direct = op().inductor_losses_coupled(&by_hand, 15.0, 40.0).unwrap();
     let base = evaluate(&without_inductor(&p)).unwrap();
     // Same sweep ⇒ bit-identical inductor result.
-    let l = r.inductor.unwrap();
+    let l = r.inductor.clone().unwrap();
     assert_eq!(l.p_winding, direct.losses.p_winding);
     assert_eq!(l.t_winding, direct.t_winding);
     assert_rel(
@@ -555,7 +561,7 @@ fn fem2d_foil_winding_ac_factor_is_recomputed_on_evaluate() {
 }
 
 /// Shooting (mode 3) with an inductor: the device part is the periodic simulation, the
-/// inductor part the core's inductor model of the operating point at ambient;
+/// inductor part the core's inductor model of the simulated inductor current;
 /// `evaluate_with_waveforms` returns the same result plus the core's waveforms of that run.
 #[test]
 fn shooting_with_inductor_returns_result_and_waveforms() {
@@ -572,17 +578,26 @@ fn shooting_with_inductor_returns_result_and_waveforms() {
     assert!(!periodic.solution.waveforms.times.is_empty());
     let devices: f64 = periodic.losses.total();
 
-    let direct = op()
-        .inductor_losses_coupled(&dowell_params_by_hand(), 15.0, 40.0)
+    // Since format version 6 the inductor part comes from the simulated inductor current of
+    // the same run (core `PeriodicResult::inductor_losses_coupled`).
+    let direct = periodic
+        .inductor_losses_coupled("L", &dowell_params_by_hand(), 15.0, 40.0, None)
         .unwrap();
-    let l = r.inductor.unwrap();
+    let l = r.inductor.clone().unwrap();
     assert_eq!(l.t_winding, direct.t_winding);
+    assert_eq!(l.p_core, direct.losses.losses.p_core);
+    assert_eq!(l.p_winding, direct.losses.losses.p_winding);
     assert_rel(
         "total",
         r.total_loss,
-        devices + direct.losses.p_core + direct.losses.p_winding,
+        devices + direct.losses.losses.p_core + direct.losses.losses.p_winding,
         1e-12,
     );
+    // CCM: close to the analytic triangle model of the operating point (independent path).
+    let analytic = op()
+        .inductor_losses_coupled(&dowell_params_by_hand(), 15.0, 40.0)
+        .unwrap();
+    assert_rel("t_winding", l.t_winding, analytic.t_winding, 1e-3);
     // The split view and `evaluate` give the same result (the run is deterministic).
     let f = ProjectFile::from(p.clone());
     let g = evaluate_file_with_waveforms(&f).unwrap();

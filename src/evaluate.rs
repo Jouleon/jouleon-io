@@ -11,7 +11,7 @@
 //!
 //! This module only maps data. Every loss, temperature and thermal-network formula lives in
 //! `jouleon-core` (an F_R(f) template in `jouleon-fem2d`); the totals are sums of the core's
-//! own `total()` values.
+//! own `total()` values, and a buck total is the core's `LossTotal`.
 
 use jouleon_core::circuit::templates::{
     simulate_periodic_observed, B6Template, BuckTemplate, JunctionTemperature, PeriodicResult,
@@ -20,8 +20,9 @@ use jouleon_core::circuit::templates::{
 use jouleon_core::circuit::{Control, PeriodicMode, PeriodicOptions, Progress};
 use jouleon_core::coupling::FixedPointOptions;
 use jouleon_core::losses::{
-    AcFactorTable, AcResistanceFactor, DiodeParams, IgbtParams, InductorParams, Losses,
-    WindingResistance, COPPER_TC,
+    AcFactorTable, AcResistanceFactor, DiodeParams, FitQuantity, IgbtParams, InductorLosses,
+    InductorParams, LossTotal, LossWarning, Losses, SteinmetzFitRange, WindingResistance,
+    COPPER_TC,
 };
 use jouleon_core::thermal::{Foster, HeatsinkDevice, SharedHeatsink, ThermalPath};
 use jouleon_core::topology::BuckOperatingPoint;
@@ -75,11 +76,18 @@ pub struct ProjectResult {
     /// before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inductor: Option<InductorResult>,
+    /// Validity warnings of the models (since format version 6): the analytic buck model
+    /// beyond the CCM boundary (`BuckDiscontinuousConduction`) and the inductor core outside
+    /// its Steinmetz fit range (`OutsideSteinmetzFitRange`). The values are computed anyway.
+    /// Text for display: [`loss_warning_message`]. Not written when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<LossWarning>,
 }
 
 /// Inductor part of a [`ProjectResult`], taken unchanged from the core's
-/// `BuckInductorThermalResult`.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// `BuckInductorThermalResult` (analytic) or `InductorWaveformThermalResult` (switching /
+/// shooting, from the simulated inductor current).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InductorResult {
     /// Core loss in W.
     pub p_core: f64,
@@ -97,12 +105,57 @@ pub struct InductorResult {
     pub t_ref: f64,
     /// Fixed-point iterations of the inductor's thermal coupling.
     pub iterations: usize,
+    /// Steinmetz fit-range warnings of the core loss (since format version 6; also in
+    /// [`ProjectResult::warnings`]). Not written when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<LossWarning>,
 }
 
 impl InductorResult {
-    /// Total inductor loss `p_core + p_winding` in W.
+    /// Total inductor loss `p_core + p_winding` in W (the core's `InductorLosses::total`).
     pub fn total(&self) -> f64 {
-        self.p_core + self.p_winding
+        self.losses().total()
+    }
+
+    /// The core losses of this result.
+    fn losses(&self) -> InductorLosses {
+        InductorLosses {
+            p_core: self.p_core,
+            p_winding: self.p_winding,
+            p_winding_extrapolated: self.p_winding_extrapolated,
+            winding_extrapolated: self.winding_extrapolated,
+        }
+    }
+}
+
+/// One-line English text of a core loss-model warning for display (tools, app, reports); the
+/// numbers are the core's, printed with their SI units.
+pub fn loss_warning_message(w: &LossWarning) -> String {
+    match w {
+        LossWarning::OutsideSteinmetzFitRange {
+            quantity,
+            value,
+            min,
+            max,
+        } => {
+            let (name, unit) = match quantity {
+                FitQuantity::Frequency => ("frequency", "Hz"),
+                FitQuantity::FluxDensityPeak => ("peak flux density", "T"),
+                FitQuantity::Temperature => ("core temperature", "°C"),
+            };
+            let bound = |b: &Option<f64>| b.map_or_else(|| "-".to_string(), |x| format!("{x}"));
+            format!(
+                "core loss outside the Steinmetz fit range: {name} {value} {unit} is outside \
+                 [{}, {}] {unit}; the Steinmetz value is extrapolated",
+                bound(min),
+                bound(max)
+            )
+        }
+        LossWarning::BuckDiscontinuousConduction { i_out, half_ripple } => format!(
+            "buck beyond the CCM boundary: half ripple {half_ripple} A > i_out {i_out} A; the \
+             analytic model assumes forced CCM (synchronous buck), use a switching or shooting \
+             simulation for DCM"
+        ),
     }
 }
 
@@ -295,7 +348,7 @@ fn run(
 /// for errors of the field-solver template or sweep.
 pub fn inductor_params(inductor: &Inductor) -> Result<InductorParams, IoError> {
     let core = match &inductor.core {
-        CoreMaterial::Steinmetz(s) => *s,
+        CoreMaterial::Steinmetz { steinmetz, .. } => *steinmetz,
         CoreMaterial::Library { material } => jouleon_library::find_magnetic_material(material)
             .ok_or_else(|| {
                 invalid(format!(
@@ -349,8 +402,46 @@ pub fn inductor_params(inductor: &Inductor) -> Result<InductorParams, IoError> {
     })
 }
 
-/// Inductor losses of a buck study: `inductor_losses_coupled` with the inductor's R_th to
-/// ambient `t_ambient` or to the solved heat-sink temperature `t_sink` (°C).
+/// Steinmetz fit range of the inductor's core material: the project's own `fit_range` for
+/// inline Steinmetz parameters, the library material's range
+/// (`MagneticMaterial::core_fit_range`) for a library material. `None` when none is stated.
+///
+/// # Errors
+///
+/// [`IoError::Invalid`] for an unknown or invalid library material.
+pub fn inductor_fit_range(inductor: &Inductor) -> Result<Option<SteinmetzFitRange>, IoError> {
+    match &inductor.core {
+        CoreMaterial::Steinmetz { fit_range, .. } => Ok(*fit_range),
+        CoreMaterial::Library { material } => jouleon_library::find_magnetic_material(material)
+            .ok_or_else(|| {
+                invalid(format!(
+                    "study.inductor.core: unknown library material \"{material}\""
+                ))
+            })?
+            .core_fit_range()
+            .map(Some)
+            .map_err(|e| invalid(format!("library: {e}"))),
+    }
+}
+
+/// Reference temperature (°C) of the inductor's thermal path: `t_ambient` or the solved
+/// heat-sink temperature `t_sink`.
+fn inductor_t_ref(l: &Inductor, t_ambient: f64, t_sink: Option<f64>) -> Result<f64, IoError> {
+    match l.thermal.reference {
+        ThermalReference::Ambient => Ok(t_ambient),
+        ThermalReference::Heatsink => t_sink.ok_or_else(|| {
+            invalid(
+                "study.inductor.thermal.reference = heatsink needs a shared_heatsink thermal \
+                 setup in the analytic mode"
+                    .into(),
+            )
+        }),
+    }
+}
+
+/// Inductor losses of an analytic buck study: `inductor_losses_coupled` with the inductor's
+/// R_th to ambient `t_ambient` or to the solved heat-sink temperature `t_sink` (°C), with the
+/// fit-range warnings of `inductor_fit_warnings` at the winding temperature.
 fn inductor_result(
     op: &BuckOperatingPoint,
     inductor: &Option<Inductor>,
@@ -360,20 +451,17 @@ fn inductor_result(
     let Some(l) = inductor else {
         return Ok(None);
     };
-    let t_ref = match l.thermal.reference {
-        ThermalReference::Ambient => t_ambient,
-        ThermalReference::Heatsink => t_sink.ok_or_else(|| {
-            invalid(
-                "study.inductor.thermal.reference = heatsink needs a shared_heatsink thermal \
-                 setup in the analytic mode"
-                    .into(),
-            )
-        })?,
-    };
+    let t_ref = inductor_t_ref(l, t_ambient, t_sink)?;
     let params = inductor_params(l)?;
     let r = op
         .inductor_losses_coupled(&params, l.thermal.r_th, t_ref)
         .map_err(IoError::Calculation)?;
+    let warnings = match inductor_fit_range(l)? {
+        Some(fit) => op
+            .inductor_fit_warnings(&params, &fit, r.t_winding)
+            .map_err(IoError::Calculation)?,
+        None => Vec::new(),
+    };
     Ok(Some(InductorResult {
         p_core: r.losses.p_core,
         p_winding: r.losses.p_winding,
@@ -382,15 +470,52 @@ fn inductor_result(
         t_winding: r.t_winding,
         t_ref,
         iterations: r.iterations,
+        warnings,
     }))
 }
 
-/// Total loss in W: the devices' core total plus the inductor's total.
-fn with_inductor(devices_total: f64, inductor: &Option<InductorResult>) -> f64 {
-    match inductor {
-        Some(l) => devices_total + l.total(),
-        None => devices_total,
+/// Inductor losses of a switching / shooting buck: the core's
+/// `PeriodicResult::inductor_losses_coupled` of the simulated current of the template's
+/// inductor element `"L"`, with R_th to `t_ambient` (°C) and the fit-range warnings.
+fn periodic_inductor_result(
+    r: &PeriodicResult,
+    l: &Inductor,
+    t_ambient: f64,
+) -> Result<InductorResult, IoError> {
+    let t_ref = inductor_t_ref(l, t_ambient, None)?;
+    let params = inductor_params(l)?;
+    let fit = inductor_fit_range(l)?;
+    let w = r
+        .inductor_losses_coupled(BUCK_INDUCTOR, &params, l.thermal.r_th, t_ref, fit.as_ref())
+        .map_err(IoError::Calculation)?;
+    let x = &w.losses.losses;
+    Ok(InductorResult {
+        p_core: x.p_core,
+        p_winding: x.p_winding,
+        p_winding_extrapolated: x.p_winding_extrapolated,
+        winding_extrapolated: x.winding_extrapolated,
+        t_winding: w.t_winding,
+        t_ref,
+        iterations: w.iterations,
+        warnings: w.losses.warnings.clone(),
+    })
+}
+
+/// Name of the output inductor element of the core's buck template.
+const BUCK_INDUCTOR: &str = "L";
+
+/// The core's `LossTotal` of the devices' total `p_devices` (W), the inductor (if any) and
+/// the model warnings `warnings` plus the inductor's fit-range warnings.
+fn loss_total(
+    p_devices: f64,
+    inductor: &Option<InductorResult>,
+    mut warnings: Vec<LossWarning>,
+) -> Result<LossTotal, IoError> {
+    if let Some(l) = inductor {
+        warnings.extend(l.warnings.iter().copied());
     }
+    let losses = inductor.as_ref().map(InductorResult::losses);
+    LossTotal::new(p_devices, losses.as_ref(), warnings).map_err(IoError::Calculation)
 }
 
 /// Analytic mode (mode 1).
@@ -402,6 +527,7 @@ fn analytic(project: &Project) -> Result<ProjectResult, IoError> {
             low_side,
             inductor,
         } => {
+            let op = op.operating_point()?;
             let (hs, ls, thermal, t_a) = mosfet_pair(project, high_side, low_side)?;
             let (hs, ls) = (&hs.electrical, &ls.electrical);
             let (losses, t_j, t_sink) = match thermal {
@@ -419,19 +545,27 @@ fn analytic(project: &Project) -> Result<ProjectResult, IoError> {
                     (r.losses, (t.t_j[0], t.t_j[1]), Some(t.t_sink))
                 }
             };
-            let inductor = inductor_result(op, inductor, t_a, t_sink)?;
-            let total = with_inductor(losses.total(), &inductor);
+            let inductor = inductor_result(&op, inductor, t_a, t_sink)?;
+            let mut warnings = op.model_warnings().map_err(IoError::Calculation)?;
+            if let Some(l) = &inductor {
+                warnings.extend(l.warnings.iter().copied());
+            }
+            let parts = inductor.as_ref().map(InductorResult::losses);
+            let total = losses
+                .total_with_inductor(parts.as_ref(), warnings)
+                .map_err(IoError::Calculation)?;
             Ok(ProjectResult {
                 devices: vec![
                     switch_result(high_side, &losses.high_side, t_j.0),
                     switch_result(low_side, &losses.low_side, t_j.1),
                 ],
-                total_loss: total,
-                efficiency: eta(op.p_out(), total)?,
+                total_loss: total.total,
+                efficiency: eta(op.p_out(), total.total)?,
                 t_sink,
                 mode: SimulationMode::Analytic,
                 periodic: None,
                 inductor,
+                warnings: total.warnings,
             })
         }
         Study::HalfBridge {
@@ -467,6 +601,7 @@ fn analytic(project: &Project) -> Result<ProjectResult, IoError> {
                 mode: SimulationMode::Analytic,
                 periodic: None,
                 inductor: None,
+                warnings: Vec::new(),
             })
         }
         Study::B6 {
@@ -505,6 +640,7 @@ fn analytic(project: &Project) -> Result<ProjectResult, IoError> {
                 mode: SimulationMode::Analytic,
                 periodic: None,
                 inductor: None,
+                warnings: Vec::new(),
             })
         }
     }
@@ -812,8 +948,8 @@ struct TemplateSetup {
     p_out: jouleon_core::Result<f64>,
     /// Placement ids in template device order, and whether each is a diode position.
     ids: Vec<(String, bool)>,
-    /// Buck operating point and inductor, for the inductor losses.
-    inductor: Option<(BuckOperatingPoint, Inductor)>,
+    /// Buck inductor, for the inductor losses of the simulated current.
+    inductor: Option<Inductor>,
 }
 
 fn template_setup(project: &Project, sim: &Simulation) -> Result<TemplateSetup, IoError> {
@@ -844,6 +980,7 @@ fn template_setup(project: &Project, sim: &Simulation) -> Result<TemplateSetup, 
             low_side,
             inductor,
         } => {
+            let op = &op.operating_point()?;
             let (hs, ls, r_th_ja) = pair(high_side, low_side)?;
             let c_out = required(sim.c_out, "c_out", "F", "buck")?;
             let t = BuckTemplate::from_operating_point(op, c_out, &hs.electrical, &ls.electrical)
@@ -855,7 +992,7 @@ fn template_setup(project: &Project, sim: &Simulation) -> Result<TemplateSetup, 
                 f_sw: op.f_sw,
                 p_out: op.p_out(),
                 ids: ids(high_side, low_side),
-                inductor: inductor.clone().map(|l| (op.clone(), l)),
+                inductor: inductor.clone(),
             }
         }
         Study::HalfBridge {
@@ -990,12 +1127,12 @@ fn periodic(
     observer: &mut dyn FnMut(Progress) -> Control,
 ) -> Result<Evaluation, IoError> {
     let (setup, t_j, opts) = periodic_setup(project, sim, mode)?;
-    // The inductor model needs only the operating point (and fails fast on bad inductor
-    // data before the simulation runs).
-    let inductor = match &setup.inductor {
-        Some((op, l)) => inductor_result(op, &Some(l.clone()), setup.t_ambient, None)?,
-        None => None,
-    };
+    // Fail fast on bad inductor data before the simulation runs.
+    if let Some(l) = &setup.inductor {
+        inductor_t_ref(l, setup.t_ambient, None)?;
+        inductor_params(l)?;
+        inductor_fit_range(l)?;
+    }
     let r: PeriodicResult = simulate_periodic_observed(&setup.template, &t_j, &opts, observer)
         .map_err(IoError::Calculation)?;
     let devices = setup
@@ -1017,11 +1154,15 @@ fn periodic(
             }
         })
         .collect();
-    let total = with_inductor(r.losses.total(), &inductor);
+    let inductor = match &setup.inductor {
+        Some(l) => Some(periodic_inductor_result(&r, l, setup.t_ambient)?),
+        None => None,
+    };
+    let total = loss_total(r.losses.total(), &inductor, Vec::new())?;
     let result = ProjectResult {
         devices,
-        total_loss: total,
-        efficiency: eta(setup.p_out, total)?,
+        total_loss: total.total,
+        efficiency: eta(setup.p_out, total.total)?,
         t_sink: None,
         mode: sim.mode,
         periodic: Some(PeriodicStats {
@@ -1033,6 +1174,7 @@ fn periodic(
             energy_residual: r.losses.power.residual,
         }),
         inductor,
+        warnings: total.warnings,
     };
     Ok(Evaluation {
         result,

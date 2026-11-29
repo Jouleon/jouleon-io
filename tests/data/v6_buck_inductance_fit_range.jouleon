@@ -1,0 +1,69 @@
+{
+  "format_version": 6,
+  "name": "Buck 48→12 V, ripple from L = 15 µH, Steinmetz fit range",
+  "units": "si",
+  "parts": [
+    {
+      "id": "high_side",
+      "library_id": "example-si-100v",
+      "kind": "mosfet"
+    },
+    {
+      "id": "low_side",
+      "library_id": "example-si-100v",
+      "kind": "mosfet"
+    }
+  ],
+  "thermal": {
+    "type": "per_device",
+    "t_ambient": 40.0,
+    "devices": [
+      {
+        "part": "high_side",
+        "r_case_ambient": 2.0
+      },
+      {
+        "part": "low_side",
+        "r_case_ambient": 2.0
+      }
+    ]
+  },
+  "study": {
+    "type": "buck",
+    "operating_point": {
+      "v_in": 48.0,
+      "v_out": 12.0,
+      "i_out": 20.0,
+      "l": 1.5e-05,
+      "f_sw": 200000.0
+    },
+    "high_side": "high_side",
+    "low_side": "low_side",
+    "inductor": {
+      "v_e": 3e-06,
+      "a_e": 5e-05,
+      "turns": 10,
+      "core": {
+        "type": "steinmetz",
+        "k": 1.5,
+        "alpha": 1.4,
+        "beta": 2.5,
+        "fit_range": {
+          "f_min": 20000.0,
+          "f_max": 500000.0,
+          "b_peak_min": 0.05,
+          "b_peak_max": 0.3
+        }
+      },
+      "winding": {
+        "r_dc_20": 0.003
+      },
+      "thermal": {
+        "r_th": 15.0
+      }
+    }
+  },
+  "simulation": {
+    "mode": "analytic"
+  }
+}

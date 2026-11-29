@@ -162,7 +162,7 @@ fn buck_project_matches_tool_and_reference_case() {
             i["v_in"].as_f64().unwrap(),
             i["v_out"].as_f64().unwrap(),
             i["i_out"].as_f64().unwrap(),
-            i["i_ripple"].as_f64().unwrap(),
+            i["i_ripple"].as_f64(),
             i["f_sw"].as_f64().unwrap()
         )
     );

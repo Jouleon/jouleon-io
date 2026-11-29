@@ -6,7 +6,7 @@
 //! `jouleon_core::topology::BuckOperatingPoint::inductor_losses_coupled`; every loss and
 //! temperature formula lives in `jouleon-core` / `jouleon-fem2d`.
 
-use jouleon_core::losses::{AcFactorTable, DowellWinding, SteinmetzParams};
+use jouleon_core::losses::{AcFactorTable, DowellWinding, SteinmetzFitRange, SteinmetzParams};
 use serde::{Deserialize, Serialize};
 
 use crate::IoError;
@@ -43,8 +43,17 @@ pub struct Inductor {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CoreMaterial {
     /// Steinmetz parameters given in the project: k in W/m³ (with f in Hz and B̂ in T), α, β
-    /// dimensionless (`jouleon_core::losses::SteinmetzParams`).
-    Steinmetz(SteinmetzParams),
+    /// dimensionless (`jouleon_core::losses::SteinmetzParams`, written flat next to `type`).
+    Steinmetz {
+        /// The Steinmetz parameters.
+        #[serde(flatten)]
+        steinmetz: SteinmetzParams,
+        /// Range of the measurements the parameters were fitted to (since format version 6;
+        /// f in Hz, B̂ in T, T in °C, every bound optional). Outside it the loss is still
+        /// computed and a warning is returned.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fit_range: Option<SteinmetzFitRange>,
+    },
     /// A material of the built-in `jouleon-library` (e.g. `"example-ferrite"`), resolved with
     /// `jouleon_library::find_magnetic_material` when evaluating.
     Library {
@@ -170,10 +179,27 @@ impl Inductor {
         finite("v_e", self.v_e)?;
         finite("a_e", self.a_e)?;
         match &self.core {
-            CoreMaterial::Steinmetz(s) => {
+            CoreMaterial::Steinmetz {
+                steinmetz: s,
+                fit_range,
+            } => {
                 finite("core.k", s.k)?;
                 finite("core.alpha", s.alpha)?;
                 finite("core.beta", s.beta)?;
+                if let Some(r) = fit_range {
+                    for (k, x) in [
+                        ("f_min", r.f_min),
+                        ("f_max", r.f_max),
+                        ("b_peak_min", r.b_peak_min),
+                        ("b_peak_max", r.b_peak_max),
+                        ("t_min", r.t_min),
+                        ("t_max", r.t_max),
+                    ] {
+                        if let Some(x) = x {
+                            finite(&format!("core.fit_range.{k}"), x)?;
+                        }
+                    }
+                }
             }
             CoreMaterial::Library { material } => {
                 if material.trim().is_empty() {
