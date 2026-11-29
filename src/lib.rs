@@ -4,33 +4,43 @@
 //! `project.json` plus binary results later. Every file carries an integer `format_version`;
 //! older versions are migrated on load, newer ones are rejected with a clear error.
 //!
-//! The schema of the current version ([`FORMAT_VERSION`] = 3) and the migration history are
+//! The schema of the current version ([`FORMAT_VERSION`] = 4) and the migration history are
 //! documented in `crates/jouleon-io/SCHEMA.md`. This crate only stores data: it holds no
 //! physics and checks only structure (finite numbers, unique and resolvable ids), never
 //! physical validity, which `jouleon-core` checks when it calculates.
 //!
 //! [`evaluate`] runs the study of a project: it resolves the parts in `jouleon-library`, maps
 //! the thermal setup to `jouleon-core` types and calls the core's coupled loss functions. It
-//! only maps data; every formula lives in `jouleon-core`.
+//! only maps data; every formula lives in `jouleon-core`. [`evaluate_file`] (and
+//! [`evaluate_with`]) also run the switching (mode 2) and shooting (mode 3) simulations of the
+//! core's converter templates, selected by the file's [`Simulation`] settings.
+//!
+//! [`spice`] imports a SPICE netlist subset into a `jouleon_core::circuit::Circuit`.
 
 mod evaluate;
+pub mod spice;
 mod v1;
 mod v2;
+mod v3;
 
-pub use evaluate::{evaluate, DeviceResult, ProjectResult};
+pub use evaluate::{
+    evaluate, evaluate_file, evaluate_with, periodic_inputs, DeviceResult, PeriodicStats,
+    ProjectResult,
+};
 
 use jouleon_core::thermal::{Cauer, Foster};
 use jouleon_core::topology::{B6OperatingPoint, BuckOperatingPoint, HalfBridgeOperatingPoint};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Current project format version, written by [`Project::to_json`].
-pub const FORMAT_VERSION: u32 = 3;
+/// Current project format version, written by [`ProjectFile::to_json`] and [`Project::to_json`].
+pub const FORMAT_VERSION: u32 = 4;
 
 /// Oldest project format version that [`Project::from_json`] can still open (and migrate).
 pub const OLDEST_SUPPORTED_VERSION: u32 = 1;
 
-/// A Jouleon project (format version 3).
+/// The inputs of a Jouleon project: parts, thermal setup and study (format version 4 without
+/// its `simulation` section, which [`ProjectFile`] holds next to it).
 ///
 /// The format version is not a field: it is written by [`Project::to_json`] and checked by
 /// [`Project::from_json`].
@@ -188,6 +198,110 @@ pub enum Study {
     },
 }
 
+/// How [`evaluate_file`] calculates the study (the `simulation` section, since format
+/// version 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SimulationMode {
+    /// Simulation mode 1: the closed-form losses of `jouleon_core::topology` (the only mode of
+    /// format versions 1 to 3).
+    #[default]
+    Analytic,
+    /// Simulation mode 2: the converter template's circuit integrated period after period
+    /// from its start-up state until it repeats (`PeriodicMode::BruteForce` of
+    /// `jouleon_core::circuit::templates::simulate_periodic`).
+    Switching,
+    /// Simulation mode 3: periodic steady state of the converter template's circuit by
+    /// Newton shooting (`PeriodicMode::Shooting`).
+    Shooting,
+}
+
+/// The `simulation` section of a project file (since format version 4): the mode and its
+/// solver options.
+///
+/// Every option is optional; `None` means "the default stated on the field". Options that the
+/// chosen mode does not use are kept (round trip) and ignored, so switching the mode back and
+/// forth in the app does not lose them. Only finiteness is checked on load; ranges are checked
+/// by `jouleon-core` when it calculates ([`IoError::Calculation`]) or by [`evaluate_file`]
+/// ([`IoError::Invalid`]).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Simulation {
+    /// Which calculation [`evaluate_file`] runs.
+    pub mode: SimulationMode,
+    /// `switching`: simulated time budget in s (> 0). The brute-force run may integrate at
+    /// most floor(`t_stop` / T) periods of length T (T = 1/f_sw for buck and half bridge,
+    /// 1/f_out for B6); fewer than one period is an error. Combined with `max_periods` the
+    /// smaller limit applies. Unused by the other modes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_stop: Option<f64>,
+    /// `switching` / `shooting`: relative local-truncation-error tolerance of the
+    /// integration (dimensionless, > 0). Default: the core default of
+    /// `PeriodicOptions::new` (1e-4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rel_tol: Option<f64>,
+    /// `switching`: maximum number of periods (≥ 1). Default: the core default of
+    /// `PeriodicOptions::new` (100 000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_periods: Option<u64>,
+    /// `switching` / `shooting`: steady-state tolerance on the scaled residual
+    /// max |x(T) − x₀| / max(|x₀|, 1) (dimensionless, > 0). Default: the core default of
+    /// `PeriodicOptions::new` (1e-9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ss_tol: Option<f64>,
+    /// `switching` / `shooting`: largest integration step in s (> 0). Default: one hundredth
+    /// of the switching period, 1/(100·f_sw) with f_sw of the study's operating point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h_max: Option<f64>,
+    /// `switching` / `shooting`, buck and half bridge: output capacitance of the template
+    /// circuit in F (> 0). The analytic operating point does not define it, so it is
+    /// required for these studies (no default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub c_out: Option<f64>,
+    /// `switching` / `shooting`, B6: output (fundamental) frequency in Hz (> 0, f_sw an
+    /// integer multiple of it). The analytic operating point does not define it, so it is
+    /// required for the B6 study (no default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub f_out: Option<f64>,
+}
+
+impl Simulation {
+    /// Structural check: every number that is given is finite.
+    pub fn validate(&self) -> Result<(), IoError> {
+        for (name, x) in [
+            ("t_stop", self.t_stop),
+            ("rel_tol", self.rel_tol),
+            ("ss_tol", self.ss_tol),
+            ("h_max", self.h_max),
+            ("c_out", self.c_out),
+            ("f_out", self.f_out),
+        ] {
+            if let Some(x) = x {
+                if !x.is_finite() {
+                    return Err(IoError::Invalid(format!(
+                        "simulation.{name} = {x} is not a finite number"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A whole project file (format version 4): the project inputs plus the `simulation`
+/// section.
+///
+/// [`ProjectFile::from_json`] / [`ProjectFile::to_json`] are the lossless round trip of a
+/// file. [`Project::from_json`] / [`Project::to_json`] read and write the same files but drop
+/// (read) or default (write: `analytic`) the simulation section, for callers that only edit
+/// the project inputs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectFile {
+    /// Parts, thermal setup and study.
+    pub project: Project,
+    /// Simulation mode and solver options (default: analytic, no options).
+    pub simulation: Simulation,
+}
+
 /// Errors when reading or writing a project file.
 #[derive(Debug)]
 pub enum IoError {
@@ -250,28 +364,20 @@ impl From<serde_json::Error> for IoError {
     }
 }
 
-impl Project {
-    /// Serialises the project as pretty JSON with `format_version` = [`FORMAT_VERSION`].
+impl ProjectFile {
+    /// Serialises the file as pretty JSON with `format_version` = [`FORMAT_VERSION`]; keys in
+    /// the order `format_version`, `name`, `units`, `parts`, `thermal`, `study`,
+    /// `simulation`.
     ///
-    /// Fails with [`IoError::Invalid`] if [`Project::validate`] fails, so that every written
-    /// file opens again and the round trip is lossless.
+    /// Fails with [`IoError::Invalid`] if [`ProjectFile::validate`] fails, so that every
+    /// written file opens again and the round trip is lossless.
     pub fn to_json(&self) -> Result<String, IoError> {
-        self.validate()?;
-        // The version goes first so that it is visible at the top of the file; the other keys
-        // keep the declaration order of the structs (stable, diff-friendly output).
-        #[derive(Serialize)]
-        struct Envelope<'a> {
-            format_version: u32,
-            #[serde(flatten)]
-            project: &'a Project,
-        }
-        Ok(serde_json::to_string_pretty(&Envelope {
-            format_version: FORMAT_VERSION,
-            project: self,
-        })?)
+        write_json(&self.project, &self.simulation)
     }
 
     /// Reads a project file of any supported version and migrates it to the current one.
+    /// Files of versions 1 to 3 have no simulation section and get [`Simulation::default`]
+    /// (analytic, the only mode they knew).
     ///
     /// Unknown extra keys are ignored (forward compatibility within a version); wrong types,
     /// unknown enum tags and unknown unit systems are errors. Never panics on bad input.
@@ -282,16 +388,76 @@ impl Project {
             .remove("format_version")
             .and_then(|v| v.as_u64())
             .ok_or(IoError::MissingVersion)?;
-        let project = match version {
+        let file = match version {
             1 => serde_json::from_value::<v1::ProjectV1>(value)?
                 .migrate()
+                .migrate()
                 .migrate(),
-            2 => serde_json::from_value::<v2::ProjectV2>(value)?.migrate(),
-            3 => serde_json::from_value::<Project>(value)?,
+            2 => serde_json::from_value::<v2::ProjectV2>(value)?
+                .migrate()
+                .migrate(),
+            3 => serde_json::from_value::<v3::ProjectV3>(value)?.migrate(),
+            4 => {
+                let simulation = match map.remove("simulation") {
+                    None => Simulation::default(),
+                    Some(v) => serde_json::from_value(v)?,
+                };
+                ProjectFile {
+                    project: serde_json::from_value(value)?,
+                    simulation,
+                }
+            }
             v => return Err(IoError::UnsupportedVersion(v)),
         };
-        project.validate()?;
-        Ok(project)
+        file.validate()?;
+        Ok(file)
+    }
+
+    /// [`Project::validate`] and [`Simulation::validate`].
+    pub fn validate(&self) -> Result<(), IoError> {
+        self.project.validate()?;
+        self.simulation.validate()
+    }
+}
+
+/// Writes `project` and `simulation` as a current-version file.
+fn write_json(project: &Project, simulation: &Simulation) -> Result<String, IoError> {
+    project.validate()?;
+    simulation.validate()?;
+    // The version goes first so that it is visible at the top of the file; the other keys
+    // keep the declaration order of the structs (stable, diff-friendly output).
+    #[derive(Serialize)]
+    struct Envelope<'a> {
+        format_version: u32,
+        #[serde(flatten)]
+        project: &'a Project,
+        simulation: &'a Simulation,
+    }
+    Ok(serde_json::to_string_pretty(&Envelope {
+        format_version: FORMAT_VERSION,
+        project,
+        simulation,
+    })?)
+}
+
+impl Project {
+    /// Serialises the project as a current-version file (pretty JSON, `format_version` =
+    /// [`FORMAT_VERSION`]) with the default simulation section (`analytic`). Use
+    /// [`ProjectFile::to_json`] to write other simulation settings.
+    ///
+    /// Fails with [`IoError::Invalid`] if [`Project::validate`] fails, so that every written
+    /// file opens again and the round trip is lossless.
+    pub fn to_json(&self) -> Result<String, IoError> {
+        write_json(self, &Simulation::default())
+    }
+
+    /// Reads a project file of any supported version ([`ProjectFile::from_json`]) and returns
+    /// its project inputs; the simulation section is checked but dropped.
+    ///
+    /// Unknown extra keys are ignored (forward compatibility within a version); wrong types,
+    /// unknown enum tags and unknown unit systems are errors. Never panics on bad input.
+    pub fn from_json(s: &str) -> Result<Self, IoError> {
+        ProjectFile::from_json(s).map(|f| f.project)
     }
 
     /// Looks up a part placement by its [`PartRef::id`].
@@ -542,7 +708,7 @@ mod tests {
     fn round_trip_is_lossless() {
         let p = full_project();
         let s = p.to_json().unwrap();
-        assert!(s.trim_start().starts_with("{\n  \"format_version\": 3,"));
+        assert!(s.trim_start().starts_with("{\n  \"format_version\": 4,"));
         let q = Project::from_json(&s).unwrap();
         assert_eq!(q, p);
         // Writing again gives the identical text.
@@ -565,21 +731,21 @@ mod tests {
         assert_eq!(Project::from_json(&p.to_json().unwrap()).unwrap(), p);
     }
 
-    fn v3_text() -> String {
+    fn v4_text() -> String {
         full_project().to_json().unwrap()
     }
 
     fn edit(f: impl FnOnce(&mut Value)) -> String {
-        let mut v: Value = serde_json::from_str(&v3_text()).unwrap();
+        let mut v: Value = serde_json::from_str(&v4_text()).unwrap();
         f(&mut v);
         v.to_string()
     }
 
     #[test]
     fn newer_version_is_rejected_with_clear_message() {
-        let s = edit(|v| v["format_version"] = 4.into());
+        let s = edit(|v| v["format_version"] = 5.into());
         let e = Project::from_json(&s).unwrap_err();
-        assert!(matches!(e, IoError::UnsupportedVersion(4)));
+        assert!(matches!(e, IoError::UnsupportedVersion(5)));
         assert!(e.to_string().contains("newer"), "{e}");
         assert!(e.to_string().contains("update Jouleon"), "{e}");
     }
@@ -694,9 +860,117 @@ mod tests {
         assert!(matches!(p.to_json(), Err(IoError::Invalid(_))));
     }
 
+    fn full_simulation() -> Simulation {
+        Simulation {
+            mode: SimulationMode::Switching,
+            t_stop: Some(2e-3),
+            rel_tol: Some(1e-5),
+            max_periods: Some(400),
+            ss_tol: Some(1e-7),
+            h_max: Some(5e-8),
+            c_out: Some(100e-6),
+            f_out: Some(50.0),
+        }
+    }
+
+    #[test]
+    fn project_file_round_trip_is_lossless() {
+        for simulation in [
+            Simulation::default(),
+            full_simulation(),
+            Simulation {
+                mode: SimulationMode::Shooting,
+                c_out: Some(1.0 / 3.0),
+                ..Simulation::default()
+            },
+        ] {
+            let f = ProjectFile {
+                project: full_project(),
+                simulation,
+            };
+            let s = f.to_json().unwrap();
+            let g = ProjectFile::from_json(&s).unwrap();
+            assert_eq!(g, f);
+            assert_eq!(g.to_json().unwrap(), s);
+        }
+    }
+
+    #[test]
+    fn simulation_section_is_written_last_and_options_only_when_set() {
+        let s = full_project().to_json().unwrap();
+        assert!(
+            s.ends_with("\n  \"simulation\": {\n    \"mode\": \"analytic\"\n  }\n}"),
+            "{s}"
+        );
+        let f = ProjectFile {
+            project: full_project(),
+            simulation: full_simulation(),
+        };
+        let v: Value = serde_json::from_str(&f.to_json().unwrap()).unwrap();
+        assert_eq!(
+            v["simulation"],
+            serde_json::json!({ "mode": "switching", "t_stop": 2e-3, "rel_tol": 1e-5,
+                "max_periods": 400, "ss_tol": 1e-7, "h_max": 5e-8, "c_out": 100e-6,
+                "f_out": 50.0 })
+        );
+    }
+
+    #[test]
+    fn missing_simulation_section_defaults_to_analytic() {
+        let s = edit(|v| {
+            v.as_object_mut().unwrap().remove("simulation");
+        });
+        let f = ProjectFile::from_json(&s).unwrap();
+        assert_eq!(f.simulation, Simulation::default());
+        assert_eq!(f.simulation.mode, SimulationMode::Analytic);
+        assert_eq!(f.project, full_project());
+    }
+
+    #[test]
+    fn project_from_json_drops_the_simulation_section() {
+        let f = ProjectFile {
+            project: full_project(),
+            simulation: full_simulation(),
+        };
+        let p = Project::from_json(&f.to_json().unwrap()).unwrap();
+        assert_eq!(p, full_project());
+    }
+
+    #[test]
+    fn bad_simulation_sections_fail() {
+        for bad in [
+            edit(|v| v["simulation"]["mode"] = "spice".into()),
+            edit(|v| v["simulation"] = serde_json::json!({})),
+            edit(|v| v["simulation"] = "shooting".into()),
+            edit(|v| v["simulation"]["t_stop"] = "1 ms".into()),
+            edit(|v| v["simulation"]["max_periods"] = (-1).into()),
+            edit(|v| v["simulation"]["max_periods"] = 1.5.into()),
+        ] {
+            assert!(
+                matches!(ProjectFile::from_json(&bad), Err(IoError::Json(_))),
+                "{bad}"
+            );
+        }
+        // Unknown keys inside the section are ignored, like everywhere else.
+        let s = edit(|v| v["simulation"]["solver"] = "x".into());
+        assert_eq!(
+            ProjectFile::from_json(&s).unwrap().simulation,
+            Simulation::default()
+        );
+        // Non-finite options cannot be written.
+        let f = ProjectFile {
+            project: full_project(),
+            simulation: Simulation {
+                h_max: Some(f64::NAN),
+                ..full_simulation()
+            },
+        };
+        assert!(matches!(f.to_json(), Err(IoError::Invalid(_))));
+    }
+
     #[test]
     fn malformed_input_does_not_panic() {
-        let text = v3_text();
+        let text = v4_text();
         // Every prefix of a valid file (truncation) must give an error, never a panic.
         for (k, _) in text.char_indices() {
             assert!(Project::from_json(&text[..k]).is_err());

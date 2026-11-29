@@ -1,4 +1,4 @@
-//! Format version 1 (phase 0) and its migration to version 2 (then on to 3 via `v2`).
+//! Format version 1 (phase 0) and its migration to version 2 (then on to 3 and 4 via `v2`, `v3`).
 //!
 //! These types are frozen: they describe files that already exist on disk. Never change them;
 //! add a new version instead.

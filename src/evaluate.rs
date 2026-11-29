@@ -1,16 +1,28 @@
 //! Evaluation of a project's study: resolve parts in `jouleon-library`, map the thermal setup
 //! to `jouleon-core` types and call the core's coupled loss functions.
 //!
+//! In the switching and shooting modes ([`SimulationMode`]) the study is mapped to the core's
+//! converter template (`from_operating_point`) and solved by
+//! `jouleon_core::circuit::templates::simulate_periodic`.
+//!
 //! This module only maps data. Every loss, temperature and thermal-network formula lives in
 //! `jouleon-core`; the totals are the core's own `total()` values.
 
+use jouleon_core::circuit::templates::{
+    simulate_periodic, B6Template, BuckTemplate, JunctionTemperature, PeriodicResult,
+    PeriodicTemplate, TemplateThermal,
+};
+use jouleon_core::circuit::{PeriodicMode, PeriodicOptions};
 use jouleon_core::coupling::FixedPointOptions;
 use jouleon_core::losses::{DiodeParams, IgbtParams, Losses};
 use jouleon_core::thermal::{Foster, HeatsinkDevice, SharedHeatsink, ThermalPath};
 use jouleon_library::{IgbtRecord, Switch};
 use serde::{Deserialize, Serialize};
 
-use crate::{IoError, JunctionCase, PartKind, PartRef, Project, Study, ThermalSetup};
+use crate::{
+    IoError, JunctionCase, PartKind, PartRef, Project, ProjectFile, Simulation, SimulationMode,
+    Study, ThermalSetup,
+};
 
 /// Result of [`evaluate`] for one placed device.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44,9 +56,33 @@ pub struct ProjectResult {
     pub efficiency: Option<f64>,
     /// Heat-sink temperature in °C for a shared heat sink, `None` for per-device paths.
     pub t_sink: Option<f64>,
+    /// The mode that produced this result.
+    pub mode: SimulationMode,
+    /// Solver statistics of the switching / shooting modes, `None` for `analytic`.
+    pub periodic: Option<PeriodicStats>,
 }
 
-/// Evaluates the study of `project` at its electro-thermal steady state.
+/// Solver statistics of a switching / shooting evaluation, taken unchanged from the core's
+/// `PeriodicResult`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PeriodicStats {
+    /// Steady-state period T in s.
+    pub period: f64,
+    /// Newton iterations of the last periodic solve (0 for brute force).
+    pub newton_iterations: usize,
+    /// One-period integrations of the last periodic solve.
+    pub period_integrations: usize,
+    /// Fixed-point iterations of the electro-thermal coupling.
+    pub thermal_iterations: usize,
+    /// Scaled steady-state residual max |x(T) − x₀| / max(|x₀|, 1) (dimensionless).
+    pub residual: f64,
+    /// Energy-balance residual of the circuit over the period in W: source power minus
+    /// dissipated power minus stored-energy change (0 for an exact integration).
+    pub energy_residual: f64,
+}
+
+/// Evaluates the study of `project` at its electro-thermal steady state in the analytic mode
+/// (simulation mode 1); the same as [`evaluate_with`] with [`Simulation::default`].
 ///
 /// Parts are resolved in the built-in `jouleon-library`: `mosfet` placements by
 /// `jouleon_library::find`, `igbt` and `diode` placements by `jouleon_library::find_igbt` (a
@@ -78,7 +114,55 @@ pub struct ProjectResult {
 ///
 /// Never panics.
 pub fn evaluate(project: &Project) -> Result<ProjectResult, IoError> {
+    evaluate_with(project, &Simulation::default())
+}
+
+/// Evaluates a project file with its own simulation settings: [`evaluate_with`] of its
+/// project and simulation section.
+pub fn evaluate_file(file: &ProjectFile) -> Result<ProjectResult, IoError> {
+    evaluate_with(&file.project, &file.simulation)
+}
+
+/// Evaluates the study of `project` in the mode of `simulation`.
+///
+/// - [`SimulationMode::Analytic`]: [`evaluate`] (closed-form mode 1, see there).
+/// - [`SimulationMode::Switching`] / [`SimulationMode::Shooting`]: the study becomes the
+///   core's converter template and `simulate_periodic` finds its periodic steady state by
+///   brute force (`PeriodicMode::BruteForce`) or Newton shooting (`PeriodicMode::Shooting`),
+///   with the electro-thermal coupling `JunctionTemperature::Coupled` (default
+///   `FixedPointOptions`). Mappings:
+///   - buck: `BuckTemplate::from_operating_point(op, simulation.c_out, hs, ls)`;
+///   - half bridge: `BuckTemplate::from_half_bridge_operating_point(op, simulation.c_out,
+///     hs, ls)` (the core's mapping of the half-bridge operating point);
+///   - B6: `B6Template::from_operating_point(op, simulation.f_out, igbt, diode)`.
+///
+///   The MOSFET / IGBT / diode parameters are those of the library parts as in the analytic
+///   mode. The thermal setup must be `per_device` (the core templates couple each device
+///   through its own R_th,ja = Z_th,jc(∞) + `r_case_ambient`, `ThermalPath::r_th_ja`); for
+///   the B6 it lists all 12 devices. `PeriodicOptions::new(mode, h_max)` with the optional
+///   overrides of [`Simulation`]. Device results are the core's period-average losses per
+///   template device (in the study order of [`ProjectResult::devices`]); `efficiency` uses
+///   the operating point's `p_out()` like the analytic mode; [`ProjectResult::periodic`]
+///   holds the solver statistics.
+///
+/// # Errors
+///
+/// Those of [`evaluate`], plus: [`IoError::Invalid`] for a missing `simulation.c_out` /
+/// `simulation.f_out` or a `t_stop` shorter than one period; [`IoError::Unsupported`] for a
+/// shared heat sink in the switching / shooting modes; [`IoError::Calculation`] for the
+/// core's template, option and convergence errors. Never panics.
+pub fn evaluate_with(project: &Project, simulation: &Simulation) -> Result<ProjectResult, IoError> {
     project.validate()?;
+    simulation.validate()?;
+    match simulation.mode {
+        SimulationMode::Analytic => analytic(project),
+        SimulationMode::Switching => periodic(project, simulation, PeriodicMode::BruteForce),
+        SimulationMode::Shooting => periodic(project, simulation, PeriodicMode::Shooting),
+    }
+}
+
+/// Analytic mode (mode 1).
+fn analytic(project: &Project) -> Result<ProjectResult, IoError> {
     match &project.study {
         Study::Buck {
             operating_point: op,
@@ -110,6 +194,8 @@ pub fn evaluate(project: &Project) -> Result<ProjectResult, IoError> {
                 total_loss: losses.total(),
                 efficiency: eta(op.p_out(), losses.total())?,
                 t_sink,
+                mode: SimulationMode::Analytic,
+                periodic: None,
             })
         }
         Study::HalfBridge {
@@ -142,6 +228,8 @@ pub fn evaluate(project: &Project) -> Result<ProjectResult, IoError> {
                 total_loss: losses.total(),
                 efficiency: eta(op.p_out(), losses.total())?,
                 t_sink,
+                mode: SimulationMode::Analytic,
+                periodic: None,
             })
         }
         Study::B6 {
@@ -177,6 +265,8 @@ pub fn evaluate(project: &Project) -> Result<ProjectResult, IoError> {
                 total_loss: r.total(),
                 efficiency: eta(op.p_out(), r.total())?,
                 t_sink: Some(r.temperatures.t_sink),
+                mode: SimulationMode::Analytic,
+                periodic: None,
             })
         }
     }
@@ -347,31 +437,15 @@ fn mosfet_pair(project: &Project, high_side: &str, low_side: &str) -> Result<Mos
 
 type B6Setup = (IgbtParams, DiodeParams, SharedHeatsink, f64);
 
-/// Device parameters and the 12-device heat sink of a B6 study.
-fn b6_setup(
+/// The 12 library records of a B6 study, IGBTs then diodes, with their placement ids, and the
+/// core parameters of the (identical) IGBT and diode.
+type B6Parts<'a> = (Vec<(IgbtRecord, &'a str)>, IgbtParams, DiodeParams);
+
+fn b6_parts<'a>(
     project: &Project,
-    igbts: &[String; 6],
-    diodes: &[String; 6],
-) -> Result<B6Setup, IoError> {
-    let ThermalSetup::SharedHeatsink {
-        t_ambient,
-        r_sink_ambient,
-        devices: mounts,
-    } = &project.thermal
-    else {
-        return Err(IoError::Unsupported(
-            "B6 with per-device thermal paths (jouleon-core offers the B6 on a shared heat \
-             sink only)"
-                .into(),
-        ));
-    };
-    if mounts.len() != igbts.len() + diodes.len() {
-        return Err(IoError::Unsupported(format!(
-            "B6 heat sink with {} devices: jouleon-core needs exactly the 12 devices of the \
-             study on it",
-            mounts.len()
-        )));
-    }
+    igbts: &'a [String; 6],
+    diodes: &'a [String; 6],
+) -> Result<B6Parts<'a>, IoError> {
     let mut records: Vec<(IgbtRecord, &str)> = Vec::with_capacity(12);
     for (k, id) in igbts.iter().enumerate() {
         let role = format!("study.igbts[{k}]");
@@ -393,6 +467,44 @@ fn b6_setup(
     let lib = |e: jouleon_library::LibraryError| invalid(format!("library: {e}"));
     let igbt = records[0].0.igbt_params().map_err(lib)?;
     let diode = records[6].0.diode_params().map_err(lib)?;
+    Ok((records, igbt, diode))
+}
+
+/// Library Z_th,jc of B6 device `k` (0..6 IGBTs, 6..12 diodes).
+fn b6_library_z(k: usize, r: &IgbtRecord) -> &Foster {
+    if k < 6 {
+        &r.igbt.z_th_jc
+    } else {
+        &r.diode.z_th_jc
+    }
+}
+
+/// Device parameters and the 12-device heat sink of a B6 study.
+fn b6_setup(
+    project: &Project,
+    igbts: &[String; 6],
+    diodes: &[String; 6],
+) -> Result<B6Setup, IoError> {
+    let ThermalSetup::SharedHeatsink {
+        t_ambient,
+        r_sink_ambient,
+        devices: mounts,
+    } = &project.thermal
+    else {
+        return Err(IoError::Unsupported(
+            "B6 with per-device thermal paths in the analytic mode (jouleon-core offers the \
+             analytic B6 on a shared heat sink only)"
+                .into(),
+        ));
+    };
+    if mounts.len() != igbts.len() + diodes.len() {
+        return Err(IoError::Unsupported(format!(
+            "B6 heat sink with {} devices: jouleon-core needs exactly the 12 devices of the \
+             study on it",
+            mounts.len()
+        )));
+    }
+    let (records, igbt, diode) = b6_parts(project, igbts, diodes)?;
     let devices = records
         .iter()
         .enumerate()
@@ -401,13 +513,8 @@ fn b6_setup(
                 .iter()
                 .find(|m| m.part == *id)
                 .ok_or_else(|| invalid(format!("B6 part \"{id}\" has no thermal entry")))?;
-            let lib_z = if k < 6 {
-                &r.igbt.z_th_jc
-            } else {
-                &r.diode.z_th_jc
-            };
             Ok(HeatsinkDevice {
-                junction_case: junction_case(&m.junction_case, lib_z)?,
+                junction_case: junction_case(&m.junction_case, b6_library_z(k, r))?,
                 r_case_sink: m.r_case_sink,
             })
         })
@@ -417,4 +524,262 @@ fn b6_setup(
         r_sink_ambient: *r_sink_ambient,
     };
     Ok((igbt, diode, sink, *t_ambient))
+}
+
+/// Junction-to-ambient resistance R_th,jc + `r_case_ambient` in K/W of the per-device entry
+/// of `id` (`ThermalPath::r_th_ja` of the core).
+fn per_device_r_th_ja(
+    project: &Project,
+    role: &str,
+    id: &str,
+    library_z: &Foster,
+) -> Result<f64, IoError> {
+    let ThermalSetup::PerDevice { devices, .. } = &project.thermal else {
+        return Err(IoError::Unsupported(
+            "a shared heat sink in the switching / shooting modes (the core's converter \
+             templates couple each device through its own R_th,ja; use a per_device thermal \
+             setup)"
+                .into(),
+        ));
+    };
+    let d = devices
+        .iter()
+        .find(|d| d.part == id)
+        .ok_or_else(|| invalid(format!("{role}: part \"{id}\" has no thermal entry")))?;
+    let path = ThermalPath {
+        junction_case: junction_case(&d.junction_case, library_z)?,
+        r_case_sink: d.r_case_ambient,
+        r_sink_ambient: 0.0,
+    };
+    Ok(path.r_th_ja())
+}
+
+/// A required simulation parameter of the template mapping.
+fn required(x: Option<f64>, name: &str, unit: &str, study: &str) -> Result<f64, IoError> {
+    x.ok_or_else(|| {
+        invalid(format!(
+            "simulation.{name} ({unit}) is required for the {study} study in the switching / \
+             shooting modes"
+        ))
+    })
+}
+
+/// The study as a core converter template, with R_th,ja per template device (K/W), T_a (°C),
+/// f_sw of the operating point (Hz) and the operating point's output power result.
+struct TemplateSetup {
+    template: PeriodicTemplate,
+    r_th_ja: Vec<f64>,
+    t_ambient: f64,
+    f_sw: f64,
+    p_out: jouleon_core::Result<f64>,
+    /// Placement ids in template device order, and whether each is a diode position.
+    ids: Vec<(String, bool)>,
+}
+
+fn template_setup(project: &Project, sim: &Simulation) -> Result<TemplateSetup, IoError> {
+    let t_ambient = match &project.thermal {
+        ThermalSetup::PerDevice { t_ambient, .. } => *t_ambient,
+        ThermalSetup::SharedHeatsink { t_ambient, .. } => *t_ambient,
+    };
+    let calc = IoError::Calculation;
+    let pair = |high_side: &str, low_side: &str| -> Result<(Switch, Switch, Vec<f64>), IoError> {
+        if high_side == low_side {
+            return Err(invalid(format!(
+                "study.high_side and study.low_side both use part \"{high_side}\""
+            )));
+        }
+        let hs = library_mosfet(project, "study.high_side", high_side)?;
+        let ls = library_mosfet(project, "study.low_side", low_side)?;
+        let r = vec![
+            per_device_r_th_ja(project, "study.high_side", high_side, &hs.z_th_jc)?,
+            per_device_r_th_ja(project, "study.low_side", low_side, &ls.z_th_jc)?,
+        ];
+        Ok((hs, ls, r))
+    };
+    let ids = |hs: &str, ls: &str| vec![(hs.to_string(), false), (ls.to_string(), false)];
+    Ok(match &project.study {
+        Study::Buck {
+            operating_point: op,
+            high_side,
+            low_side,
+        } => {
+            let (hs, ls, r_th_ja) = pair(high_side, low_side)?;
+            let c_out = required(sim.c_out, "c_out", "F", "buck")?;
+            let t = BuckTemplate::from_operating_point(op, c_out, &hs.electrical, &ls.electrical)
+                .map_err(calc)?;
+            TemplateSetup {
+                template: PeriodicTemplate::Buck(t),
+                r_th_ja,
+                t_ambient,
+                f_sw: op.f_sw,
+                p_out: op.p_out(),
+                ids: ids(high_side, low_side),
+            }
+        }
+        Study::HalfBridge {
+            operating_point: op,
+            high_side,
+            low_side,
+        } => {
+            let (hs, ls, r_th_ja) = pair(high_side, low_side)?;
+            let c_out = required(sim.c_out, "c_out", "F", "half bridge")?;
+            let t = BuckTemplate::from_half_bridge_operating_point(
+                op,
+                c_out,
+                &hs.electrical,
+                &ls.electrical,
+            )
+            .map_err(calc)?;
+            TemplateSetup {
+                template: PeriodicTemplate::Buck(t),
+                r_th_ja,
+                t_ambient,
+                f_sw: op.f_sw,
+                p_out: op.p_out(),
+                ids: ids(high_side, low_side),
+            }
+        }
+        Study::B6 {
+            operating_point: op,
+            igbts,
+            diodes,
+        } => {
+            if let ThermalSetup::PerDevice { devices, .. } = &project.thermal {
+                if devices.len() != 12 {
+                    return Err(IoError::Unsupported(format!(
+                        "B6 per_device thermal setup with {} devices: the core template needs \
+                         exactly the 12 devices of the study",
+                        devices.len()
+                    )));
+                }
+            }
+            let (records, igbt, diode) = b6_parts(project, igbts, diodes)?;
+            let r_th_ja = records
+                .iter()
+                .enumerate()
+                .map(|(k, (r, id))| {
+                    per_device_r_th_ja(project, &format!("B6 part {k}"), id, b6_library_z(k, r))
+                })
+                .collect::<Result<Vec<_>, IoError>>()?;
+            let f_out = required(sim.f_out, "f_out", "Hz", "B6")?;
+            let t = B6Template::from_operating_point(op, f_out, &igbt, &diode).map_err(calc)?;
+            TemplateSetup {
+                template: PeriodicTemplate::B6(t),
+                r_th_ja,
+                t_ambient,
+                f_sw: op.f_sw,
+                p_out: op.p_out(),
+                ids: records
+                    .iter()
+                    .enumerate()
+                    .map(|(k, (_, id))| (id.to_string(), k >= 6))
+                    .collect(),
+            }
+        }
+    })
+}
+
+/// The core inputs of a switching / shooting evaluation: template, junction-temperature model
+/// and periodic options, exactly as [`evaluate_with`] passes them to `simulate_periodic`.
+///
+/// Public for tests and tools that call the core directly with the same inputs; it only
+/// maps data.
+pub fn periodic_inputs(
+    project: &Project,
+    simulation: &Simulation,
+    mode: PeriodicMode,
+) -> Result<(PeriodicTemplate, JunctionTemperature, PeriodicOptions), IoError> {
+    let (setup, t_j, opts) = periodic_setup(project, simulation, mode)?;
+    Ok((setup.template, t_j, opts))
+}
+
+fn periodic_setup(
+    project: &Project,
+    sim: &Simulation,
+    mode: PeriodicMode,
+) -> Result<(TemplateSetup, JunctionTemperature, PeriodicOptions), IoError> {
+    project.validate()?;
+    sim.validate()?;
+    let setup = template_setup(project, sim)?;
+    let h_max = sim.h_max.unwrap_or(1.0 / (100.0 * setup.f_sw));
+    let mut opts = PeriodicOptions::new(mode, h_max);
+    if let Some(x) = sim.rel_tol {
+        opts.rel_tol = x;
+    }
+    if let Some(x) = sim.ss_tol {
+        opts.ss_tol = x;
+    }
+    if mode == PeriodicMode::BruteForce {
+        if let Some(n) = sim.max_periods {
+            opts.max_periods = usize::try_from(n).unwrap_or(usize::MAX);
+        }
+        if let Some(t_stop) = sim.t_stop {
+            let t_a = vec![setup.t_ambient; setup.template.device_count()];
+            let period = setup
+                .template
+                .build(&t_a)
+                .map_err(IoError::Calculation)?
+                .period;
+            // Tolerate round-off so that t_stop = n·T gives n periods.
+            let n = (t_stop / period * (1.0 + 1e-12)).floor();
+            if !(n >= 1.0) {
+                return Err(invalid(format!(
+                    "simulation.t_stop = {t_stop} s is shorter than one period ({period} s)"
+                )));
+            }
+            opts.max_periods = opts.max_periods.min(n.min(usize::MAX as f64) as usize);
+        }
+    }
+    let t_j = JunctionTemperature::Coupled(TemplateThermal {
+        t_ambient: setup.t_ambient,
+        r_th_ja: setup.r_th_ja.clone(),
+        options: options(),
+    });
+    Ok((setup, t_j, opts))
+}
+
+/// Switching / shooting mode.
+fn periodic(
+    project: &Project,
+    sim: &Simulation,
+    mode: PeriodicMode,
+) -> Result<ProjectResult, IoError> {
+    let (setup, t_j, opts) = periodic_setup(project, sim, mode)?;
+    let r: PeriodicResult =
+        simulate_periodic(&setup.template, &t_j, &opts).map_err(IoError::Calculation)?;
+    let devices = setup
+        .ids
+        .iter()
+        .zip(r.losses.devices.iter().zip(&r.t_j))
+        .map(|((id, is_diode), (d, &t_j))| {
+            if *is_diode {
+                // The core reports the diode's recovery loss as `switching`.
+                DeviceResult {
+                    part: id.clone(),
+                    conduction: d.losses.conduction,
+                    switching: 0.0,
+                    reverse_recovery: d.losses.switching,
+                    t_j,
+                }
+            } else {
+                switch_result(id, &d.losses, t_j)
+            }
+        })
+        .collect();
+    let total = r.losses.total();
+    Ok(ProjectResult {
+        devices,
+        total_loss: total,
+        efficiency: eta(setup.p_out, total)?,
+        t_sink: None,
+        mode: sim.mode,
+        periodic: Some(PeriodicStats {
+            period: r.solution.period,
+            newton_iterations: r.solution.newton_iterations,
+            period_integrations: r.solution.period_integrations,
+            thermal_iterations: r.thermal_iterations,
+            residual: r.solution.residual,
+            energy_residual: r.losses.power.residual,
+        }),
+    })
 }
