@@ -10,7 +10,7 @@
 
 mod common;
 
-use common::{as_v4_text, V3_B6, V3_BUCK, V3_HALF_BRIDGE};
+use common::{as_current_text, V3_B6, V3_BUCK, V3_HALF_BRIDGE};
 use jouleon_core::circuit::templates::{
     simulate_periodic, BuckTemplate, JunctionTemperature, PeriodicTemplate, TemplateThermal,
 };
@@ -38,7 +38,7 @@ fn assert_rel(name: &str, got: f64, want: f64, rel: f64) {
 
 #[test]
 fn v3_files_and_examples_migrate_to_analytic_and_round_trip() {
-    assert_eq!(FORMAT_VERSION, 4);
+    assert_eq!(FORMAT_VERSION, 5);
     for text in [V3_BUCK, V3_HALF_BRIDGE, V3_B6, EXAMPLE_BUCK, EXAMPLE_B6] {
         let v: serde_json::Value = serde_json::from_str(text).unwrap();
         assert_eq!(v["format_version"], 3);
@@ -46,7 +46,7 @@ fn v3_files_and_examples_migrate_to_analytic_and_round_trip() {
         assert_eq!(f.simulation, Simulation::default());
         assert_eq!(f.project, Project::from_json(text).unwrap());
         let s = f.to_json().unwrap();
-        assert_eq!(s, as_v4_text(text, 3));
+        assert_eq!(s, as_current_text(text, 3));
         assert_eq!(ProjectFile::from_json(&s).unwrap(), f);
         // Evaluation of the migrated file is the v3 (mode 1) evaluation.
         assert_eq!(evaluate_file(&f).unwrap(), evaluate(&f.project).unwrap());
@@ -93,7 +93,10 @@ fn stored_v4_files_open_and_round_trip() {
         assert_eq!(f.simulation, sim);
         let s = f.to_json().unwrap();
         assert_eq!(ProjectFile::from_json(&s).unwrap(), f);
-        let a: serde_json::Value = serde_json::from_str(text).unwrap();
+        // v4 → v5 changes only the version number (no inductor in a v4 study).
+        let mut a: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(a["format_version"], 4);
+        a["format_version"] = FORMAT_VERSION.into();
         let b: serde_json::Value = serde_json::from_str(&s).unwrap();
         assert_eq!(a, b);
     }

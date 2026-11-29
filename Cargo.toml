@@ -10,6 +10,9 @@ rust-version.workspace = true
 [dependencies]
 jouleon-core = { workspace = true }
 jouleon-library = { workspace = true }
+# F_R(f) of an inductor winding given as a field-solver template (`AcFactor::Fem2d`), re-computed
+# on evaluate by `rac_sweep`. Workspace crate, pure Rust (MIT), builds for mobile and wasm32.
+jouleon-fem2d = { path = "../jouleon-fem2d" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

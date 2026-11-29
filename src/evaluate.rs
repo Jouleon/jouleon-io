@@ -5,8 +5,13 @@
 //! converter template (`from_operating_point`) and solved by
 //! `jouleon_core::circuit::templates::simulate_periodic`.
 //!
+//! A buck study's [`crate::Inductor`] is mapped to `jouleon_core::losses::InductorParams`
+//! ([`inductor_params`]) and evaluated by
+//! `BuckOperatingPoint::inductor_losses_coupled`.
+//!
 //! This module only maps data. Every loss, temperature and thermal-network formula lives in
-//! `jouleon-core`; the totals are the core's own `total()` values.
+//! `jouleon-core` (an F_R(f) template in `jouleon-fem2d`); the totals are sums of the core's
+//! own `total()` values.
 
 use jouleon_core::circuit::templates::{
     simulate_periodic, B6Template, BuckTemplate, JunctionTemperature, PeriodicResult,
@@ -14,14 +19,18 @@ use jouleon_core::circuit::templates::{
 };
 use jouleon_core::circuit::{PeriodicMode, PeriodicOptions};
 use jouleon_core::coupling::FixedPointOptions;
-use jouleon_core::losses::{DiodeParams, IgbtParams, Losses};
+use jouleon_core::losses::{
+    AcFactorTable, AcResistanceFactor, DiodeParams, IgbtParams, InductorParams, Losses,
+    WindingResistance, COPPER_TC,
+};
 use jouleon_core::thermal::{Foster, HeatsinkDevice, SharedHeatsink, ThermalPath};
+use jouleon_core::topology::BuckOperatingPoint;
 use jouleon_library::{IgbtRecord, Switch};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    IoError, JunctionCase, PartKind, PartRef, Project, ProjectFile, Simulation, SimulationMode,
-    Study, ThermalSetup,
+    AcFactor, CoreMaterial, Fem2dWindingModel, Inductor, IoError, JunctionCase, PartKind, PartRef,
+    Project, ProjectFile, Simulation, SimulationMode, Study, ThermalReference, ThermalSetup,
 };
 
 /// Result of [`evaluate`] for one placed device.
@@ -46,10 +55,11 @@ pub struct ProjectResult {
     /// One entry per device of the study, in study order: buck / half bridge high side, low
     /// side; B6 the six IGBTs, then the six diodes (order of [`Study::B6`]).
     pub devices: Vec<DeviceResult>,
-    /// Total loss of the study's devices in W (the core's `total()` of the topology result).
+    /// Total loss in W: the core's `total()` of the semiconductors plus, for a buck with an
+    /// inductor, the inductor's `p_core + p_winding` ([`ProjectResult::inductor`]).
     pub total_loss: f64,
-    /// Efficiency of the semiconductors, dimensionless (0 ≤ η ≤ 1), from the core's
-    /// `p_out()` of the topology and `total_loss` via `jouleon_core::topology::efficiency`
+    /// Efficiency of the semiconductors and the inductor, dimensionless (0 ≤ η ≤ 1), from the
+    /// core's `p_out()` of the topology and `total_loss` via `jouleon_core::topology::efficiency`
     /// (forward flow P_out/(P_out + P_loss), reverse flow (|P_out| − P_loss)/|P_out|). `None`
     /// where the core leaves η undefined (no power flow, or losses above the input power in
     /// reverse flow).
@@ -60,6 +70,51 @@ pub struct ProjectResult {
     pub mode: SimulationMode,
     /// Solver statistics of the switching / shooting modes, `None` for `analytic`.
     pub periodic: Option<PeriodicStats>,
+    /// Losses and temperature of the buck inductor (since format version 5); `None` without
+    /// an inductor. Not written when `None`, so results without an inductor serialise as
+    /// before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inductor: Option<InductorResult>,
+}
+
+/// Inductor part of a [`ProjectResult`], taken unchanged from the core's
+/// `BuckInductorThermalResult`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct InductorResult {
+    /// Core loss in W.
+    pub p_core: f64,
+    /// Winding (copper) loss in W at `t_winding`.
+    pub p_winding: f64,
+    /// Part of `p_winding` in W evaluated with a clamped F_R table value (a lower bound above
+    /// the table); 0 when nothing was clamped.
+    pub p_winding_extrapolated: f64,
+    /// `true` when the F_R table was extrapolated for a harmonic with current (show as a
+    /// warning).
+    pub winding_extrapolated: bool,
+    /// Inductor (winding) temperature in °C.
+    pub t_winding: f64,
+    /// Reference temperature of the thermal path in °C (ambient or heat sink).
+    pub t_ref: f64,
+    /// Fixed-point iterations of the inductor's thermal coupling.
+    pub iterations: usize,
+}
+
+impl InductorResult {
+    /// Total inductor loss `p_core + p_winding` in W.
+    pub fn total(&self) -> f64 {
+        self.p_core + self.p_winding
+    }
+}
+
+/// Result of [`evaluate_with_waveforms`]: the [`ProjectResult`] and, in the switching /
+/// shooting modes, the core's full `PeriodicResult` (one-period waveforms of the steady
+/// state, per-element powers and losses) of the same run.
+#[derive(Debug, Clone)]
+pub struct Evaluation {
+    /// The result as [`evaluate`] returns it.
+    pub result: ProjectResult,
+    /// The core's periodic result; `None` in the analytic mode.
+    pub periodic: Option<PeriodicResult>,
 }
 
 /// Solver statistics of a switching / shooting evaluation, taken unchanged from the core's
@@ -114,13 +169,25 @@ pub struct PeriodicStats {
 ///
 /// Never panics.
 pub fn evaluate(project: &Project) -> Result<ProjectResult, IoError> {
-    evaluate_with(project, &Simulation::default())
+    evaluate_with(project, &project.simulation)
 }
 
-/// Evaluates a project file with its own simulation settings: [`evaluate_with`] of its
-/// project and simulation section.
+/// Evaluates the format-4 split view of a file: [`evaluate_with`] of its project and its
+/// `simulation` section (`file.project.simulation` is ignored).
 pub fn evaluate_file(file: &ProjectFile) -> Result<ProjectResult, IoError> {
     evaluate_with(&file.project, &file.simulation)
+}
+
+/// [`evaluate`], also returning the core's `PeriodicResult` of the switching / shooting run
+/// (waveforms of one period at the steady state), so that a caller that shows waveforms does
+/// not run the simulation a second time. The result equals [`evaluate`]'s.
+pub fn evaluate_with_waveforms(project: &Project) -> Result<Evaluation, IoError> {
+    run(project, &project.simulation)
+}
+
+/// [`evaluate_with_waveforms`] of the format-4 split view (uses `file.simulation`).
+pub fn evaluate_file_with_waveforms(file: &ProjectFile) -> Result<Evaluation, IoError> {
+    run(&file.project, &file.simulation)
 }
 
 /// Evaluates the study of `project` in the mode of `simulation`.
@@ -152,12 +219,131 @@ pub fn evaluate_file(file: &ProjectFile) -> Result<ProjectResult, IoError> {
 /// shared heat sink in the switching / shooting modes; [`IoError::Calculation`] for the
 /// core's template, option and convergence errors. Never panics.
 pub fn evaluate_with(project: &Project, simulation: &Simulation) -> Result<ProjectResult, IoError> {
+    run(project, simulation).map(|e| e.result)
+}
+
+fn run(project: &Project, simulation: &Simulation) -> Result<Evaluation, IoError> {
     project.validate()?;
     simulation.validate()?;
     match simulation.mode {
-        SimulationMode::Analytic => analytic(project),
+        SimulationMode::Analytic => analytic(project).map(|result| Evaluation {
+            result,
+            periodic: None,
+        }),
         SimulationMode::Switching => periodic(project, simulation, PeriodicMode::BruteForce),
         SimulationMode::Shooting => periodic(project, simulation, PeriodicMode::Shooting),
+    }
+}
+
+/// Maps a project inductor to the core's `InductorParams`: Steinmetz parameters from the
+/// project or from `jouleon_library::find_magnetic_material`, α_T default
+/// `jouleon_core::losses::COPPER_TC`, and F_R(f) as given or, for [`AcFactor::Fem2d`], the
+/// table of `jouleon_fem2d::templates::rac_sweep` (factors `f_r` at the given frequencies).
+///
+/// Public so that tests and tools can call the core with exactly the inputs [`evaluate`]
+/// uses; it only maps data (the field solve is `jouleon-fem2d`'s).
+///
+/// # Errors
+///
+/// [`IoError::Invalid`] for an unknown or invalid library material, [`IoError::Calculation`]
+/// for errors of the field-solver template or sweep.
+pub fn inductor_params(inductor: &Inductor) -> Result<InductorParams, IoError> {
+    let core = match &inductor.core {
+        CoreMaterial::Steinmetz(s) => *s,
+        CoreMaterial::Library { material } => jouleon_library::find_magnetic_material(material)
+            .ok_or_else(|| {
+                invalid(format!(
+                    "study.inductor.core: unknown library material \"{material}\""
+                ))
+            })?
+            .steinmetz_params()
+            .map_err(|e| invalid(format!("library: {e}")))?,
+    };
+    let ac_factor = match &inductor.winding.ac_factor {
+        AcFactor::None => AcResistanceFactor::None,
+        AcFactor::Table(t) => AcResistanceFactor::Table(t.clone()),
+        AcFactor::Dowell(d) => AcResistanceFactor::Dowell(*d),
+        AcFactor::Fem2d(spec) => {
+            let Fem2dWindingModel::FoilWinding {
+                layers,
+                thickness,
+                gap,
+                width,
+                sigma,
+                mu_r,
+                fineness,
+            } = spec.model;
+            let layers = usize::try_from(layers).unwrap_or(usize::MAX);
+            let model = jouleon_fem2d::templates::foil_winding(
+                layers, thickness, gap, width, sigma, mu_r, fineness,
+            )
+            .map_err(IoError::Calculation)?;
+            let points = jouleon_fem2d::templates::eddy::rac_sweep(
+                &model,
+                &spec.frequencies,
+                spec.refinement,
+            )
+            .map_err(IoError::Calculation)?;
+            AcResistanceFactor::Table(AcFactorTable {
+                frequencies: points.iter().map(|p| p.f_hz).collect(),
+                factors: points.iter().map(|p| p.f_r).collect(),
+            })
+        }
+    };
+    Ok(InductorParams {
+        core,
+        v_e: inductor.v_e,
+        a_e: inductor.a_e,
+        turns: inductor.turns,
+        winding: WindingResistance {
+            r_dc_20: inductor.winding.r_dc_20,
+            alpha_t: inductor.winding.alpha_t.unwrap_or(COPPER_TC),
+            ac_factor,
+        },
+    })
+}
+
+/// Inductor losses of a buck study: `inductor_losses_coupled` with the inductor's R_th to
+/// ambient `t_ambient` or to the solved heat-sink temperature `t_sink` (°C).
+fn inductor_result(
+    op: &BuckOperatingPoint,
+    inductor: &Option<Inductor>,
+    t_ambient: f64,
+    t_sink: Option<f64>,
+) -> Result<Option<InductorResult>, IoError> {
+    let Some(l) = inductor else {
+        return Ok(None);
+    };
+    let t_ref = match l.thermal.reference {
+        ThermalReference::Ambient => t_ambient,
+        ThermalReference::Heatsink => t_sink.ok_or_else(|| {
+            invalid(
+                "study.inductor.thermal.reference = heatsink needs a shared_heatsink thermal \
+                 setup in the analytic mode"
+                    .into(),
+            )
+        })?,
+    };
+    let params = inductor_params(l)?;
+    let r = op
+        .inductor_losses_coupled(&params, l.thermal.r_th, t_ref)
+        .map_err(IoError::Calculation)?;
+    Ok(Some(InductorResult {
+        p_core: r.losses.p_core,
+        p_winding: r.losses.p_winding,
+        p_winding_extrapolated: r.losses.p_winding_extrapolated,
+        winding_extrapolated: r.losses.winding_extrapolated,
+        t_winding: r.t_winding,
+        t_ref,
+        iterations: r.iterations,
+    }))
+}
+
+/// Total loss in W: the devices' core total plus the inductor's total.
+fn with_inductor(devices_total: f64, inductor: &Option<InductorResult>) -> f64 {
+    match inductor {
+        Some(l) => devices_total + l.total(),
+        None => devices_total,
     }
 }
 
@@ -168,6 +354,7 @@ fn analytic(project: &Project) -> Result<ProjectResult, IoError> {
             operating_point: op,
             high_side,
             low_side,
+            inductor,
         } => {
             let (hs, ls, thermal, t_a) = mosfet_pair(project, high_side, low_side)?;
             let (hs, ls) = (&hs.electrical, &ls.electrical);
@@ -186,16 +373,19 @@ fn analytic(project: &Project) -> Result<ProjectResult, IoError> {
                     (r.losses, (t.t_j[0], t.t_j[1]), Some(t.t_sink))
                 }
             };
+            let inductor = inductor_result(op, inductor, t_a, t_sink)?;
+            let total = with_inductor(losses.total(), &inductor);
             Ok(ProjectResult {
                 devices: vec![
                     switch_result(high_side, &losses.high_side, t_j.0),
                     switch_result(low_side, &losses.low_side, t_j.1),
                 ],
-                total_loss: losses.total(),
-                efficiency: eta(op.p_out(), losses.total())?,
+                total_loss: total,
+                efficiency: eta(op.p_out(), total)?,
                 t_sink,
                 mode: SimulationMode::Analytic,
                 periodic: None,
+                inductor,
             })
         }
         Study::HalfBridge {
@@ -230,6 +420,7 @@ fn analytic(project: &Project) -> Result<ProjectResult, IoError> {
                 t_sink,
                 mode: SimulationMode::Analytic,
                 periodic: None,
+                inductor: None,
             })
         }
         Study::B6 {
@@ -267,6 +458,7 @@ fn analytic(project: &Project) -> Result<ProjectResult, IoError> {
                 t_sink: Some(r.temperatures.t_sink),
                 mode: SimulationMode::Analytic,
                 periodic: None,
+                inductor: None,
             })
         }
     }
@@ -574,6 +766,8 @@ struct TemplateSetup {
     p_out: jouleon_core::Result<f64>,
     /// Placement ids in template device order, and whether each is a diode position.
     ids: Vec<(String, bool)>,
+    /// Buck operating point and inductor, for the inductor losses.
+    inductor: Option<(BuckOperatingPoint, Inductor)>,
 }
 
 fn template_setup(project: &Project, sim: &Simulation) -> Result<TemplateSetup, IoError> {
@@ -602,6 +796,7 @@ fn template_setup(project: &Project, sim: &Simulation) -> Result<TemplateSetup, 
             operating_point: op,
             high_side,
             low_side,
+            inductor,
         } => {
             let (hs, ls, r_th_ja) = pair(high_side, low_side)?;
             let c_out = required(sim.c_out, "c_out", "F", "buck")?;
@@ -614,6 +809,7 @@ fn template_setup(project: &Project, sim: &Simulation) -> Result<TemplateSetup, 
                 f_sw: op.f_sw,
                 p_out: op.p_out(),
                 ids: ids(high_side, low_side),
+                inductor: inductor.clone().map(|l| (op.clone(), l)),
             }
         }
         Study::HalfBridge {
@@ -637,6 +833,7 @@ fn template_setup(project: &Project, sim: &Simulation) -> Result<TemplateSetup, 
                 f_sw: op.f_sw,
                 p_out: op.p_out(),
                 ids: ids(high_side, low_side),
+                inductor: None,
             }
         }
         Study::B6 {
@@ -674,6 +871,7 @@ fn template_setup(project: &Project, sim: &Simulation) -> Result<TemplateSetup, 
                     .enumerate()
                     .map(|(k, (_, id))| (id.to_string(), k >= 6))
                     .collect(),
+                inductor: None,
             }
         }
     })
@@ -743,7 +941,7 @@ fn periodic(
     project: &Project,
     sim: &Simulation,
     mode: PeriodicMode,
-) -> Result<ProjectResult, IoError> {
+) -> Result<Evaluation, IoError> {
     let (setup, t_j, opts) = periodic_setup(project, sim, mode)?;
     let r: PeriodicResult =
         simulate_periodic(&setup.template, &t_j, &opts).map_err(IoError::Calculation)?;
@@ -766,8 +964,12 @@ fn periodic(
             }
         })
         .collect();
-    let total = r.losses.total();
-    Ok(ProjectResult {
+    let inductor = match &setup.inductor {
+        Some((op, l)) => inductor_result(op, &Some(l.clone()), setup.t_ambient, None)?,
+        None => None,
+    };
+    let total = with_inductor(r.losses.total(), &inductor);
+    let result = ProjectResult {
         devices,
         total_loss: total,
         efficiency: eta(setup.p_out, total)?,
@@ -781,5 +983,10 @@ fn periodic(
             residual: r.solution.residual,
             energy_residual: r.losses.power.residual,
         }),
+        inductor,
+    };
+    Ok(Evaluation {
+        result,
+        periodic: Some(r),
     })
 }

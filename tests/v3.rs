@@ -26,9 +26,10 @@ fn stored_v3_files_open_and_write_back_identically() {
         assert_eq!(v["format_version"], 3);
         let p = Project::from_json(text).unwrap();
         assert_eq!(p, expected);
-        // v3 → v4: the version number changes and the default simulation section is
-        // appended; everything else is written back byte for byte.
-        assert_eq!(p.to_json().unwrap(), common::as_v4_text(text, 3));
+        // v3 → v5: the version number changes and the default simulation section is
+        // appended (v4); v4 → v5 changes nothing without an inductor. Everything else is
+        // written back byte for byte.
+        assert_eq!(p.to_json().unwrap(), common::as_current_text(text, 3));
         assert_eq!(Project::from_json(&p.to_json().unwrap()).unwrap(), p);
     }
 }

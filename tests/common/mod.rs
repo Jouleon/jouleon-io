@@ -54,7 +54,9 @@ pub fn buck() -> Project {
             },
             high_side: "high_side".into(),
             low_side: "low_side".into(),
+            inductor: None,
         },
+        simulation: jouleon_io::Simulation::default(),
     }
 }
 
@@ -79,6 +81,7 @@ pub fn half_bridge() -> Project {
             high_side: "high_side".into(),
             low_side: "low_side".into(),
         },
+        simulation: jouleon_io::Simulation::default(),
     }
 }
 
@@ -129,17 +132,19 @@ pub fn b6() -> Project {
             igbts,
             diodes,
         },
+        simulation: jouleon_io::Simulation::default(),
     }
 }
 
 /// The text the current writer produces for a stored file of `version` 2 or 3 with the default
-/// simulation section: the version number replaced by 4 and `"simulation": {"mode":
-/// "analytic"}` appended as the last key (SCHEMA.md, migration v3 → v4).
-pub fn as_v4_text(text: &str, version: u32) -> String {
+/// simulation section: the version number replaced by [`jouleon_io::FORMAT_VERSION`] and
+/// `"simulation": {"mode": "analytic"}` appended as the last key (SCHEMA.md, migrations
+/// v3 → v4 → v5).
+pub fn as_current_text(text: &str, version: u32) -> String {
     let body = text
         .replacen(
             &format!("\"format_version\": {version},"),
-            "\"format_version\": 4,",
+            &format!("\"format_version\": {},", jouleon_io::FORMAT_VERSION),
             1,
         )
         .trim_end()
