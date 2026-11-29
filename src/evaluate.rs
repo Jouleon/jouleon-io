@@ -722,7 +722,7 @@ fn periodic_setup(
                 .period;
             // Tolerate round-off so that t_stop = n·T gives n periods.
             let n = (t_stop / period * (1.0 + 1e-12)).floor();
-            if !(n >= 1.0) {
+            if n < 1.0 {
                 return Err(invalid(format!(
                     "simulation.t_stop = {t_stop} s is shorter than one period ({period} s)"
                 )));
