@@ -1,4 +1,4 @@
-//! Format version 2 (phase 1) and its migration to version 3.
+//! Format version 2 (phase 1) and its migration to version 3 (then on to 4 via `v3`).
 //!
 //! These types are frozen: they describe files that already exist on disk. Never change them;
 //! add a new version instead. Version 3 only added study variants, so the v2 study enum is
@@ -9,6 +9,7 @@
 use jouleon_core::topology::BuckOperatingPoint;
 use serde::Deserialize;
 
+use crate::v3::ProjectV3;
 use crate::{PartRef, Project, Study, ThermalSetup, UnitSystem};
 
 /// A version 2 project (without the `format_version` key).
@@ -37,8 +38,8 @@ pub(crate) enum StudyV2 {
 impl ProjectV2 {
     /// Migrates to version 3. Version 3 is a superset of version 2 (new study variants only),
     /// so every field is kept unchanged.
-    pub(crate) fn migrate(self) -> Project {
-        Project {
+    pub(crate) fn migrate(self) -> ProjectV3 {
+        ProjectV3(Project {
             name: self.name,
             units: self.units,
             parts: self.parts,
@@ -54,6 +55,6 @@ impl ProjectV2 {
                     low_side,
                 },
             },
-        }
+        })
     }
 }

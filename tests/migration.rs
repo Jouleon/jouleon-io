@@ -123,18 +123,27 @@ fn stored_v2_file_opens_and_writes_back_identically() {
         ..expected_v2_from_v1_buck()
     };
     assert_eq!(p, expected);
-    // v2 → v3 changes nothing but the version: the writer produces the stored text with only
-    // the version number replaced (stable, canonical output).
-    let v3_text = V2_SHARED.replacen("\"format_version\": 2,", "\"format_version\": 3,", 1);
-    assert_eq!(p.to_json().unwrap(), v3_text.trim_end());
+    // v2 → v3 changes nothing but the version, v3 → v4 adds the default simulation section
+    // at the end: the writer produces the stored text with the version number replaced and
+    // that section appended (stable, canonical output).
+    let v4_text = V2_SHARED
+        .replacen("\"format_version\": 2,", "\"format_version\": 4,", 1)
+        .trim_end()
+        .strip_suffix("\n}")
+        .unwrap()
+        .to_string()
+        + ",\n  \"simulation\": {\n    \"mode\": \"analytic\"\n  }\n}";
+    assert_eq!(p.to_json().unwrap(), v4_text);
 }
 
 #[test]
 fn stored_v1_file_migrates_through_v2_to_the_current_version() {
-    assert_eq!(FORMAT_VERSION, 3);
+    assert_eq!(FORMAT_VERSION, 4);
     let p = Project::from_json(V1_BUCK).unwrap();
     let s = p.to_json().unwrap();
-    assert!(s.starts_with("{\n  \"format_version\": 3,"));
+    assert!(s.starts_with("{\n  \"format_version\": 4,"));
+    let f = jouleon_io::ProjectFile::from_json(V1_BUCK).unwrap();
+    assert_eq!(f.simulation, jouleon_io::Simulation::default());
     assert_eq!(p, expected_v2_from_v1_buck());
 }
 
