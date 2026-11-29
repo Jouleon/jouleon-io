@@ -18,7 +18,60 @@ Rules for every version:
 - **Part data is not copied:** the project references library parts by id; values and their
   provenance live in `jouleon-library`.
 
-## Version 3 (current)
+## Version 4 (current)
+
+Version 4 is version 3 plus a top-level `simulation` section, written as the last key. The
+project inputs (`name`, `units`, `parts`, `thermal`, `study`) are unchanged from version 3
+below. In code, `ProjectFile { project: Project, simulation: Simulation }` is the whole file
+(`ProjectFile::from_json` / `to_json`, lossless); `Project::from_json` drops the section and
+`Project::to_json` writes the default.
+
+```jsonc
+"simulation": {
+  "mode": "shooting",       // "analytic" (mode 1) | "switching" (mode 2) | "shooting" (mode 3)
+  "t_stop": 0.05,           // s, optional, switching only: time budget, at most floor(t_stop/T) periods
+  "rel_tol": 1e-4,          // optional, switching + shooting: integration LTE tolerance (core default 1e-4)
+  "max_periods": 100000,    // optional, switching only: period limit (core default 100 000)
+  "ss_tol": 1e-9,           // optional, switching + shooting: steady-state residual (core default 1e-9)
+  "h_max": 2e-7,            // s, optional, switching + shooting: largest step (default 1/(100·f_sw))
+  "c_out": 1e-4,            // F, switching + shooting, buck and half bridge: template output capacitor (required)
+  "f_out": 50.0             // Hz, switching + shooting, B6: output frequency (required)
+}
+```
+
+- The section is optional; absent means `{ "mode": "analytic" }`. Inside it `mode` is required.
+- Options are optional; an option the mode does not use is kept (round trip) and ignored.
+- On load only finiteness is checked (`IoError::Invalid`); ranges are checked when evaluating.
+- `c_out` and `f_out` are circuit parameters that the analytic operating point does not
+  define; they have no default (no invented values), a missing one is `IoError::Invalid` when
+  a switching / shooting evaluation needs it.
+
+Example files: `tests/data/v4_buck_analytic.jouleon`, `tests/data/v4_buck_switching.jouleon`,
+`tests/data/v4_half_bridge_shooting.jouleon`.
+
+### Migration v3 → v4 (`src/v3.rs`)
+
+The project inputs are kept unchanged and `simulation` becomes `{ "mode": "analytic" }`, the
+only mode of versions 1 to 3. A `simulation` key in a v3 file is an unknown extra key and is
+ignored. Versions 1 and 2 migrate through v3 to v4. Written back, a v3 file differs only in the
+version number and the appended section (test `stored_v3_files_open_and_write_back_identically`).
+
+### Evaluation by mode (`jouleon_io::evaluate_file` / `evaluate_with`)
+
+- `analytic`: `jouleon_io::evaluate`, unchanged (see version 3 below).
+- `switching` / `shooting`: the study becomes the core converter template and
+  `jouleon_core::circuit::templates::simulate_periodic` solves it with
+  `PeriodicMode::BruteForce` / `PeriodicMode::Shooting` and the coupled junction temperatures:
+  buck `BuckTemplate::from_operating_point(op, c_out, hs, ls)`, half bridge
+  `BuckTemplate::from_half_bridge_operating_point(op, c_out, hs, ls)`, B6
+  `B6Template::from_operating_point(op, f_out, igbt, diode)`. The thermal setup must be
+  `per_device` (all 12 devices for the B6), R_th,ja = Z_th,jc(∞) + `r_case_ambient`; a shared
+  heat sink is `IoError::Unsupported`. The result keeps the per-device fields and adds `mode`
+  and `periodic` (period, Newton iterations, period integrations, thermal iterations,
+  steady-state residual, energy-balance residual in W). `efficiency` uses the operating
+  point's `p_out()` as in the analytic mode.
+
+## Version 3
 
 Version 3 is version 2 plus two study variants. Everything else (parts, thermal setup,
 `junction_case`, validation rules) is unchanged from version 2 below.
@@ -167,4 +220,4 @@ Example file: `tests/data/v1_buck.jouleon`.
    v2) and add a test whose expected result is written out by hand.
 4. Document the new version and the migration in this file.
 
-Planned candidates for v4: results section, ZIP container.
+Planned candidates for v5: results section, ZIP container.
