@@ -14,10 +14,10 @@
 //! own `total()` values.
 
 use jouleon_core::circuit::templates::{
-    simulate_periodic, B6Template, BuckTemplate, JunctionTemperature, PeriodicResult,
+    simulate_periodic_observed, B6Template, BuckTemplate, JunctionTemperature, PeriodicResult,
     PeriodicTemplate, TemplateThermal,
 };
-use jouleon_core::circuit::{PeriodicMode, PeriodicOptions};
+use jouleon_core::circuit::{Control, PeriodicMode, PeriodicOptions, Progress};
 use jouleon_core::coupling::FixedPointOptions;
 use jouleon_core::losses::{
     AcFactorTable, AcResistanceFactor, DiodeParams, IgbtParams, InductorParams, Losses,
@@ -185,12 +185,46 @@ pub fn evaluate_file(file: &ProjectFile) -> Result<ProjectResult, IoError> {
 /// (waveforms of one period at the steady state), so that a caller that shows waveforms does
 /// not run the simulation a second time. The result equals [`evaluate`]'s.
 pub fn evaluate_with_waveforms(project: &Project) -> Result<Evaluation, IoError> {
-    run(project, &project.simulation)
+    evaluate_with_waveforms_observed(project, &mut |_| Control::Continue)
 }
 
 /// [`evaluate_with_waveforms`] of the format-4 split view (uses `file.simulation`).
 pub fn evaluate_file_with_waveforms(file: &ProjectFile) -> Result<Evaluation, IoError> {
-    run(&file.project, &file.simulation)
+    evaluate_file_with_waveforms_observed(file, &mut |_| Control::Continue)
+}
+
+/// [`evaluate_with_waveforms`] with a progress observer for the switching / shooting modes.
+///
+/// The observer is passed unchanged to
+/// `jouleon_core::circuit::templates::simulate_periodic_observed`: it is called on the
+/// caller's thread after every accepted integration step with the core's `Progress`
+/// (simulated time in s, period and shooting-iteration counts). Returning `Control::Stop`
+/// ends the run with `IoError::Calculation(jouleon_core::Error::Cancelled)`. The analytic
+/// mode does not call the observer. With an observer that always returns
+/// `Control::Continue` the result equals [`evaluate_with_waveforms`]'s.
+///
+/// # Errors
+///
+/// Those of [`evaluate_with_waveforms`], plus `IoError::Calculation(Error::Cancelled)` when
+/// the observer stops the run. Never panics.
+pub fn evaluate_with_waveforms_observed(
+    project: &Project,
+    observer: &mut dyn FnMut(Progress) -> Control,
+) -> Result<Evaluation, IoError> {
+    run(project, &project.simulation, observer)
+}
+
+/// [`evaluate_with_waveforms_observed`] of the format-4 split view (uses `file.simulation`,
+/// `file.project.simulation` is ignored).
+///
+/// # Errors
+///
+/// Those of [`evaluate_with_waveforms_observed`]. Never panics.
+pub fn evaluate_file_with_waveforms_observed(
+    file: &ProjectFile,
+    observer: &mut dyn FnMut(Progress) -> Control,
+) -> Result<Evaluation, IoError> {
+    run(&file.project, &file.simulation, observer)
 }
 
 /// Evaluates the study of `project` in the mode of `simulation`.
@@ -222,10 +256,14 @@ pub fn evaluate_file_with_waveforms(file: &ProjectFile) -> Result<Evaluation, Io
 /// shared heat sink in the switching / shooting modes; [`IoError::Calculation`] for the
 /// core's template, option and convergence errors. Never panics.
 pub fn evaluate_with(project: &Project, simulation: &Simulation) -> Result<ProjectResult, IoError> {
-    run(project, simulation).map(|e| e.result)
+    run(project, simulation, &mut |_| Control::Continue).map(|e| e.result)
 }
 
-fn run(project: &Project, simulation: &Simulation) -> Result<Evaluation, IoError> {
+fn run(
+    project: &Project,
+    simulation: &Simulation,
+    observer: &mut dyn FnMut(Progress) -> Control,
+) -> Result<Evaluation, IoError> {
     project.validate()?;
     simulation.validate()?;
     match simulation.mode {
@@ -233,8 +271,10 @@ fn run(project: &Project, simulation: &Simulation) -> Result<Evaluation, IoError
             result,
             periodic: None,
         }),
-        SimulationMode::Switching => periodic(project, simulation, PeriodicMode::BruteForce),
-        SimulationMode::Shooting => periodic(project, simulation, PeriodicMode::Shooting),
+        SimulationMode::Switching => {
+            periodic(project, simulation, PeriodicMode::BruteForce, observer)
+        }
+        SimulationMode::Shooting => periodic(project, simulation, PeriodicMode::Shooting, observer),
     }
 }
 
@@ -944,6 +984,7 @@ fn periodic(
     project: &Project,
     sim: &Simulation,
     mode: PeriodicMode,
+    observer: &mut dyn FnMut(Progress) -> Control,
 ) -> Result<Evaluation, IoError> {
     let (setup, t_j, opts) = periodic_setup(project, sim, mode)?;
     // The inductor model needs only the operating point (and fails fast on bad inductor
@@ -952,8 +993,8 @@ fn periodic(
         Some((op, l)) => inductor_result(op, &Some(l.clone()), setup.t_ambient, None)?,
         None => None,
     };
-    let r: PeriodicResult =
-        simulate_periodic(&setup.template, &t_j, &opts).map_err(IoError::Calculation)?;
+    let r: PeriodicResult = simulate_periodic_observed(&setup.template, &t_j, &opts, observer)
+        .map_err(IoError::Calculation)?;
     let devices = setup
         .ids
         .iter()

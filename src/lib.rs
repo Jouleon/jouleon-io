@@ -29,9 +29,9 @@ mod v3;
 mod v4;
 
 pub use evaluate::{
-    evaluate, evaluate_file, evaluate_file_with_waveforms, evaluate_with, evaluate_with_waveforms,
-    inductor_params, periodic_inputs, DeviceResult, Evaluation, InductorResult, PeriodicStats,
-    ProjectResult,
+    evaluate, evaluate_file, evaluate_file_with_waveforms, evaluate_file_with_waveforms_observed,
+    evaluate_with, evaluate_with_waveforms, evaluate_with_waveforms_observed, inductor_params,
+    periodic_inputs, DeviceResult, Evaluation, InductorResult, PeriodicStats, ProjectResult,
 };
 pub use inductor::{
     AcFactor, CoreMaterial, Fem2dAcFactor, Fem2dWindingModel, Inductor, InductorThermal,
