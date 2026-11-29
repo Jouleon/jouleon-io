@@ -141,7 +141,9 @@ pub fn b6() -> Project {
 /// `"simulation": {"mode": "analytic"}` appended as the last key (SCHEMA.md, migrations
 /// v3 → v4 → v5).
 pub fn as_current_text(text: &str, version: u32) -> String {
+    // Checkouts with core.autocrlf (Windows CI) give CRLF line ends; serde_json writes LF.
     let body = text
+        .replace("\r\n", "\n")
         .replacen(
             &format!("\"format_version\": {version},"),
             &format!("\"format_version\": {},", jouleon_io::FORMAT_VERSION),
