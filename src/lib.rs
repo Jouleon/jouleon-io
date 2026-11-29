@@ -4,28 +4,38 @@
 //! `project.json` plus binary results later. Every file carries an integer `format_version`;
 //! older versions are migrated on load, newer ones are rejected with a clear error.
 //!
-//! The schema of the current version ([`FORMAT_VERSION`] = 4) and the migration history are
+//! The schema of the current version ([`FORMAT_VERSION`] = 5) and the migration history are
 //! documented in `crates/jouleon-io/SCHEMA.md`. This crate only stores data: it holds no
 //! physics and checks only structure (finite numbers, unique and resolvable ids), never
 //! physical validity, which `jouleon-core` checks when it calculates.
 //!
 //! [`evaluate`] runs the study of a project: it resolves the parts in `jouleon-library`, maps
 //! the thermal setup to `jouleon-core` types and calls the core's coupled loss functions. It
-//! only maps data; every formula lives in `jouleon-core`. [`evaluate_file`] (and
-//! [`evaluate_with`]) also run the switching (mode 2) and shooting (mode 3) simulations of the
-//! core's converter templates, selected by the file's [`Simulation`] settings.
+//! only maps data; every formula lives in `jouleon-core` (and `jouleon-fem2d` for an F_R(f)
+//! given as a field-solver template). Depending on the project's [`Simulation`] settings it
+//! runs the analytic losses (mode 1) or the switching (mode 2) and shooting (mode 3)
+//! simulations of the core's converter templates; [`evaluate_with_waveforms`] also returns
+//! the core's one-period waveforms. A buck study may hold an [`Inductor`] whose core and
+//! winding losses are added to the result.
 //!
 //! [`spice`] imports a SPICE netlist subset into a `jouleon_core::circuit::Circuit`.
 
 mod evaluate;
+mod inductor;
 pub mod spice;
 mod v1;
 mod v2;
 mod v3;
+mod v4;
 
 pub use evaluate::{
-    evaluate, evaluate_file, evaluate_with, periodic_inputs, DeviceResult, PeriodicStats,
+    evaluate, evaluate_file, evaluate_file_with_waveforms, evaluate_with, evaluate_with_waveforms,
+    inductor_params, periodic_inputs, DeviceResult, Evaluation, InductorResult, PeriodicStats,
     ProjectResult,
+};
+pub use inductor::{
+    AcFactor, CoreMaterial, Fem2dAcFactor, Fem2dWindingModel, Inductor, InductorThermal,
+    ThermalReference, Winding,
 };
 
 use jouleon_core::thermal::{Cauer, Foster};
@@ -34,13 +44,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Current project format version, written by [`ProjectFile::to_json`] and [`Project::to_json`].
-pub const FORMAT_VERSION: u32 = 4;
+pub const FORMAT_VERSION: u32 = 5;
 
 /// Oldest project format version that [`Project::from_json`] can still open (and migrate).
 pub const OLDEST_SUPPORTED_VERSION: u32 = 1;
 
-/// The inputs of a Jouleon project: parts, thermal setup and study (format version 4 without
-/// its `simulation` section, which [`ProjectFile`] holds next to it).
+/// A Jouleon project (format version 5): parts, thermal setup, study and simulation settings.
 ///
 /// The format version is not a field: it is written by [`Project::to_json`] and checked by
 /// [`Project::from_json`].
@@ -58,6 +67,10 @@ pub struct Project {
     pub thermal: ThermalSetup,
     /// What is calculated.
     pub study: Study,
+    /// How it is calculated (since format version 4; part of the project since version 5).
+    /// Absent in a file means [`Simulation::default`] (analytic).
+    #[serde(default)]
+    pub simulation: Simulation,
 }
 
 /// Unit system marker of a project file.
@@ -171,6 +184,10 @@ pub enum Study {
         high_side: String,
         /// [`PartRef::id`] of the low-side switch.
         low_side: String,
+        /// Output inductor whose core and winding losses are evaluated (since format
+        /// version 5); `None`: the inductor is ideal and not part of the loss balance.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inductor: Option<Inductor>,
     },
     /// Synchronous DC-DC half bridge (MOSFET leg), simulation mode 1. Since format version 3.
     HalfBridge {
@@ -198,8 +215,7 @@ pub enum Study {
     },
 }
 
-/// How [`evaluate_file`] calculates the study (the `simulation` section, since format
-/// version 4).
+/// How [`evaluate`] calculates the study (the `simulation` section, since format version 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SimulationMode {
@@ -216,8 +232,8 @@ pub enum SimulationMode {
     Shooting,
 }
 
-/// The `simulation` section of a project file (since format version 4): the mode and its
-/// solver options.
+/// The `simulation` section of a project file (since format version 4, [`Project::simulation`]
+/// since version 5): the mode and its solver options.
 ///
 /// Every option is optional; `None` means "the default stated on the field". Options that the
 /// chosen mode does not use are kept (round trip) and ignored, so switching the mode back and
@@ -287,19 +303,41 @@ impl Simulation {
     }
 }
 
-/// A whole project file (format version 4): the project inputs plus the `simulation`
-/// section.
+/// The format-4 split view of a project file: the project inputs with the simulation section
+/// held next to them. Kept for callers written against format version 4; new code uses
+/// [`Project`], which holds [`Project::simulation`] itself since version 5.
 ///
-/// [`ProjectFile::from_json`] / [`ProjectFile::to_json`] are the lossless round trip of a
-/// file. [`Project::from_json`] / [`Project::to_json`] read and write the same files but drop
-/// (read) or default (write: `analytic`) the simulation section, for callers that only edit
-/// the project inputs.
+/// In this view `project.simulation` is not used: [`ProjectFile::from_json`] sets it to
+/// [`Simulation::default`] and puts the file's section into `simulation`;
+/// [`ProjectFile::to_json`] and [`evaluate_file`] use `simulation`. Lossless round trip as
+/// [`Project`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectFile {
-    /// Parts, thermal setup and study.
+    /// Parts, thermal setup and study (`project.simulation` is ignored, see above).
     pub project: Project,
     /// Simulation mode and solver options (default: analytic, no options).
     pub simulation: Simulation,
+}
+
+impl From<Project> for ProjectFile {
+    /// Splits the simulation section off the project.
+    fn from(mut project: Project) -> Self {
+        let simulation = std::mem::take(&mut project.simulation);
+        ProjectFile {
+            project,
+            simulation,
+        }
+    }
+}
+
+impl From<ProjectFile> for Project {
+    /// Puts the file's simulation section into the project.
+    fn from(file: ProjectFile) -> Self {
+        Project {
+            simulation: file.simulation,
+            ..file.project
+        }
+    }
 }
 
 /// Errors when reading or writing a project file.
@@ -365,19 +403,65 @@ impl From<serde_json::Error> for IoError {
 }
 
 impl ProjectFile {
-    /// Serialises the file as pretty JSON with `format_version` = [`FORMAT_VERSION`]; keys in
-    /// the order `format_version`, `name`, `units`, `parts`, `thermal`, `study`,
-    /// `simulation`.
-    ///
-    /// Fails with [`IoError::Invalid`] if [`ProjectFile::validate`] fails, so that every
-    /// written file opens again and the round trip is lossless.
+    /// [`Project::to_json`] of the project with this file's `simulation` section.
     pub fn to_json(&self) -> Result<String, IoError> {
         write_json(&self.project, &self.simulation)
     }
 
-    /// Reads a project file of any supported version and migrates it to the current one.
-    /// Files of versions 1 to 3 have no simulation section and get [`Simulation::default`]
-    /// (analytic, the only mode they knew).
+    /// [`Project::from_json`], split into the project inputs and the simulation section.
+    pub fn from_json(s: &str) -> Result<Self, IoError> {
+        Project::from_json(s).map(ProjectFile::from)
+    }
+
+    /// [`Project::validate`] of the project and [`Simulation::validate`] of `simulation`.
+    pub fn validate(&self) -> Result<(), IoError> {
+        self.project.validate()?;
+        self.simulation.validate()
+    }
+}
+
+/// Writes `project` with the simulation section `simulation` as a current-version file.
+fn write_json(project: &Project, simulation: &Simulation) -> Result<String, IoError> {
+    project.validate()?;
+    simulation.validate()?;
+    // The version goes first so that it is visible at the top of the file; the other keys
+    // keep the declaration order of the structs (stable, diff-friendly output), with the
+    // simulation section last as in version 4.
+    #[derive(Serialize)]
+    struct Envelope<'a> {
+        format_version: u32,
+        name: &'a str,
+        units: UnitSystem,
+        parts: &'a [PartRef],
+        thermal: &'a ThermalSetup,
+        study: &'a Study,
+        simulation: &'a Simulation,
+    }
+    Ok(serde_json::to_string_pretty(&Envelope {
+        format_version: FORMAT_VERSION,
+        name: &project.name,
+        units: project.units,
+        parts: &project.parts,
+        thermal: &project.thermal,
+        study: &project.study,
+        simulation,
+    })?)
+}
+
+impl Project {
+    /// Serialises the project as pretty JSON with `format_version` = [`FORMAT_VERSION`]; keys
+    /// in the order `format_version`, `name`, `units`, `parts`, `thermal`, `study`,
+    /// `simulation`.
+    ///
+    /// Fails with [`IoError::Invalid`] if [`Project::validate`] fails, so that every written
+    /// file opens again and the round trip is lossless.
+    pub fn to_json(&self) -> Result<String, IoError> {
+        write_json(self, &self.simulation)
+    }
+
+    /// Reads a project file of any supported version and migrates it to the current one
+    /// (SCHEMA.md): versions 1 to 3 get [`Simulation::default`] (analytic, the only mode they
+    /// knew), versions 1 to 4 have no inductor.
     ///
     /// Unknown extra keys are ignored (forward compatibility within a version); wrong types,
     /// unknown enum tags and unknown unit systems are errors. Never panics on bad input.
@@ -388,76 +472,25 @@ impl ProjectFile {
             .remove("format_version")
             .and_then(|v| v.as_u64())
             .ok_or(IoError::MissingVersion)?;
-        let file = match version {
+        let project = match version {
             1 => serde_json::from_value::<v1::ProjectV1>(value)?
+                .migrate()
                 .migrate()
                 .migrate()
                 .migrate(),
             2 => serde_json::from_value::<v2::ProjectV2>(value)?
                 .migrate()
+                .migrate()
                 .migrate(),
-            3 => serde_json::from_value::<v3::ProjectV3>(value)?.migrate(),
-            4 => {
-                let simulation = match map.remove("simulation") {
-                    None => Simulation::default(),
-                    Some(v) => serde_json::from_value(v)?,
-                };
-                ProjectFile {
-                    project: serde_json::from_value(value)?,
-                    simulation,
-                }
-            }
+            3 => serde_json::from_value::<v3::ProjectV3>(value)?
+                .migrate()
+                .migrate(),
+            4 => serde_json::from_value::<v4::ProjectV4>(value)?.migrate(),
+            5 => serde_json::from_value::<Project>(value)?,
             v => return Err(IoError::UnsupportedVersion(v)),
         };
-        file.validate()?;
-        Ok(file)
-    }
-
-    /// [`Project::validate`] and [`Simulation::validate`].
-    pub fn validate(&self) -> Result<(), IoError> {
-        self.project.validate()?;
-        self.simulation.validate()
-    }
-}
-
-/// Writes `project` and `simulation` as a current-version file.
-fn write_json(project: &Project, simulation: &Simulation) -> Result<String, IoError> {
-    project.validate()?;
-    simulation.validate()?;
-    // The version goes first so that it is visible at the top of the file; the other keys
-    // keep the declaration order of the structs (stable, diff-friendly output).
-    #[derive(Serialize)]
-    struct Envelope<'a> {
-        format_version: u32,
-        #[serde(flatten)]
-        project: &'a Project,
-        simulation: &'a Simulation,
-    }
-    Ok(serde_json::to_string_pretty(&Envelope {
-        format_version: FORMAT_VERSION,
-        project,
-        simulation,
-    })?)
-}
-
-impl Project {
-    /// Serialises the project as a current-version file (pretty JSON, `format_version` =
-    /// [`FORMAT_VERSION`]) with the default simulation section (`analytic`). Use
-    /// [`ProjectFile::to_json`] to write other simulation settings.
-    ///
-    /// Fails with [`IoError::Invalid`] if [`Project::validate`] fails, so that every written
-    /// file opens again and the round trip is lossless.
-    pub fn to_json(&self) -> Result<String, IoError> {
-        write_json(self, &Simulation::default())
-    }
-
-    /// Reads a project file of any supported version ([`ProjectFile::from_json`]) and returns
-    /// its project inputs; the simulation section is checked but dropped.
-    ///
-    /// Unknown extra keys are ignored (forward compatibility within a version); wrong types,
-    /// unknown enum tags and unknown unit systems are errors. Never panics on bad input.
-    pub fn from_json(s: &str) -> Result<Self, IoError> {
-        ProjectFile::from_json(s).map(|f| f.project)
+        project.validate()?;
+        Ok(project)
     }
 
     /// Looks up a part placement by its [`PartRef::id`].
@@ -467,8 +500,16 @@ impl Project {
 
     /// Structural checks (no physics): part ids and library ids not blank, part ids unique,
     /// every id used by the study and the thermal setup refers to a part, each part appears
-    /// at most once in the thermal setup, and every number is finite.
+    /// at most once in the thermal setup, every number is finite ([`Inductor::validate`],
+    /// [`Simulation::validate`] included).
     pub fn validate(&self) -> Result<(), IoError> {
+        self.simulation.validate()?;
+        if let Study::Buck {
+            inductor: Some(l), ..
+        } = &self.study
+        {
+            l.validate()?;
+        }
         let invalid = |m: String| Err(IoError::Invalid(m));
         for (k, p) in self.parts.iter().enumerate() {
             if p.id.trim().is_empty() {
@@ -535,6 +576,7 @@ impl Project {
                 operating_point: op,
                 high_side,
                 low_side,
+                ..
             } => (
                 vec![
                     ("v_in", op.v_in),
@@ -700,7 +742,9 @@ mod tests {
                 operating_point: op(),
                 high_side: "hs".into(),
                 low_side: "ls".into(),
+                inductor: None,
             },
+            simulation: Simulation::default(),
         }
     }
 
@@ -708,7 +752,7 @@ mod tests {
     fn round_trip_is_lossless() {
         let p = full_project();
         let s = p.to_json().unwrap();
-        assert!(s.trim_start().starts_with("{\n  \"format_version\": 4,"));
+        assert!(s.trim_start().starts_with("{\n  \"format_version\": 5,"));
         let q = Project::from_json(&s).unwrap();
         assert_eq!(q, p);
         // Writing again gives the identical text.
@@ -743,9 +787,9 @@ mod tests {
 
     #[test]
     fn newer_version_is_rejected_with_clear_message() {
-        let s = edit(|v| v["format_version"] = 5.into());
+        let s = edit(|v| v["format_version"] = 6.into());
         let e = Project::from_json(&s).unwrap_err();
-        assert!(matches!(e, IoError::UnsupportedVersion(5)));
+        assert!(matches!(e, IoError::UnsupportedVersion(6)));
         assert!(e.to_string().contains("newer"), "{e}");
         assert!(e.to_string().contains("update Jouleon"), "{e}");
     }
@@ -927,13 +971,30 @@ mod tests {
     }
 
     #[test]
-    fn project_from_json_drops_the_simulation_section() {
+    fn project_holds_the_simulation_section_since_v5() {
         let f = ProjectFile {
             project: full_project(),
             simulation: full_simulation(),
         };
-        let p = Project::from_json(&f.to_json().unwrap()).unwrap();
-        assert_eq!(p, full_project());
+        let s = f.to_json().unwrap();
+        // Since v5 the project keeps the section; the split view moves it out again.
+        let p = Project::from_json(&s).unwrap();
+        assert_eq!(
+            p,
+            Project {
+                simulation: full_simulation(),
+                ..full_project()
+            }
+        );
+        assert_eq!(p.to_json().unwrap(), s);
+        assert_eq!(ProjectFile::from(p.clone()), f);
+        assert_eq!(Project::from(f), p);
+        // The split view ignores `project.simulation` when writing.
+        let g = ProjectFile {
+            project: p,
+            simulation: Simulation::default(),
+        };
+        assert_eq!(g.to_json().unwrap(), full_project().to_json().unwrap());
     }
 
     #[test]

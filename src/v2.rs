@@ -10,7 +10,8 @@ use jouleon_core::topology::BuckOperatingPoint;
 use serde::Deserialize;
 
 use crate::v3::ProjectV3;
-use crate::{PartRef, Project, Study, ThermalSetup, UnitSystem};
+use crate::v4::StudyV4;
+use crate::{PartRef, ThermalSetup, UnitSystem};
 
 /// A version 2 project (without the `format_version` key).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -39,7 +40,7 @@ impl ProjectV2 {
     /// Migrates to version 3. Version 3 is a superset of version 2 (new study variants only),
     /// so every field is kept unchanged.
     pub(crate) fn migrate(self) -> ProjectV3 {
-        ProjectV3(Project {
+        ProjectV3 {
             name: self.name,
             units: self.units,
             parts: self.parts,
@@ -49,12 +50,12 @@ impl ProjectV2 {
                     operating_point,
                     high_side,
                     low_side,
-                } => Study::Buck {
+                } => StudyV4::Buck {
                     operating_point,
                     high_side,
                     low_side,
                 },
             },
-        })
+        }
     }
 }

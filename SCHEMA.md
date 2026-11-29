@@ -18,13 +18,93 @@ Rules for every version:
 - **Part data is not copied:** the project references library parts by id; values and their
   provenance live in `jouleon-library`.
 
-## Version 4 (current)
+## Version 5 (current)
+
+Version 5 is version 4 with two changes:
+
+1. **`simulation` belongs to the project.** The section is unchanged (see version 4) and is
+   still written as the last key, but in code it is the field `Project::simulation`:
+   `Project::from_json` / `to_json` are the lossless round trip of the whole file and
+   `jouleon_io::evaluate(&project)` runs the project's own mode. `ProjectFile { project,
+   simulation }` stays as the format-4 split view for older callers (`From` conversions both
+   ways; in that view `project.simulation` is ignored, `ProjectFile::to_json` and
+   `evaluate_file` use `simulation`).
+2. **Optional buck inductor** in `study.inductor` (buck study only):
+
+```jsonc
+"study": {
+  "type": "buck",
+  "operating_point": { "v_in": 48.0, "v_out": 12.0, "i_out": 20.0, "i_ripple": 4.0, "f_sw": 200000.0 },
+  "high_side": "high_side",
+  "low_side": "low_side",
+  "inductor": {                        // optional; absent = ideal inductor, not in the loss balance
+    "l": 1.125e-05,                    // H, optional, informational (see below)
+    "v_e": 3e-06,                      // m³, effective core volume
+    "a_e": 5e-05,                      // m², effective core cross-section
+    "turns": 10,                       // N ≥ 1
+    "core": { "type": "library", "material": "example-ferrite" },
+    //   or { "type": "steinmetz", "k": 1.5, "alpha": 1.4, "beta": 2.5 }  (k in W/m³ with f in Hz, B̂ in T)
+    "winding": {
+      "r_dc_20": 0.003,                // Ω at 20 °C
+      "alpha_t": 0.00393,              // 1/K, optional, default copper (core COPPER_TC)
+      "ac_factor": { "type": "table", "frequencies": [1e5, 1e6, 1e7], "factors": [1.2, 2.5, 6.0] }
+      //   or { "type": "none" }       (default when absent, F_R ≡ 1)
+      //   or { "type": "dowell", "layers": 3, "thickness": 1e-4, "porosity": 0.8, "rho_20": 1.724e-8 }  (m, 1, Ω·m)
+      //   or { "type": "fem2d", "model": { "type": "foil_winding", "layers": 2, "thickness": 1e-4,
+      //        "gap": 2e-5, "width": 1e-2, "sigma": 5.8e7, "mu_r": 1.0, "fineness": 1.0 },
+      //        "frequencies": [1e5, 1e6], "refinement": 0 }   (m, S/m; refinement optional, default 0)
+    },
+    "thermal": { "r_th": 15.0, "reference": "ambient" }  // K/W; reference "ambient" (default) | "heatsink"
+  }
+}
+```
+
+- `core.material` refers to `jouleon_library::find_magnetic_material` (built-in: only the
+  generic `example-ferrite`, illustrative values). Part data is not copied into the file.
+- `fem2d`: F_R(f) is **re-computed on every evaluation** with
+  `jouleon_fem2d::templates::foil_winding` + `eddy::rac_sweep` at the given frequencies and used
+  as a table; only the specification is stored, never the result.
+- `l` is stored for the app and not used by any calculation: the ripple comes from the
+  operating point's `i_ripple`, the flux swing from the voltages, N and A_e, and the
+  switching / shooting templates derive L from `i_ripple`. It is not checked against them.
+- On load only finiteness (and a non-blank material id) is checked; ranges are checked by
+  `jouleon-core` / `jouleon-fem2d` when evaluating (`IoError::Calculation`).
+- An `inductor` key in a half-bridge or B6 study is an unknown key and is ignored.
+
+Example files: `tests/data/v5_buck_inductor_table.jouleon` (library ferrite, F_R table,
+ambient), `tests/data/v5_buck_inductor_heatsink.jouleon` (inline Steinmetz, Dowell, inductor
+referenced to the shared heat sink), `tests/data/v5_buck_inductor_shooting.jouleon` (mode 3).
+
+### Migration v4 → v5 (`src/v4.rs`)
+
+The v4 types are frozen in `src/v4.rs` (study without inductor; v3 reuses them). Every field is
+kept, the simulation section moves into the project, a buck study gets no inductor (an
+`inductor` key in a v4 study is ignored). Versions 1 to 3 migrate through v4. Written back, a
+v4 file differs only in the version number (test `stored_v4_files_open_and_round_trip`).
+
+### Evaluation with an inductor
+
+`ProjectResult` gains `inductor: Option<InductorResult>` (`p_core`, `p_winding`,
+`p_winding_extrapolated`, `winding_extrapolated`, `t_winding`, `t_ref` in W / °C,
+`iterations`), not serialised when `None`. The mapping `jouleon_io::inductor_params` builds
+`jouleon_core::losses::InductorParams`; the losses are
+`BuckOperatingPoint::inductor_losses_coupled(params, r_th, t_ref)` with `t_ref` = `t_ambient`
+or, for `reference: "heatsink"`, the solved `t_sink` of the shared heat sink (one-way coupling:
+the inductor does not heat the sink; analytic mode only, otherwise `IoError::Invalid`). In the
+switching / shooting modes the inductor part is the same core model of the operating point
+at ambient, added to the simulated device losses. `total_loss` = devices + `p_core` +
+`p_winding`; `efficiency` uses that total.
+
+`evaluate_with_waveforms(&project)` (and `evaluate_file_with_waveforms`) returns
+`Evaluation { result, periodic }` with the core's `PeriodicResult` of the same switching /
+shooting run (`None` in the analytic mode), so callers need not simulate twice.
+
+## Version 4
 
 Version 4 is version 3 plus a top-level `simulation` section, written as the last key. The
 project inputs (`name`, `units`, `parts`, `thermal`, `study`) are unchanged from version 3
-below. In code, `ProjectFile { project: Project, simulation: Simulation }` is the whole file
-(`ProjectFile::from_json` / `to_json`, lossless); `Project::from_json` drops the section and
-`Project::to_json` writes the default.
+below. (In version 4 code the section lived next to the project in `ProjectFile`; since
+version 5 it is `Project::simulation`.)
 
 ```jsonc
 "simulation": {
@@ -220,4 +300,4 @@ Example file: `tests/data/v1_buck.jouleon`.
    v2) and add a test whose expected result is written out by hand.
 4. Document the new version and the migration in this file.
 
-Planned candidates for v5: results section, ZIP container.
+Planned candidates for v6: results section, ZIP container, `c_out` / `f_out` into the study.
