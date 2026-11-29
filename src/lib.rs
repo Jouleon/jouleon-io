@@ -559,7 +559,8 @@ impl Project {
                 {
                     if op.i_ripple.is_none() || op.l.is_some() {
                         return Err(IoError::Invalid(
-                            "format version 5: study.operating_point needs i_ripple and has                              no l (added in version 6)"
+                            "format version 5: study.operating_point needs i_ripple and has no l \
+                             (added in version 6)"
                                 .into(),
                         ));
                     }
