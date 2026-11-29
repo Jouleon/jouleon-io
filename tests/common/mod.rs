@@ -131,3 +131,20 @@ pub fn b6() -> Project {
         },
     }
 }
+
+/// The text the current writer produces for a stored file of `version` 2 or 3 with the default
+/// simulation section: the version number replaced by 4 and `"simulation": {"mode":
+/// "analytic"}` appended as the last key (SCHEMA.md, migration v3 → v4).
+pub fn as_v4_text(text: &str, version: u32) -> String {
+    let body = text
+        .replacen(
+            &format!("\"format_version\": {version},"),
+            "\"format_version\": 4,",
+            1,
+        )
+        .trim_end()
+        .strip_suffix("\n}")
+        .unwrap()
+        .to_string();
+    body + ",\n  \"simulation\": {\n    \"mode\": \"analytic\"\n  }\n}"
+}
