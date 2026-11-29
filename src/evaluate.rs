@@ -136,8 +136,11 @@ pub struct PeriodicStats {
     pub energy_residual: f64,
 }
 
-/// Evaluates the study of `project` at its electro-thermal steady state in the analytic mode
-/// (simulation mode 1); the same as [`evaluate_with`] with [`Simulation::default`].
+/// Evaluates the study of `project` at its electro-thermal steady state in the project's own
+/// simulation mode: [`evaluate_with`] with [`Project::simulation`]. The list below describes
+/// the analytic mode (simulation mode 1); see [`evaluate_with`] for the others. A buck
+/// inductor ([`crate::Inductor`]) adds `BuckOperatingPoint::inductor_losses_coupled` with its
+/// R_th to ambient or to the solved heat-sink temperature ([`ProjectResult::inductor`]).
 ///
 /// Parts are resolved in the built-in `jouleon-library`: `mosfet` placements by
 /// `jouleon_library::find`, `igbt` and `diode` placements by `jouleon_library::find_igbt` (a
