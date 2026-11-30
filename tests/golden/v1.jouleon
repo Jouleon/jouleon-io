@@ -1,0 +1,18 @@
+{
+  "format_version": 1,
+  "name": "Buck 48→12 V, 20 A (reference case buck-48v-12v-20a-si)",
+  "study": {
+    "type": "buck",
+    "operating_point": {
+      "v_in": 48.0,
+      "v_out": 12.0,
+      "i_out": 20.0,
+      "i_ripple": 4.0,
+      "f_sw": 200000.0
+    },
+    "high_side": "example-si-100v",
+    "low_side": "example-si-100v",
+    "t_ambient": 40.0,
+    "r_th_case_ambient": 2.0
+  }
+}
