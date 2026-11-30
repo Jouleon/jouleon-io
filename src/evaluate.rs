@@ -160,6 +160,14 @@ pub fn loss_warning_message(w: &LossWarning) -> String {
              analytic model assumes forced CCM (synchronous buck), use a switching or shooting \
              simulation for DCM"
         ),
+        LossWarning::DcBiasNotModelled { b_dc, delta_b } => format!(
+            "core loss ignores DC bias: DC flux density {b_dc} T exceeds half the AC swing \
+             ({delta_b} T peak-to-peak); the Steinmetz core loss is likely underestimated"
+        ),
+        LossWarning::FluxDensityAboveSaturation { b_max, b_sat } => format!(
+            "core saturates: peak flux density {b_max} T exceeds the saturation flux density \
+             {b_sat} T; the inductance and losses are not valid"
+        ),
     }
 }
 
