@@ -515,7 +515,8 @@ fn inductor_t_ref(l: &Inductor, t_ambient: f64, t_sink: Option<f64>) -> Result<f
 
 /// Inductor losses of an analytic buck study: `inductor_losses_coupled` with the inductor's
 /// R_th to ambient `t_ambient` or to the solved heat-sink temperature `t_sink` (°C), with the
-/// fit-range warnings of `inductor_fit_warnings` at the winding temperature.
+/// fit-range warnings of `inductor_fit_warnings` at the winding temperature and the DC-bias
+/// warning of `inductor_dc_bias_warnings`.
 fn inductor_result(
     op: &BuckOperatingPoint,
     inductor: &Option<Inductor>,
@@ -530,12 +531,16 @@ fn inductor_result(
     let r = op
         .inductor_losses_coupled(&params, l.thermal.r_th, t_ref)
         .map_err(IoError::Calculation)?;
-    let warnings = match inductor_fit_range(l)? {
+    let mut warnings = match inductor_fit_range(l)? {
         Some(fit) => op
             .inductor_fit_warnings(&params, &fit, r.t_winding)
             .map_err(IoError::Calculation)?,
         None => Vec::new(),
     };
+    warnings.extend(
+        op.inductor_dc_bias_warnings(&params, None)
+            .map_err(IoError::Calculation)?,
+    );
     Ok(Some(InductorResult {
         p_core: r.losses.p_core,
         p_winding: r.losses.p_winding,
