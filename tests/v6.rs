@@ -7,8 +7,8 @@
 //! = 15e-6·3/(2·10·5e-5) = 0.045 T (λ = L·i = N·A_e·B), below the stated b_peak_min = 0.05 T.
 //!
 //! DC bias (V1-CORE-01): the same flux linkage gives B_dc = L·I_out/(N·A_e)
-//! = 15e-6·20/(10·5e-5) = 0.6 T and ΔB = L·ΔI/(N·A_e) = 15e-6·3/5e-4 = 0.09 T; |B_dc| = 0.6 T
-//! > ΔB/2 = 0.045 T (unipolar flux), so a `DcBiasNotModelled` warning follows the fit-range
+//! = 15e-6·20/(10·5e-5) = 0.6 T and ΔB = L·ΔI/(N·A_e) = 15e-6·3/5e-4 = 0.09 T; |B_dc| = 0.6 T is
+//! above ΔB/2 = 0.045 T (unipolar flux), so a `DcBiasNotModelled` warning follows the fit-range
 //! warning. For the v5 file (L = 11.25 µH, ΔI = 4 A, I_out = 20 A, same core):
 //! B_dc = 11.25e-6·20/5e-4 = 0.45 T, ΔB = 11.25e-6·4/5e-4 = 0.09 T.
 
