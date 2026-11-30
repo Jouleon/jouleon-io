@@ -1,6 +1,6 @@
 //! Evaluation of a project's study: resolve parts in the project's embedded components and
-//! `jouleon-library`, map the thermal setup
-//! to `jouleon-core` types and call the core's coupled loss functions.
+//! `jouleon-library`, map the thermal setup to `jouleon-core` types and call the core's
+//! coupled loss functions.
 //!
 //! In the switching and shooting modes ([`SimulationMode`]) the study is mapped to the core's
 //! converter template (`from_operating_point`) and solved by
