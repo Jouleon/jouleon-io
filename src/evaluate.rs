@@ -161,12 +161,16 @@ pub fn loss_warning_message(w: &LossWarning) -> String {
              simulation for DCM"
         ),
         LossWarning::DcBiasNotModelled { b_dc, delta_b } => format!(
-            "core loss ignores DC bias: DC flux density {b_dc} T exceeds half the AC swing \
-             ({delta_b} T peak-to-peak); the Steinmetz core loss is likely underestimated"
+            "core loss ignores DC bias: DC flux density |B_dc| = {} T exceeds half the AC swing \
+             ({} T peak-to-peak); the Steinmetz core loss is likely underestimated",
+            sig4(b_dc.abs()),
+            sig4(*delta_b)
         ),
         LossWarning::FluxDensityAboveSaturation { b_max, b_sat } => format!(
-            "core saturates: peak flux density {b_max} T exceeds the saturation flux density \
-             {b_sat} T; the inductance and losses are not valid"
+            "core saturates: peak flux density {} T exceeds the saturation flux density \
+             {} T; the inductance and losses are not valid",
+            sig4(*b_max),
+            sig4(*b_sat)
         ),
     }
 }
@@ -510,6 +514,23 @@ fn inductor_t_ref(l: &Inductor, t_ambient: f64, t_sink: Option<f64>) -> Result<f
                     .into(),
             )
         }),
+    }
+}
+
+/// `x` with 4 significant digits for warning texts (e.g. 0.44999999999999996 → "0.45").
+fn sig4(x: f64) -> String {
+    if x == 0.0 || !x.is_finite() {
+        return format!("{x}");
+    }
+    let digits = 3 - x.abs().log10().floor() as i32;
+    let rounded: f64 = format!("{:.*e}", 3, x).parse().unwrap_or(x);
+    if (0..=12).contains(&digits) {
+        format!("{rounded:.*}", digits as usize)
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string()
+    } else {
+        format!("{rounded}")
     }
 }
 
@@ -1286,4 +1307,18 @@ fn periodic(
         result,
         periodic: Some(r),
     })
+}
+
+#[cfg(test)]
+mod sig4_tests {
+    use super::sig4;
+
+    #[test]
+    fn rounds_to_four_significant_digits() {
+        assert_eq!(sig4(0.44999999999999996), "0.45");
+        assert_eq!(sig4(0.09), "0.09");
+        assert_eq!(sig4(1.23456), "1.235");
+        assert_eq!(sig4(0.000123456), "0.0001235");
+        assert_eq!(sig4(0.0), "0");
+    }
 }
