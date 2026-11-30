@@ -5,6 +5,12 @@
 //! Expected values are independent of the code under test: ΔI = (V_in − V_out)·D/(L·f_sw)
 //! = 36·0.25/(15e-6·200e3) = 3 A (CCM volt-second balance) and B̂ = L·ΔI/(2·N·A_e)
 //! = 15e-6·3/(2·10·5e-5) = 0.045 T (λ = L·i = N·A_e·B), below the stated b_peak_min = 0.05 T.
+//!
+//! DC bias (V1-CORE-01): the same flux linkage gives B_dc = L·I_out/(N·A_e)
+//! = 15e-6·20/(10·5e-5) = 0.6 T and ΔB = L·ΔI/(N·A_e) = 15e-6·3/5e-4 = 0.09 T; |B_dc| = 0.6 T is
+//! above ΔB/2 = 0.045 T (unipolar flux), so a `DcBiasNotModelled` warning follows the fit-range
+//! warning. For the v5 file (L = 11.25 µH, ΔI = 4 A, I_out = 20 A, same core):
+//! B_dc = 11.25e-6·20/5e-4 = 0.45 T, ΔB = 11.25e-6·4/5e-4 = 0.09 T.
 
 mod common;
 
@@ -17,7 +23,7 @@ const V5_TABLE: &str = include_str!("data/v5_buck_inductor_table.jouleon");
 
 #[test]
 fn stored_v6_file_round_trips() {
-    assert_eq!(FORMAT_VERSION, 6);
+    assert_eq!(FORMAT_VERSION, 7);
     let p = Project::from_json(V6_L_FIT).unwrap();
     let Study::Buck {
         operating_point: op,
@@ -59,10 +65,18 @@ fn ripple_from_inductance_and_fit_range_warning() {
         value,
         min,
         max,
-    }] = r.warnings[..]
+    }, LossWarning::DcBiasNotModelled { b_dc, delta_b }] = r.warnings[..]
     else {
-        panic!("expected one fit-range warning, got {:?}", r.warnings)
+        panic!(
+            "expected a fit-range and a DC-bias warning, got {:?}",
+            r.warnings
+        )
     };
+    // B_dc = 0.6 T, ΔB = 0.09 T (module comment); rel 1e-12: floating point only.
+    assert!((b_dc - 0.6).abs() <= 1e-12 * 0.6, "{b_dc}");
+    assert!((delta_b - 0.09).abs() <= 1e-12 * 0.09, "{delta_b}");
+    let dc_text = loss_warning_message(&r.warnings[1]);
+    assert!(dc_text.contains("DC bias"), "{dc_text}");
     assert_eq!(quantity, FitQuantity::FluxDensityPeak);
     assert!((value - 0.045).abs() <= 1e-12 * 0.045, "{value}");
     assert_eq!((min, max), (Some(0.05), Some(0.3)));
@@ -134,10 +148,21 @@ fn analytic_buck_beyond_ccm_warns() {
 fn v5_files_migrate_and_v5_without_ripple_is_rejected() {
     let p = Project::from_json(V5_TABLE).unwrap();
     let r = evaluate(&p).unwrap();
-    assert!(r
-        .warnings
-        .iter()
-        .all(|w| matches!(w, LossWarning::OutsideSteinmetzFitRange { .. })));
+    // Only fit-range warnings, plus exactly one DC-bias warning with B_dc = 0.45 T and
+    // ΔB = 0.09 T (module comment).
+    let mut dc_bias = 0;
+    for w in &r.warnings {
+        match *w {
+            LossWarning::OutsideSteinmetzFitRange { .. } => {}
+            LossWarning::DcBiasNotModelled { b_dc, delta_b } => {
+                dc_bias += 1;
+                assert!((b_dc - 0.45).abs() <= 1e-12 * 0.45, "{b_dc}");
+                assert!((delta_b - 0.09).abs() <= 1e-12 * 0.09, "{delta_b}");
+            }
+            other => panic!("unexpected warning {other:?}"),
+        }
+    }
+    assert_eq!(dc_bias, 1, "{:?}", r.warnings);
     // A v5 buck point had a mandatory ripple and no inductance.
     let mut v: Value = serde_json::from_str(V6_L_FIT).unwrap();
     v["format_version"] = 5.into();

@@ -1,5 +1,9 @@
 # `.jouleon` project file schema
 
+The frozen 1.x format (version 7), every field with units and the compatibility promise:
+[`docs/project-format.md`](../../docs/project-format.md). This file is the development
+history of each version.
+
 A project file is UTF-8 JSON (later: `project.json` inside a ZIP container). The top-level
 key `format_version` is an integer. `Project::from_json` opens every version from
 `OLDEST_SUPPORTED_VERSION` to `FORMAT_VERSION` and migrates it in memory; `Project::to_json`
@@ -15,10 +19,51 @@ Rules for every version:
 - **Numbers** must be finite; NaN/Inf cannot be written.
 - **No physics:** the file stores inputs only. Physical validity (e.g. `v_out < v_in`,
   `R > 0`) is checked by `jouleon-core` when it calculates.
-- **Part data is not copied:** the project references library parts by id; values and their
-  provenance live in `jouleon-library`.
+- **Part data:** the project references parts by id. Built-in parts live in
+  `jouleon-library`; since version 7 a project may embed further component records (with
+  their provenance) in `components`.
 
-## Version 6 (current)
+## Version 7 (current, the 1.x format)
+
+Version 7 is version 6 plus an optional top-level `components` section, written as the last
+key and only when it is not empty (V1-IO-01):
+
+```jsonc
+"components": {
+  "parts": [ { "id": "example-user-si-100v", ..., "source": { "kind": "example", ... } } ],
+  "igbts": [ ... ]
+}
+```
+
+- The section is a `jouleon_library::Library`: the record lists of a library file of
+  library format version 2 (`COMPONENTS_LIBRARY_VERSION`), the same records the datasheet
+  import stores in `user_library.json`. It is read with `jouleon_library::read_library` at
+  that version (provenance rules, IGBT ranges, unique ids) plus two checks of
+  `validate_components`: finite MOSFET numbers and **no id of a built-in part**
+  (`IoError::Invalid`). Both lists are optional on read.
+- Lookup of `parts[].library_id`: project components first, then the built-in library
+  (`resolve_component`). Magnetic materials stay built-in only.
+- `ProjectDocument { project, components }` is the whole file (`from_json`, `to_json`,
+  `validate`, `resolve_component`, `resolve_parts`); `evaluate_document*` evaluate with the
+  components. `Project` keeps its fields (additive API): `Project::from_json` reads a v7 file
+  without components and returns `IoError::Unsupported` for one with components (they would
+  be lost on save); `Project::to_json` writes v7 without the section.
+- A `components` key in a file of version 1 to 6 is `IoError::Invalid` (an old reader ignored
+  it, so keeping it would change the file's meaning; dropping it would lose records).
+- `IoError::is_newer_version()` tells a file of a newer Jouleon apart from an unsupported old
+  one.
+
+Golden files of every version: `tests/golden/v1.jouleon` … `v7.jouleon`, tested in
+`tests/golden.rs` (load, migrate, evaluate against the reference case
+`topology/buck-48v-12v-20a-si`, byte-stable v7 round trip, embedded part = built-in part).
+Example: `examples/projects/user-component.jouleon`.
+
+### Migration v6 → v7
+
+Nothing but the version: the project keys are unchanged and the components are empty. Written
+back, a v6 file differs only in the version number.
+
+## Version 6
 
 Version 6 is version 5 with three additive changes (BETA-AI-01):
 
@@ -343,9 +388,12 @@ Example file: `tests/data/v1_buck.jouleon`.
 
 1. Freeze the current types: copy them into `src/vN.rs` (deserialise-only) and add
    `vN → vN+1` migration there; chain older migrations through it.
-2. Bump `FORMAT_VERSION`, add the dispatch arm in `Project::from_json`.
-3. Store a hand-written example file of version N in `tests/data/` (one already exists for
-   v2) and add a test whose expected result is written out by hand.
-4. Document the new version and the migration in this file.
+2. Bump `FORMAT_VERSION`, add the dispatch arm in `read_document` (`src/lib.rs`).
+3. Store a hand-written example file of version N in `tests/data/` and add a test whose
+   expected result is written out by hand; add the golden file `tests/golden/vN+1.jouleon`
+   to `tests/golden.rs`.
+4. Document the new version and the migration in this file and in
+   `docs/project-format.md` (a change after 1.0 must keep the compatibility promise there).
 
-Planned candidates for v6: results section, ZIP container, `c_out` / `f_out` into the study.
+Planned candidates for a later version: results section, ZIP container, `c_out` / `f_out`
+into the study, embedded magnetic materials.

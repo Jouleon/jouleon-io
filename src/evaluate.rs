@@ -1,5 +1,6 @@
-//! Evaluation of a project's study: resolve parts in `jouleon-library`, map the thermal setup
-//! to `jouleon-core` types and call the core's coupled loss functions.
+//! Evaluation of a project's study: resolve parts in the project's embedded components and
+//! `jouleon-library`, map the thermal setup to `jouleon-core` types and call the core's
+//! coupled loss functions.
 //!
 //! In the switching and shooting modes ([`SimulationMode`]) the study is mapped to the core's
 //! converter template (`from_operating_point`) and solved by
@@ -26,12 +27,15 @@ use jouleon_core::losses::{
 };
 use jouleon_core::thermal::{Foster, HeatsinkDevice, SharedHeatsink, ThermalPath};
 use jouleon_core::topology::BuckOperatingPoint;
-use jouleon_library::{IgbtRecord, Switch};
+use jouleon_library::datasheet::LibraryRecord;
+use jouleon_library::{IgbtRecord, Library, Switch};
 use serde::{Deserialize, Serialize};
 
+use crate::document::resolve_component;
 use crate::{
     AcFactor, CoreMaterial, Fem2dWindingModel, Inductor, IoError, JunctionCase, PartKind, PartRef,
-    Project, ProjectFile, Simulation, SimulationMode, Study, ThermalReference, ThermalSetup,
+    Project, ProjectDocument, ProjectFile, Simulation, SimulationMode, Study, ThermalReference,
+    ThermalSetup,
 };
 
 /// Result of [`evaluate`] for one placed device.
@@ -156,6 +160,18 @@ pub fn loss_warning_message(w: &LossWarning) -> String {
              analytic model assumes forced CCM (synchronous buck), use a switching or shooting \
              simulation for DCM"
         ),
+        LossWarning::DcBiasNotModelled { b_dc, delta_b } => format!(
+            "core loss ignores DC bias: DC flux density |B_dc| = {} T exceeds half the AC swing \
+             ({} T peak-to-peak); the Steinmetz core loss is likely underestimated",
+            sig4(b_dc.abs()),
+            sig4(*delta_b)
+        ),
+        LossWarning::FluxDensityAboveSaturation { b_max, b_sat } => format!(
+            "core saturates: peak flux density {} T exceeds the saturation flux density \
+             {} T; the inductance and losses are not valid",
+            sig4(*b_max),
+            sig4(*b_sat)
+        ),
     }
 }
 
@@ -197,7 +213,8 @@ pub struct PeriodicStats {
 ///
 /// Parts are resolved in the built-in `jouleon-library`: `mosfet` placements by
 /// `jouleon_library::find`, `igbt` and `diode` placements by `jouleon_library::find_igbt` (a
-/// `diode` placement uses the antiparallel diode of that IGBT record). The junction-to-case
+/// `diode` placement uses the antiparallel diode of that IGBT record). Components embedded in
+/// a file (format version 7) are not seen here; [`evaluate_document`] resolves them first. The junction-to-case
 /// model is the placement's `junction_case` override or else the library part's Z_th,jc.
 ///
 /// Supported combinations and the core function called:
@@ -264,7 +281,7 @@ pub fn evaluate_with_waveforms_observed(
     project: &Project,
     observer: &mut dyn FnMut(Progress) -> Control,
 ) -> Result<Evaluation, IoError> {
-    run(project, &project.simulation, observer)
+    run(project, &Library::default(), &project.simulation, observer)
 }
 
 /// [`evaluate_with_waveforms_observed`] of the format-4 split view (uses `file.simulation`,
@@ -277,7 +294,54 @@ pub fn evaluate_file_with_waveforms_observed(
     file: &ProjectFile,
     observer: &mut dyn FnMut(Progress) -> Control,
 ) -> Result<Evaluation, IoError> {
-    run(&file.project, &file.simulation, observer)
+    run(
+        &file.project,
+        &Library::default(),
+        &file.simulation,
+        observer,
+    )
+}
+
+/// Evaluates a project with its embedded components (format version 7): [`evaluate`] of
+/// `doc.project`, where every placement's `library_id` is resolved first in
+/// `doc.components` and then in the built-in library ([`crate::resolve_component`]).
+///
+/// An embedded component is used exactly like a built-in part with the same values (same
+/// mapping to the core parameters, same Z_th,jc default).
+///
+/// # Errors
+///
+/// Those of [`evaluate`], plus [`IoError::Invalid`] when [`ProjectDocument::validate`] fails
+/// (invalid component record, duplicate component id, or a component id that is also a
+/// built-in part id). Never panics.
+pub fn evaluate_document(doc: &ProjectDocument) -> Result<ProjectResult, IoError> {
+    evaluate_document_with_waveforms_observed(doc, &mut |_| Control::Continue).map(|e| e.result)
+}
+
+/// [`evaluate_document`], also returning the core's `PeriodicResult` of the switching /
+/// shooting run, like [`evaluate_with_waveforms`].
+pub fn evaluate_document_with_waveforms(doc: &ProjectDocument) -> Result<Evaluation, IoError> {
+    evaluate_document_with_waveforms_observed(doc, &mut |_| Control::Continue)
+}
+
+/// [`evaluate_document_with_waveforms`] with a progress observer, like
+/// [`evaluate_with_waveforms_observed`].
+///
+/// # Errors
+///
+/// Those of [`evaluate_document`], plus `IoError::Calculation(Error::Cancelled)` when the
+/// observer stops the run. Never panics.
+pub fn evaluate_document_with_waveforms_observed(
+    doc: &ProjectDocument,
+    observer: &mut dyn FnMut(Progress) -> Control,
+) -> Result<Evaluation, IoError> {
+    doc.validate()?;
+    run(
+        &doc.project,
+        &doc.components,
+        &doc.project.simulation,
+        observer,
+    )
 }
 
 /// Evaluates the study of `project` in the mode of `simulation`.
@@ -312,25 +376,39 @@ pub fn evaluate_file_with_waveforms_observed(
 /// shared heat sink in the switching / shooting modes; [`IoError::Calculation`] for the
 /// core's template, option and convergence errors. Never panics.
 pub fn evaluate_with(project: &Project, simulation: &Simulation) -> Result<ProjectResult, IoError> {
-    run(project, simulation, &mut |_| Control::Continue).map(|e| e.result)
+    run(project, &Library::default(), simulation, &mut |_| {
+        Control::Continue
+    })
+    .map(|e| e.result)
 }
 
 fn run(
     project: &Project,
+    components: &Library,
     simulation: &Simulation,
     observer: &mut dyn FnMut(Progress) -> Control,
 ) -> Result<Evaluation, IoError> {
     project.validate()?;
     simulation.validate()?;
     match simulation.mode {
-        SimulationMode::Analytic => analytic(project).map(|result| Evaluation {
+        SimulationMode::Analytic => analytic(project, components).map(|result| Evaluation {
             result,
             periodic: None,
         }),
-        SimulationMode::Switching => {
-            periodic(project, simulation, PeriodicMode::BruteForce, observer)
-        }
-        SimulationMode::Shooting => periodic(project, simulation, PeriodicMode::Shooting, observer),
+        SimulationMode::Switching => periodic(
+            project,
+            components,
+            simulation,
+            PeriodicMode::BruteForce,
+            observer,
+        ),
+        SimulationMode::Shooting => periodic(
+            project,
+            components,
+            simulation,
+            PeriodicMode::Shooting,
+            observer,
+        ),
     }
 }
 
@@ -439,9 +517,27 @@ fn inductor_t_ref(l: &Inductor, t_ambient: f64, t_sink: Option<f64>) -> Result<f
     }
 }
 
+/// `x` with 4 significant digits for warning texts (e.g. 0.44999999999999996 → "0.45").
+fn sig4(x: f64) -> String {
+    if x == 0.0 || !x.is_finite() {
+        return format!("{x}");
+    }
+    let digits = 3 - x.abs().log10().floor() as i32;
+    let rounded: f64 = format!("{:.*e}", 3, x).parse().unwrap_or(x);
+    if (0..=12).contains(&digits) {
+        format!("{rounded:.*}", digits as usize)
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string()
+    } else {
+        format!("{rounded}")
+    }
+}
+
 /// Inductor losses of an analytic buck study: `inductor_losses_coupled` with the inductor's
 /// R_th to ambient `t_ambient` or to the solved heat-sink temperature `t_sink` (°C), with the
-/// fit-range warnings of `inductor_fit_warnings` at the winding temperature.
+/// fit-range warnings of `inductor_fit_warnings` at the winding temperature and the DC-bias
+/// warning of `inductor_dc_bias_warnings`.
 fn inductor_result(
     op: &BuckOperatingPoint,
     inductor: &Option<Inductor>,
@@ -456,12 +552,16 @@ fn inductor_result(
     let r = op
         .inductor_losses_coupled(&params, l.thermal.r_th, t_ref)
         .map_err(IoError::Calculation)?;
-    let warnings = match inductor_fit_range(l)? {
+    let mut warnings = match inductor_fit_range(l)? {
         Some(fit) => op
             .inductor_fit_warnings(&params, &fit, r.t_winding)
             .map_err(IoError::Calculation)?,
         None => Vec::new(),
     };
+    warnings.extend(
+        op.inductor_dc_bias_warnings(&params, None)
+            .map_err(IoError::Calculation)?,
+    );
     Ok(Some(InductorResult {
         p_core: r.losses.p_core,
         p_winding: r.losses.p_winding,
@@ -519,7 +619,7 @@ fn loss_total(
 }
 
 /// Analytic mode (mode 1).
-fn analytic(project: &Project) -> Result<ProjectResult, IoError> {
+fn analytic(project: &Project, components: &Library) -> Result<ProjectResult, IoError> {
     match &project.study {
         Study::Buck {
             operating_point: op,
@@ -528,7 +628,7 @@ fn analytic(project: &Project) -> Result<ProjectResult, IoError> {
             inductor,
         } => {
             let op = op.operating_point()?;
-            let (hs, ls, thermal, t_a) = mosfet_pair(project, high_side, low_side)?;
+            let (hs, ls, thermal, t_a) = mosfet_pair(project, components, high_side, low_side)?;
             let (hs, ls) = (&hs.electrical, &ls.electrical);
             let (losses, t_j, t_sink) = match thermal {
                 MosfetThermal::PerDevice(r_th_ja) => {
@@ -573,7 +673,7 @@ fn analytic(project: &Project) -> Result<ProjectResult, IoError> {
             high_side,
             low_side,
         } => {
-            let (hs, ls, thermal, t_a) = mosfet_pair(project, high_side, low_side)?;
+            let (hs, ls, thermal, t_a) = mosfet_pair(project, components, high_side, low_side)?;
             let (hs, ls) = (&hs.electrical, &ls.electrical);
             let (losses, t_j, t_sink) = match thermal {
                 MosfetThermal::PerDevice(r_th_ja) => {
@@ -609,7 +709,7 @@ fn analytic(project: &Project) -> Result<ProjectResult, IoError> {
             igbts,
             diodes,
         } => {
-            let (igbt, diode, sink, t_a) = b6_setup(project, igbts, diodes)?;
+            let (igbt, diode, sink, t_a) = b6_setup(project, components, igbts, diodes)?;
             let r = op
                 .losses_coupled(&igbt, &diode, &sink, t_a, &options())
                 .map_err(IoError::Calculation)?;
@@ -673,6 +773,14 @@ fn invalid(m: String) -> IoError {
     IoError::Invalid(m)
 }
 
+/// Error for a placement whose library id is neither a project component nor a built-in part.
+fn unknown_part(role: &str, id: &str, library_id: &str) -> IoError {
+    invalid(format!(
+        "{role}: part \"{id}\": unknown library part \"{library_id}\" (neither a component \
+         of the project nor a part of the built-in library)"
+    ))
+}
+
 /// The placement `id` (validated to exist), checked to be of `kind` for `role`.
 fn placement<'a>(
     project: &'a Project,
@@ -693,39 +801,39 @@ fn placement<'a>(
 }
 
 /// Library MOSFET of a `mosfet` placement.
-fn library_mosfet(project: &Project, role: &str, id: &str) -> Result<Switch, IoError> {
+fn library_mosfet(
+    project: &Project,
+    components: &Library,
+    role: &str,
+    id: &str,
+) -> Result<Switch, IoError> {
     let p = placement(project, role, id, PartKind::Mosfet)?;
-    match jouleon_library::find(&p.library_id) {
-        Some(s) => Ok(s),
-        None if jouleon_library::find_igbt(&p.library_id).is_some() => Err(invalid(format!(
+    match resolve_component(components, &p.library_id).map(|c| c.record) {
+        Some(LibraryRecord::Mosfet(s)) => Ok(s),
+        Some(LibraryRecord::Igbt(_)) => Err(invalid(format!(
             "{role}: part \"{id}\" has kind mosfet but library part \"{}\" is an IGBT",
             p.library_id
         ))),
-        None => Err(invalid(format!(
-            "{role}: part \"{id}\": unknown library part \"{}\"",
-            p.library_id
-        ))),
+        None => Err(unknown_part(role, id, &p.library_id)),
     }
 }
 
 /// Library IGBT record of an `igbt` or `diode` placement.
 fn library_igbt(
     project: &Project,
+    components: &Library,
     role: &str,
     id: &str,
     kind: PartKind,
 ) -> Result<IgbtRecord, IoError> {
     let p = placement(project, role, id, kind)?;
-    match jouleon_library::find_igbt(&p.library_id) {
-        Some(r) => Ok(r),
-        None if jouleon_library::find(&p.library_id).is_some() => Err(invalid(format!(
+    match resolve_component(components, &p.library_id).map(|c| c.record) {
+        Some(LibraryRecord::Igbt(r)) => Ok(r),
+        Some(LibraryRecord::Mosfet(_)) => Err(invalid(format!(
             "{role}: part \"{id}\" has kind {kind:?} but library part \"{}\" is a MOSFET",
             p.library_id
         ))),
-        None => Err(invalid(format!(
-            "{role}: part \"{id}\": unknown library part \"{}\"",
-            p.library_id
-        ))),
+        None => Err(unknown_part(role, id, &p.library_id)),
     }
 }
 
@@ -749,14 +857,19 @@ enum MosfetThermal {
 type MosfetPair = (Switch, Switch, MosfetThermal, f64);
 
 /// Both MOSFETs of a buck / half bridge with their thermal setup and T_a in °C.
-fn mosfet_pair(project: &Project, high_side: &str, low_side: &str) -> Result<MosfetPair, IoError> {
+fn mosfet_pair(
+    project: &Project,
+    components: &Library,
+    high_side: &str,
+    low_side: &str,
+) -> Result<MosfetPair, IoError> {
     if high_side == low_side {
         return Err(invalid(format!(
             "study.high_side and study.low_side both use part \"{high_side}\""
         )));
     }
-    let hs = library_mosfet(project, "study.high_side", high_side)?;
-    let ls = library_mosfet(project, "study.low_side", low_side)?;
+    let hs = library_mosfet(project, components, "study.high_side", high_side)?;
+    let ls = library_mosfet(project, components, "study.low_side", low_side)?;
     let (t_ambient, devices) = match &project.thermal {
         ThermalSetup::PerDevice { t_ambient, devices } => (t_ambient, devices),
         ThermalSetup::SharedHeatsink {
@@ -817,17 +930,24 @@ type B6Parts<'a> = (Vec<(IgbtRecord, &'a str)>, IgbtParams, DiodeParams);
 
 fn b6_parts<'a>(
     project: &Project,
+    components: &Library,
     igbts: &'a [String; 6],
     diodes: &'a [String; 6],
 ) -> Result<B6Parts<'a>, IoError> {
     let mut records: Vec<(IgbtRecord, &str)> = Vec::with_capacity(12);
     for (k, id) in igbts.iter().enumerate() {
         let role = format!("study.igbts[{k}]");
-        records.push((library_igbt(project, &role, id, PartKind::Igbt)?, id));
+        records.push((
+            library_igbt(project, components, &role, id, PartKind::Igbt)?,
+            id,
+        ));
     }
     for (k, id) in diodes.iter().enumerate() {
         let role = format!("study.diodes[{k}]");
-        records.push((library_igbt(project, &role, id, PartKind::Diode)?, id));
+        records.push((
+            library_igbt(project, components, &role, id, PartKind::Diode)?,
+            id,
+        ));
     }
     for group in [&records[..6], &records[6..]] {
         if let Some((r, id)) = group.iter().find(|(r, _)| r.id != group[0].0.id) {
@@ -856,6 +976,7 @@ fn b6_library_z(k: usize, r: &IgbtRecord) -> &Foster {
 /// Device parameters and the 12-device heat sink of a B6 study.
 fn b6_setup(
     project: &Project,
+    components: &Library,
     igbts: &[String; 6],
     diodes: &[String; 6],
 ) -> Result<B6Setup, IoError> {
@@ -878,7 +999,7 @@ fn b6_setup(
             mounts.len()
         )));
     }
-    let (records, igbt, diode) = b6_parts(project, igbts, diodes)?;
+    let (records, igbt, diode) = b6_parts(project, components, igbts, diodes)?;
     let devices = records
         .iter()
         .enumerate()
@@ -952,7 +1073,11 @@ struct TemplateSetup {
     inductor: Option<Inductor>,
 }
 
-fn template_setup(project: &Project, sim: &Simulation) -> Result<TemplateSetup, IoError> {
+fn template_setup(
+    project: &Project,
+    components: &Library,
+    sim: &Simulation,
+) -> Result<TemplateSetup, IoError> {
     let t_ambient = match &project.thermal {
         ThermalSetup::PerDevice { t_ambient, .. } => *t_ambient,
         ThermalSetup::SharedHeatsink { t_ambient, .. } => *t_ambient,
@@ -964,8 +1089,8 @@ fn template_setup(project: &Project, sim: &Simulation) -> Result<TemplateSetup, 
                 "study.high_side and study.low_side both use part \"{high_side}\""
             )));
         }
-        let hs = library_mosfet(project, "study.high_side", high_side)?;
-        let ls = library_mosfet(project, "study.low_side", low_side)?;
+        let hs = library_mosfet(project, components, "study.high_side", high_side)?;
+        let ls = library_mosfet(project, components, "study.low_side", low_side)?;
         let r = vec![
             per_device_r_th_ja(project, "study.high_side", high_side, &hs.z_th_jc)?,
             per_device_r_th_ja(project, "study.low_side", low_side, &ls.z_th_jc)?,
@@ -1033,7 +1158,7 @@ fn template_setup(project: &Project, sim: &Simulation) -> Result<TemplateSetup, 
                     )));
                 }
             }
-            let (records, igbt, diode) = b6_parts(project, igbts, diodes)?;
+            let (records, igbt, diode) = b6_parts(project, components, igbts, diodes)?;
             let r_th_ja = records
                 .iter()
                 .enumerate()
@@ -1070,18 +1195,19 @@ pub fn periodic_inputs(
     simulation: &Simulation,
     mode: PeriodicMode,
 ) -> Result<(PeriodicTemplate, JunctionTemperature, PeriodicOptions), IoError> {
-    let (setup, t_j, opts) = periodic_setup(project, simulation, mode)?;
+    let (setup, t_j, opts) = periodic_setup(project, &Library::default(), simulation, mode)?;
     Ok((setup.template, t_j, opts))
 }
 
 fn periodic_setup(
     project: &Project,
+    components: &Library,
     sim: &Simulation,
     mode: PeriodicMode,
 ) -> Result<(TemplateSetup, JunctionTemperature, PeriodicOptions), IoError> {
     project.validate()?;
     sim.validate()?;
-    let setup = template_setup(project, sim)?;
+    let setup = template_setup(project, components, sim)?;
     let h_max = sim.h_max.unwrap_or(1.0 / (100.0 * setup.f_sw));
     let mut opts = PeriodicOptions::new(mode, h_max);
     if let Some(x) = sim.rel_tol {
@@ -1122,11 +1248,12 @@ fn periodic_setup(
 /// Switching / shooting mode.
 fn periodic(
     project: &Project,
+    components: &Library,
     sim: &Simulation,
     mode: PeriodicMode,
     observer: &mut dyn FnMut(Progress) -> Control,
 ) -> Result<Evaluation, IoError> {
-    let (setup, t_j, opts) = periodic_setup(project, sim, mode)?;
+    let (setup, t_j, opts) = periodic_setup(project, components, sim, mode)?;
     // Fail fast on bad inductor data before the simulation runs.
     if let Some(l) = &setup.inductor {
         inductor_t_ref(l, setup.t_ambient, None)?;
@@ -1180,4 +1307,18 @@ fn periodic(
         result,
         periodic: Some(r),
     })
+}
+
+#[cfg(test)]
+mod sig4_tests {
+    use super::sig4;
+
+    #[test]
+    fn rounds_to_four_significant_digits() {
+        assert_eq!(sig4(0.44999999999999996), "0.45");
+        assert_eq!(sig4(0.09), "0.09");
+        assert_eq!(sig4(1.23456), "1.235");
+        assert_eq!(sig4(0.000123456), "0.0001235");
+        assert_eq!(sig4(0.0), "0");
+    }
 }
