@@ -597,7 +597,25 @@ fn shooting_with_inductor_returns_result_and_waveforms() {
     let analytic = op()
         .inductor_losses_coupled(&dowell_params_by_hand(), 15.0, 40.0)
         .unwrap();
-    assert_rel("t_winding", l.t_winding, analytic.t_winding, 1e-3);
+    // Compare the temperature rise over the 40 °C ambient and the core loss, not the absolute
+    // winding temperature: a relative tolerance on °C depends on the offset of the scale
+    // (#157). Budget as in `tests/reference/transient/buck-mode3-inductor-ccm/README.md`: the
+    // simulated current differs from the ideal triangle by the R_DS(on) drops (volt-seconds
+    // ~1e-4) and the output-voltage ripple (v_L < 1e-3); sampling truncates the spectrum
+    // (~1e-5 on the winding loss).
+    // - ΔT = R_th·(P_core + P_winding): the winding loss is 96 % of it and dominated by the
+    //   20 A DC part, so the ripple deviations enter only at the ~1e-4 level. rel 1e-3 is a
+    //   factor ~5 margin and stricter than the former 1e-3 on °C (= 0.28 % of ΔT here).
+    // - P_core ∝ ΔB^β with β = 2.5: 2.5·(1e-3 + 1e-4) ≈ 2.8e-3, so rel 3e-3. A ΔB from the
+    //   wrong volt-seconds or a missing iGSE duty term fails by far more than that.
+    let t_ambient = 40.0;
+    assert_rel(
+        "ΔT winding",
+        l.t_winding - t_ambient,
+        analytic.t_winding - t_ambient,
+        1e-3,
+    );
+    assert_rel("p_core", l.p_core, analytic.losses.p_core, 3e-3);
     // The split view and `evaluate` give the same result (the run is deterministic).
     let f = ProjectFile::from(p.clone());
     let g = evaluate_file_with_waveforms(&f).unwrap();
