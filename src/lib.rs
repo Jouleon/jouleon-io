@@ -4,8 +4,9 @@
 //! `project.json` plus binary results later. Every file carries an integer `format_version`;
 //! older versions are migrated on load, newer ones are rejected with a clear error.
 //!
-//! The schema of the current version ([`FORMAT_VERSION`] = 6) and the migration history are
-//! documented in `crates/jouleon-io/SCHEMA.md`. This crate only stores data: it holds no
+//! The schema of the current version ([`FORMAT_VERSION`] = 7, the format of Jouleon 1.x) is
+//! specified in `docs/project-format.md`; the migration history is in
+//! `crates/jouleon-io/SCHEMA.md`. This crate only stores data: it holds no
 //! physics and checks only structure (finite numbers, unique and resolvable ids), never
 //! physical validity, which `jouleon-core` checks when it calculates.
 //!
@@ -18,8 +19,14 @@
 //! the core's one-period waveforms. A buck study may hold an [`Inductor`] whose core and
 //! winding losses are added to the result.
 //!
+//! Since format version 7 a file may embed component definitions (user parts from the
+//! datasheet import) in its `components` section: [`ProjectDocument`] holds the project with
+//! them, [`resolve_component`] looks an id up in the project's components and then in the
+//! built-in library, and [`evaluate_document`] evaluates with them.
+//!
 //! [`spice`] imports a SPICE netlist subset into a `jouleon_core::circuit::Circuit`.
 
+mod document;
 mod evaluate;
 mod inductor;
 pub mod spice;
@@ -28,11 +35,16 @@ mod v2;
 mod v3;
 mod v4;
 
+pub use document::{
+    resolve_component, validate_components, ComponentOrigin, ProjectDocument, ResolvedComponent,
+    COMPONENTS_LIBRARY_VERSION,
+};
 pub use evaluate::{
-    evaluate, evaluate_file, evaluate_file_with_waveforms, evaluate_file_with_waveforms_observed,
-    evaluate_with, evaluate_with_waveforms, evaluate_with_waveforms_observed, inductor_fit_range,
-    inductor_params, loss_warning_message, periodic_inputs, DeviceResult, Evaluation,
-    InductorResult, PeriodicStats, ProjectResult,
+    evaluate, evaluate_document, evaluate_document_with_waveforms,
+    evaluate_document_with_waveforms_observed, evaluate_file, evaluate_file_with_waveforms,
+    evaluate_file_with_waveforms_observed, evaluate_with, evaluate_with_waveforms,
+    evaluate_with_waveforms_observed, inductor_fit_range, inductor_params, loss_warning_message,
+    periodic_inputs, DeviceResult, Evaluation, InductorResult, PeriodicStats, ProjectResult,
 };
 pub use inductor::{
     AcFactor, CoreMaterial, Fem2dAcFactor, Fem2dWindingModel, Inductor, InductorThermal,
@@ -41,19 +53,21 @@ pub use inductor::{
 
 use jouleon_core::thermal::{Cauer, Foster};
 use jouleon_core::topology::{B6OperatingPoint, BuckOperatingPoint, HalfBridgeOperatingPoint};
+use jouleon_library::Library;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Current project format version, written by [`ProjectFile::to_json`] and [`Project::to_json`].
-pub const FORMAT_VERSION: u32 = 6;
+pub const FORMAT_VERSION: u32 = 7;
 
 /// Oldest project format version that [`Project::from_json`] can still open (and migrate).
 pub const OLDEST_SUPPORTED_VERSION: u32 = 1;
 
-/// A Jouleon project (format version 6): parts, thermal setup, study and simulation settings.
+/// A Jouleon project (format version 7): parts, thermal setup, study and simulation settings.
 ///
 /// The format version is not a field: it is written by [`Project::to_json`] and checked by
-/// [`Project::from_json`].
+/// [`Project::from_json`]. Component definitions embedded in a file (format version 7
+/// `components`) are not part of this type; [`ProjectDocument`] holds the project with them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     /// Display name of the project.
@@ -457,6 +471,15 @@ impl std::error::Error for IoError {
     }
 }
 
+impl IoError {
+    /// `true` for [`IoError::UnsupportedVersion`] of a file written by a newer Jouleon
+    /// (format version above [`FORMAT_VERSION`]); the app shows "made with a newer Jouleon,
+    /// please update" for it.
+    pub fn is_newer_version(&self) -> bool {
+        matches!(self, IoError::UnsupportedVersion(v) if *v > u64::from(FORMAT_VERSION))
+    }
+}
+
 impl From<serde_json::Error> for IoError {
     fn from(e: serde_json::Error) -> Self {
         IoError::Json(e)
@@ -466,7 +489,7 @@ impl From<serde_json::Error> for IoError {
 impl ProjectFile {
     /// [`Project::to_json`] of the project with this file's `simulation` section.
     pub fn to_json(&self) -> Result<String, IoError> {
-        write_json(&self.project, &self.simulation)
+        write_json(&self.project, &self.simulation, &Library::default())
     }
 
     /// [`Project::from_json`], split into the project inputs and the simulation section.
@@ -481,13 +504,19 @@ impl ProjectFile {
     }
 }
 
-/// Writes `project` with the simulation section `simulation` as a current-version file.
-fn write_json(project: &Project, simulation: &Simulation) -> Result<String, IoError> {
+/// Writes `project` with the simulation section `simulation` and the embedded `components`
+/// (omitted when empty) as a current-version file. The caller validates the components.
+pub(crate) fn write_json(
+    project: &Project,
+    simulation: &Simulation,
+    components: &Library,
+) -> Result<String, IoError> {
     project.validate()?;
     simulation.validate()?;
     // The version goes first so that it is visible at the top of the file; the other keys
     // keep the declaration order of the structs (stable, diff-friendly output), with the
-    // simulation section last as in version 4.
+    // simulation section after the study as in version 4 and the (possibly long) component
+    // definitions last.
     #[derive(Serialize)]
     struct Envelope<'a> {
         format_version: u32,
@@ -497,6 +526,8 @@ fn write_json(project: &Project, simulation: &Simulation) -> Result<String, IoEr
         thermal: &'a ThermalSetup,
         study: &'a Study,
         simulation: &'a Simulation,
+        #[serde(skip_serializing_if = "Library::is_empty")]
+        components: &'a Library,
     }
     Ok(serde_json::to_string_pretty(&Envelope {
         format_version: FORMAT_VERSION,
@@ -506,7 +537,95 @@ fn write_json(project: &Project, simulation: &Simulation) -> Result<String, IoEr
         thermal: &project.thermal,
         study: &project.study,
         simulation,
+        components,
     })?)
+}
+
+/// Reads the `components` section of a version-7 file: the record lists of a library file of
+/// [`COMPONENTS_LIBRARY_VERSION`] (`parts` and `igbts`, both optional here), read and
+/// validated by `jouleon_library::read_library`.
+fn read_components(section: Value) -> Result<Library, IoError> {
+    let Value::Object(mut obj) = section else {
+        return Err(IoError::Invalid(
+            "components must be an object with the lists \"parts\" and \"igbts\"".into(),
+        ));
+    };
+    obj.insert(
+        "format_version".into(),
+        Value::from(COMPONENTS_LIBRARY_VERSION),
+    );
+    obj.entry("parts")
+        .or_insert_with(|| Value::Array(Vec::new()));
+    let text = serde_json::to_string(&Value::Object(obj))?;
+    jouleon_library::read_library(&text).map_err(|e| IoError::Invalid(format!("components: {e}")))
+}
+
+/// Reads a project file of any supported version, migrates it to the current version and
+/// returns the project with its embedded components (empty before version 7). Checks the
+/// project structure ([`Project::validate`]); the caller checks the components.
+pub(crate) fn read_document(s: &str) -> Result<(Project, Library), IoError> {
+    let mut value: Value = serde_json::from_str(s)?;
+    let map = value.as_object_mut().ok_or(IoError::MissingVersion)?;
+    let version = map
+        .remove("format_version")
+        .and_then(|v| v.as_u64())
+        .ok_or(IoError::MissingVersion)?;
+    if !(u64::from(OLDEST_SUPPORTED_VERSION)..=u64::from(FORMAT_VERSION)).contains(&version) {
+        return Err(IoError::UnsupportedVersion(version));
+    }
+    let components = match map.remove("components") {
+        None => Library::default(),
+        Some(section) if version >= 7 => read_components(section)?,
+        // An older Jouleon would have ignored the key and lost the records on the next save;
+        // refuse instead of dropping them silently.
+        Some(_) => {
+            return Err(IoError::Invalid(format!(
+                "format version {version} has no \"components\" section (added in version 7); \
+                 set format_version to 7 to keep the embedded components"
+            )))
+        }
+    };
+    let project = match version {
+        1 => serde_json::from_value::<v1::ProjectV1>(value)?
+            .migrate()
+            .migrate()
+            .migrate()
+            .migrate(),
+        2 => serde_json::from_value::<v2::ProjectV2>(value)?
+            .migrate()
+            .migrate()
+            .migrate(),
+        3 => serde_json::from_value::<v3::ProjectV3>(value)?
+            .migrate()
+            .migrate(),
+        4 => serde_json::from_value::<v4::ProjectV4>(value)?.migrate(),
+        // Version 6 only adds optional keys (`operating_point.l`, an optional
+        // `i_ripple` next to it, `core.fit_range`), so a version-5 file is a valid
+        // version-6 file; a v5 buck point always has `i_ripple`.
+        5 => {
+            let p = serde_json::from_value::<Project>(value)?;
+            if let Study::Buck {
+                operating_point: op,
+                ..
+            } = &p.study
+            {
+                if op.i_ripple.is_none() || op.l.is_some() {
+                    return Err(IoError::Invalid(
+                        "format version 5: study.operating_point needs i_ripple and has no l \
+                         (added in version 6)"
+                            .into(),
+                    ));
+                }
+            }
+            p
+        }
+        // Migration v6 → v7: the project keys are unchanged; version 7 only adds the
+        // optional `components` section (empty for a version-6 file, see above).
+        6 | 7 => serde_json::from_value::<Project>(value)?,
+        v => return Err(IoError::UnsupportedVersion(v)),
+    };
+    project.validate()?;
+    Ok((project, components))
 }
 
 impl Project {
@@ -516,61 +635,31 @@ impl Project {
     ///
     /// Fails with [`IoError::Invalid`] if [`Project::validate`] fails, so that every written
     /// file opens again and the round trip is lossless.
+    ///
+    /// The file has no `components` section; use [`ProjectDocument::to_json`] to write a
+    /// project with embedded components.
     pub fn to_json(&self) -> Result<String, IoError> {
-        write_json(self, &self.simulation)
+        write_json(self, &self.simulation, &Library::default())
     }
 
     /// Reads a project file of any supported version and migrates it to the current one
     /// (SCHEMA.md): versions 1 to 3 get [`Simulation::default`] (analytic, the only mode they
     /// knew), versions 1 to 4 have no inductor.
     ///
+    /// A version-7 file that embeds components is [`IoError::Unsupported`] here (they would be
+    /// lost on the next save); read it with [`ProjectDocument::from_json`].
+    ///
     /// Unknown extra keys are ignored (forward compatibility within a version); wrong types,
     /// unknown enum tags and unknown unit systems are errors. Never panics on bad input.
     pub fn from_json(s: &str) -> Result<Self, IoError> {
-        let mut value: Value = serde_json::from_str(s)?;
-        let map = value.as_object_mut().ok_or(IoError::MissingVersion)?;
-        let version = map
-            .remove("format_version")
-            .and_then(|v| v.as_u64())
-            .ok_or(IoError::MissingVersion)?;
-        let project = match version {
-            1 => serde_json::from_value::<v1::ProjectV1>(value)?
-                .migrate()
-                .migrate()
-                .migrate()
-                .migrate(),
-            2 => serde_json::from_value::<v2::ProjectV2>(value)?
-                .migrate()
-                .migrate()
-                .migrate(),
-            3 => serde_json::from_value::<v3::ProjectV3>(value)?
-                .migrate()
-                .migrate(),
-            4 => serde_json::from_value::<v4::ProjectV4>(value)?.migrate(),
-            // Version 6 only adds optional keys (`operating_point.l`, an optional
-            // `i_ripple` next to it, `core.fit_range`), so a version-5 file is a valid
-            // version-6 file; a v5 buck point always has `i_ripple`.
-            5 => {
-                let p = serde_json::from_value::<Project>(value)?;
-                if let Study::Buck {
-                    operating_point: op,
-                    ..
-                } = &p.study
-                {
-                    if op.i_ripple.is_none() || op.l.is_some() {
-                        return Err(IoError::Invalid(
-                            "format version 5: study.operating_point needs i_ripple and has no l \
-                             (added in version 6)"
-                                .into(),
-                        ));
-                    }
-                }
-                p
-            }
-            6 => serde_json::from_value::<Project>(value)?,
-            v => return Err(IoError::UnsupportedVersion(v)),
-        };
-        project.validate()?;
+        let (project, components) = read_document(s)?;
+        if !components.is_empty() {
+            let n = components.parts.len() + components.igbts.len();
+            return Err(IoError::Unsupported(format!(
+                "the file embeds {n} component definition(s) (format version 7 \"components\"); \
+                 read it as a ProjectDocument so that they are kept"
+            )));
+        }
         Ok(project)
     }
 
@@ -837,7 +926,7 @@ mod tests {
     fn round_trip_is_lossless() {
         let p = full_project();
         let s = p.to_json().unwrap();
-        assert!(s.trim_start().starts_with("{\n  \"format_version\": 6,"));
+        assert!(s.trim_start().starts_with("{\n  \"format_version\": 7,"));
         let q = Project::from_json(&s).unwrap();
         assert_eq!(q, p);
         // Writing again gives the identical text.
@@ -872,9 +961,10 @@ mod tests {
 
     #[test]
     fn newer_version_is_rejected_with_clear_message() {
-        let s = edit(|v| v["format_version"] = 7.into());
+        let s = edit(|v| v["format_version"] = 8.into());
         let e = Project::from_json(&s).unwrap_err();
-        assert!(matches!(e, IoError::UnsupportedVersion(7)));
+        assert!(matches!(e, IoError::UnsupportedVersion(8)));
+        assert!(e.is_newer_version());
         assert!(e.to_string().contains("newer"), "{e}");
         assert!(e.to_string().contains("update Jouleon"), "{e}");
     }
