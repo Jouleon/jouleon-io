@@ -298,13 +298,21 @@ fn bad_components_sections_are_errors_not_panics() {
         edit(|v| {
             v["components"]["parts"][0]["source"] = json!({ "kind": "datasheet",
                 "title": "t", "manufacturer": "m", "revision": "r", "page": "1",
-                "extracted_by": { "kind": "manual" } })
+                "extracted_by": { "method": "manual" } })
         }),
         // A components section in a file older than version 7.
         edit(|v| v["format_version"] = 6.into()),
     ] {
         invalid(&bad);
     }
+    // The provenance rule itself (not a parse error): an example id may not claim a datasheet.
+    let m = invalid(&edit(|v| {
+        v["components"]["parts"][0]["source"] = json!({ "kind": "datasheet", "title": "t",
+            "manufacturer": "m", "revision": "r", "page": "1",
+            "extracted_by": { "method": "manual" } })
+    }));
+    assert!(m.contains("example-embedded-si-100v"), "{m}");
+    assert!(!m.contains("parts 0"), "{m}");
     // Truncated text never panics.
     for (k, _) in V7.char_indices().step_by(7) {
         assert!(ProjectDocument::from_json(&V7[..k]).is_err());
