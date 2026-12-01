@@ -278,18 +278,57 @@ fn library_igbt_and_its_diode_share_the_case_node() {
         q.switching
     );
     assert!(d.total().abs() < 1e-6, "diode loss {}", d.total());
-    let p_tot = q.total() + d.total();
-    let t_case = t_a + r_ca * p_tot;
-    assert!(
-        (q.t_j - (t_case + 0.12 * q.total())).abs() < 2e-3,
-        "{} ",
-        q.t_j
+    // Closed-form losses (not the reported ones) in the thermal network.
+    let p_q = pc + ps;
+    let t_case = t_a + r_ca * p_q;
+    assert!((q.t_j - (t_case + 0.12 * p_q)).abs() < 2e-3, "{} ", q.t_j);
+    assert!((d.t_j - t_case).abs() < 2e-3, "{}", d.t_j);
+}
+
+/// Circuit C: a DC current source drives I = 10 A through the antiparallel diode of Q1 (the
+/// IGBT carries nothing). Diode of `example-igbt-1200v`: V_F0 = 0.9 V, r_F = 6 mΩ (no T
+/// dependence), R_th,jc = 0.2 K/W. P_D = V_F0·I + r_F·I² = 9.6 W, no recovery (it never turns
+/// off). Its heat reaches the IGBT junction through the common case:
+/// T_case = T_a + R_ca·P_D, T_j,D = T_case + 0.2·P_D, T_j,Q = T_case.
+#[test]
+fn diode_heat_reaches_the_igbt_through_the_common_case() {
+    let mut c = Circuit::new();
+    let k = c.add_node("c");
+    c.current_source("I1", k, NodeId::GROUND, Waveform::Dc { value: 10.0 });
+    c.igbt(
+        "Q1",
+        k,
+        NodeId::GROUND,
+        1.0,
+        0.0,
+        1e9,
+        Pwm::new(1e3, D),
+        0.7,
+        0.0,
     );
-    assert!(
-        (d.t_j - (t_case + 0.2 * d.total())).abs() < 2e-3,
-        "{}",
-        d.t_j
+    let mut s = Schematic::from_circuit(&c, "C").unwrap();
+    s.symbols.iter_mut().find(|s| s.name == "Q1").unwrap().part = Some("q1".into());
+    let (t_a, r_ca) = (40.0, 2.0);
+    let p = project(
+        s,
+        analysis(3e-3, 5e-6, 1e-3),
+        igbt_part(),
+        per_device(t_a, "q1", r_ca),
     );
+    let r = simulate_circuit_project(&p, &Library::default(), &mut no_observer()).unwrap();
+    let (q, d) = (&r.devices[0], &r.devices[1]);
+    assert_eq!(d.name, "Q1.diode");
+    let p_d = 0.9 * 10.0 + 0.006 * 10.0 * 10.0;
+    assert!(q.total().abs() < 1e-6, "IGBT loss {}", q.total());
+    assert!(
+        (d.conduction - p_d).abs() < 1e-4 * p_d,
+        "{} vs {p_d}",
+        d.conduction
+    );
+    assert!(d.reverse_recovery.abs() < 1e-9, "{}", d.reverse_recovery);
+    let t_case = t_a + r_ca * p_d;
+    assert!((d.t_j - (t_case + 0.2 * p_d)).abs() < 2e-3, "{}", d.t_j);
+    assert!((q.t_j - t_case).abs() < 2e-3, "{}", q.t_j);
 }
 
 #[test]
@@ -306,10 +345,12 @@ fn shared_heatsink_adds_the_sink_node() {
     };
     let p = project(circuit_b(), analysis(10e-3, 5e-6, 1e-3), igbt_part(), th);
     let r = simulate_circuit_project(&p, &Library::default(), &mut no_observer()).unwrap();
-    let p_tot: f64 = r.devices.iter().map(|d| d.total()).sum();
-    let t_sink = t_a + r_sa * p_tot;
-    assert!((r.t_sink.unwrap() - t_sink).abs() < 1e-6 * t_sink);
-    assert!((r.devices[0].t_j - (t_sink + (r_cs + 0.12) * r.devices[0].total())).abs() < 2e-3);
+    // Closed-form IGBT loss of circuit B (the diode never conducts).
+    let i = (100.0 - 0.8) / (10.0 + 0.008);
+    let p_q = D * (0.8 * i + 0.008 * i * i) + 1e3 * (6e-3 + 8e-3) * (i / 150.0) * (100.0 / 600.0);
+    let t_sink = t_a + r_sa * p_q;
+    assert!((r.t_sink.unwrap() - t_sink).abs() < 1e-3, "{:?}", r.t_sink);
+    assert!((r.devices[0].t_j - (t_sink + (r_cs + 0.12) * p_q)).abs() < 2e-3);
 }
 
 #[test]

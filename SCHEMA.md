@@ -1,6 +1,6 @@
 # `.jouleon` project file schema
 
-The frozen 1.x format (version 7; version 8 adds optional sections and version 9 the own-circuit study, below), every field with units and the compatibility promise:
+The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study and version 10 its library parts, thermal coupling and sweep, below), every field with units and the compatibility promise:
 [`docs/project-format.md`](../../docs/project-format.md). This file is the development
 history of each version.
 
@@ -23,7 +23,57 @@ Rules for every version:
   `jouleon-library`; since version 7 a project may embed further component records (with
   their provenance) in `components`.
 
-## Version 9 (current, Jouleon 2.1)
+## Version 10 (current, Jouleon 2.2)
+
+Version 10 is version 9 plus library parts, a thermal model and a sweep for the `circuit`
+study. Every addition is optional; a version-9 circuit file means the same in version 10.
+
+```jsonc
+"study": {
+  "type": "circuit",
+  "schematic": {
+    "symbols": [
+      { "kind": "mosfet", "name": "HS", …,
+        "part": "HS" }        // optional: id of an entry of `parts` (a PartRef); the part's
+                              // on-state, switching and thermal model replace the symbol's
+                              // on-state values. Diode, MOSFET and IGBT symbols only; one
+                              // symbol per part.
+    ], …
+  },
+  "analysis": { … },
+  "junction_temperature": 100.0,  // optional, °C: every part at this fixed T_j; absent: the
+                                  // electro-thermal coupling through `thermal`
+  "sweep": {                      // optional
+    "symbol": "RL",               // symbol name; "" for a project-level parameter
+    "parameter": "r",             // a key of `schematic::symbol_parameters`, or
+                                  // "t_ambient" / "t_j" (°C) with symbol ""
+    "values": [0.5, 1.0, 2.0]     // SI unit of the parameter, 1 to 200 finite values
+  }
+}
+```
+
+- `parts` and `thermal` are now used by the circuit study: every part referenced by a symbol
+  needs a `thermal.devices` entry (R_th case–ambient or case–sink, as for the templates).
+  `simulate_circuit_project` runs the circuit at the junction temperatures of the fixed point
+  T_j = T_a + Z·P(T_j) (`jouleon_core::circuit::electro_thermal`, tolerance 1 mK, at most 200
+  iterations) and returns per device conduction, switching and reverse-recovery loss and T_j.
+  An IGBT part adds its antiparallel diode as a second device `<name>.diode` on the same case.
+- `sweep_circuit_project` runs the study once per sweep value; a failed point carries its
+  error and does not stop the others.
+- `validate` checks: `junction_temperature` finite, the sweep's shape, every `part` names an
+  existing entry of `parts`, no part used by two symbols.
+
+Test file: `tests/data/v9_circuit_rc.jouleon` still opens (migration test in `tests/v9.rs`);
+version-10 cases (library MOSFET against a bisection fixed point, IGBT with its diode, shared
+heat sink, sweeps, round trip) are in `tests/v10.rs`.
+
+### Migration v9 → v10
+
+Nothing but the version. A file of version 1 to 9 that uses a version-10 key (`part`,
+`junction_temperature`, `sweep`) is `IoError::Invalid` ("… added in version 10; set
+format_version to 10 to keep it").
+
+## Version 9 (Jouleon 2.1)
 
 Version 9 is version 8 plus one new study type, `circuit`: an own circuit drawn in the
 schematic editor, simulated as drawn (`jouleon_io::Study::Circuit`).
