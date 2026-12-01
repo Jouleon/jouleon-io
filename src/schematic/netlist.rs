@@ -1,0 +1,541 @@
+//! Net extraction and design-rule checks of a [`Schematic`].
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use jouleon_core::circuit::{Circuit, NodeId};
+
+use super::{Diagnostic, GridPoint, Schematic, Severity, SymbolData};
+
+/// Nets and diagnostics of a schematic.
+pub(super) struct Analysis {
+    /// Errors and warnings, wires first, then symbols in order.
+    pub diags: Vec<Diagnostic>,
+    /// Per symbol, per pin: node, `None` for a net without element pins.
+    pub pin_node: Vec<Vec<Option<NodeId>>>,
+    /// Node names; `nodes[k]` names `NodeId(k + 1)`.
+    pub nodes: Vec<String>,
+}
+
+struct UnionFind(Vec<usize>);
+
+impl UnionFind {
+    fn new(n: usize) -> Self {
+        Self((0..n).collect())
+    }
+
+    fn find(&mut self, mut i: usize) -> usize {
+        while self.0[i] != i {
+            self.0[i] = self.0[self.0[i]];
+            i = self.0[i];
+        }
+        i
+    }
+
+    fn union(&mut self, a: usize, b: usize) {
+        let (ra, rb) = (self.find(a), self.find(b));
+        if ra != rb {
+            // Keep the smaller root: deterministic.
+            let (lo, hi) = (ra.min(rb), ra.max(rb));
+            self.0[hi] = lo;
+        }
+    }
+}
+
+/// True if `p` lies on the segment `a`–`b` (any direction, ends included).
+fn on_segment(p: GridPoint, a: GridPoint, b: GridPoint) -> bool {
+    let (px, py) = (i128::from(p.x), i128::from(p.y));
+    let (ax, ay) = (i128::from(a.x), i128::from(a.y));
+    let (bx, by) = (i128::from(b.x), i128::from(b.y));
+    let cross = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+    cross == 0 && px >= ax.min(bx) && px <= ax.max(bx) && py >= ay.min(by) && py <= ay.max(by)
+}
+
+fn wire_contains(points: &[GridPoint], p: GridPoint) -> bool {
+    match points {
+        [] => false,
+        [only] => *only == p,
+        _ => points.windows(2).any(|s| on_segment(p, s[0], s[1])),
+    }
+}
+
+pub(super) fn is_ground_name(n: &str) -> bool {
+    n == "0" || n.eq_ignore_ascii_case("gnd")
+}
+
+/// Kind name for messages.
+fn kind_name(d: &SymbolData) -> &'static str {
+    match d {
+        SymbolData::VoltageSource { .. } => "voltage source",
+        SymbolData::CurrentSource { .. } => "current source",
+        _ => "part",
+    }
+}
+
+pub(super) fn analyse(s: &Schematic) -> Analysis {
+    let mut diags = Vec::new();
+    let n_w = s.wires.len();
+    let sym_diag = |diags: &mut Vec<Diagnostic>, sev, k: usize, at: Option<GridPoint>, m| {
+        diags.push(Diagnostic {
+            severity: sev,
+            symbol: Some(k),
+            wire: None,
+            at: at.or(Some(s.symbols[k].position)),
+            message: m,
+        });
+    };
+
+    // --- Wires.
+    for (k, w) in s.wires.iter().enumerate() {
+        let wd = |m: String, at: Option<GridPoint>| Diagnostic {
+            severity: Severity::Error,
+            symbol: None,
+            wire: Some(k),
+            at,
+            message: m,
+        };
+        if w.points.len() < 2 {
+            diags.push(wd(
+                format!("wire {k}: needs at least 2 points"),
+                w.points.first().copied(),
+            ));
+            continue;
+        }
+        for seg in w.points.windows(2) {
+            if seg[0].x != seg[1].x && seg[0].y != seg[1].y {
+                diags.push(wd(
+                    format!(
+                        "wire {k}: segment {} – {} is neither horizontal nor vertical",
+                        seg[0], seg[1]
+                    ),
+                    Some(seg[0]),
+                ));
+            }
+        }
+    }
+
+    // --- Items: wires [0, n_w), then every pin.
+    let pins: Vec<Vec<GridPoint>> = s.symbols.iter().map(|y| y.pins()).collect();
+    let mut pin_item = Vec::with_capacity(pins.len());
+    let mut n_items = n_w;
+    for p in &pins {
+        pin_item.push(n_items);
+        n_items += p.len();
+    }
+    let mut uf = UnionFind::new(n_items);
+    let mut pin_at: BTreeMap<GridPoint, Vec<usize>> = BTreeMap::new();
+    for (k, p) in pins.iter().enumerate() {
+        for (j, &pt) in p.iter().enumerate() {
+            pin_at.entry(pt).or_default().push(pin_item[k] + j);
+        }
+    }
+    let mut points: BTreeSet<GridPoint> = pin_at.keys().copied().collect();
+    for w in &s.wires {
+        points.extend(w.points.iter().copied());
+    }
+    let junctions: BTreeSet<GridPoint> = s.junctions.iter().copied().collect();
+    points.extend(junctions.iter().copied());
+    let wires_at = |p: GridPoint| -> Vec<usize> {
+        (0..n_w)
+            .filter(|&w| wire_contains(&s.wires[w].points, p))
+            .collect()
+    };
+    for &p in &points {
+        let mut its: Vec<usize> = pin_at.get(&p).cloned().unwrap_or_default();
+        its.extend(wires_at(p));
+        for w in its.windows(2) {
+            uf.union(w[0], w[1]);
+        }
+    }
+    // Every wire with itself is one net already (one item). Open wire ends and idle junctions.
+    for (k, w) in s.wires.iter().enumerate() {
+        if w.points.len() < 2 {
+            continue;
+        }
+        for end in [w.points[0], w.points[w.points.len() - 1]] {
+            let others = wires_at(end).into_iter().any(|o| o != k);
+            if !others && !pin_at.contains_key(&end) && !junctions.contains(&end) {
+                diags.push(Diagnostic {
+                    severity: Severity::Warning,
+                    symbol: None,
+                    wire: Some(k),
+                    at: Some(end),
+                    message: format!("wire {k}: open end at {end}"),
+                });
+            }
+        }
+    }
+    for &j in &junctions {
+        if wires_at(j).is_empty() && !pin_at.contains_key(&j) {
+            diags.push(Diagnostic {
+                severity: Severity::Warning,
+                symbol: None,
+                wire: None,
+                at: Some(j),
+                message: format!("junction at {j} is on no wire or pin"),
+            });
+        }
+    }
+
+    // --- Net labels and ground.
+    let mut first_label: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut ground_item: Option<usize> = None;
+    let mut label_names: BTreeSet<&str> = BTreeSet::new();
+    for (k, y) in s.symbols.iter().enumerate() {
+        let item = pin_item[k];
+        match &y.data {
+            SymbolData::Ground => match ground_item {
+                Some(g) => uf.union(g, item),
+                None => ground_item = Some(item),
+            },
+            SymbolData::NetLabel { net } => {
+                if net.trim().is_empty() {
+                    sym_diag(
+                        &mut diags,
+                        Severity::Error,
+                        k,
+                        None,
+                        format!("{}: net label without a name", y.label()),
+                    );
+                } else if is_ground_name(net) {
+                    match ground_item {
+                        Some(g) => uf.union(g, item),
+                        None => ground_item = Some(item),
+                    }
+                } else {
+                    label_names.insert(net);
+                    match first_label.get(net.as_str()) {
+                        Some(&f) => uf.union(f, item),
+                        None => {
+                            first_label.insert(net, item);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let ground_root = ground_item.map(|g| uf.find(g));
+
+    // --- Element pins per net.
+    let is_el: Vec<bool> = s.symbols.iter().map(|y| y.kind().is_element()).collect();
+    let mut el_pins: BTreeMap<usize, usize> = BTreeMap::new();
+    for (k, p) in pins.iter().enumerate() {
+        if is_el[k] {
+            for j in 0..p.len() {
+                *el_pins.entry(uf.find(pin_item[k] + j)).or_default() += 1;
+            }
+        }
+    }
+
+    // --- Net names from labels (first label symbol by order); conflicts are warnings.
+    let mut net_label: BTreeMap<usize, &str> = BTreeMap::new();
+    for (k, y) in s.symbols.iter().enumerate() {
+        let SymbolData::NetLabel { net } = &y.data else {
+            continue;
+        };
+        if net.trim().is_empty() || is_ground_name(net) {
+            continue;
+        }
+        let root = uf.find(pin_item[k]);
+        if Some(root) == ground_root {
+            sym_diag(
+                &mut diags,
+                Severity::Warning,
+                k,
+                None,
+                format!("{}: net label \"{net}\" is on the ground net", y.label()),
+            );
+        } else if let Some(other) = net_label.get(&root) {
+            if *other != net {
+                sym_diag(
+                    &mut diags,
+                    Severity::Warning,
+                    k,
+                    None,
+                    format!(
+                        "{}: net labels \"{other}\" and \"{net}\" are on one net; it is called \
+                         \"{other}\"",
+                        y.label()
+                    ),
+                );
+            }
+        } else {
+            net_label.insert(root, net);
+        }
+        if !el_pins.contains_key(&root) && Some(root) != ground_root {
+            sym_diag(
+                &mut diags,
+                Severity::Warning,
+                k,
+                None,
+                format!("{}: net \"{net}\" connects no part", y.label()),
+            );
+        }
+    }
+
+    // --- Nodes in order of first appearance over the element pins.
+    let mut node_of_root: BTreeMap<usize, NodeId> = BTreeMap::new();
+    let mut nodes: Vec<String> = Vec::new();
+    let mut auto = 0usize;
+    for (k, p) in pins.iter().enumerate() {
+        if !is_el[k] {
+            continue;
+        }
+        for j in 0..p.len() {
+            let root = uf.find(pin_item[k] + j);
+            if Some(root) == ground_root || node_of_root.contains_key(&root) {
+                continue;
+            }
+            let name = match net_label.get(&root) {
+                Some(n) => n.to_string(),
+                None => loop {
+                    auto += 1;
+                    let n = format!("n{auto}");
+                    if !label_names.contains(n.as_str()) {
+                        break n;
+                    }
+                },
+            };
+            nodes.push(name);
+            node_of_root.insert(root, NodeId(nodes.len()));
+        }
+    }
+    let pin_node: Vec<Vec<Option<NodeId>>> = pins
+        .iter()
+        .enumerate()
+        .map(|(k, p)| {
+            (0..p.len())
+                .map(|j| {
+                    let root = uf.find(pin_item[k] + j);
+                    if Some(root) == ground_root {
+                        Some(NodeId::GROUND)
+                    } else {
+                        node_of_root.get(&root).copied()
+                    }
+                })
+                .collect()
+        })
+        .collect();
+
+    // --- Symbols.
+    let mut names: BTreeMap<String, usize> = BTreeMap::new();
+    let mut probe_names: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut any_element = false;
+    // Per element symbol: (a, b) if both pins have nodes and differ.
+    let mut edges: Vec<(usize, usize, usize)> = Vec::new();
+    for (k, y) in s.symbols.iter().enumerate() {
+        let label = y.label();
+        match &y.data {
+            SymbolData::Ground => {
+                let root = uf.find(pin_item[k]);
+                if !el_pins.contains_key(&root) {
+                    sym_diag(
+                        &mut diags,
+                        Severity::Warning,
+                        k,
+                        None,
+                        format!("{label}: the ground symbol connects no part"),
+                    );
+                }
+                continue;
+            }
+            SymbolData::NetLabel { .. } => continue,
+            SymbolData::Probe => {
+                if y.name.is_empty() {
+                    sym_diag(
+                        &mut diags,
+                        Severity::Error,
+                        k,
+                        None,
+                        format!("{label}: probe without a name"),
+                    );
+                } else if let Some(&f) = probe_names.get(y.name.as_str()) {
+                    sym_diag(
+                        &mut diags,
+                        Severity::Error,
+                        k,
+                        None,
+                        format!("{label}: probe name is also used by symbol {f}"),
+                    );
+                } else {
+                    probe_names.insert(&y.name, k);
+                }
+                if pin_node[k][0].is_none() {
+                    sym_diag(
+                        &mut diags,
+                        Severity::Warning,
+                        k,
+                        None,
+                        format!("{label}: the probe is on no net of the circuit"),
+                    );
+                }
+                continue;
+            }
+            _ => {}
+        }
+        any_element = true;
+        // Names: the symbol name and the generated diode names, unique over the schematic.
+        let generated = y.data.elements(&y.name, NodeId(1), NodeId(2));
+        if y.name.is_empty() {
+            sym_diag(
+                &mut diags,
+                Severity::Error,
+                k,
+                None,
+                format!("{label}: needs a name"),
+            );
+        } else {
+            for e in &generated {
+                if let Some(&f) = names.get(&e.name) {
+                    sym_diag(
+                        &mut diags,
+                        Severity::Error,
+                        k,
+                        None,
+                        format!(
+                            "{label}: element name \"{}\" is also used by {}",
+                            e.name,
+                            s.symbols[f].label()
+                        ),
+                    );
+                } else {
+                    names.insert(e.name.clone(), k);
+                }
+            }
+            // Parameters: the core check of these elements alone.
+            let one = Circuit {
+                nodes: vec!["a".into(), "b".into()],
+                elements: generated,
+            };
+            if let Err(e) = one.validate() {
+                let m = match e {
+                    jouleon_core::Error::InvalidParameter(p) => p,
+                    e => e.to_string(),
+                };
+                sym_diag(
+                    &mut diags,
+                    Severity::Error,
+                    k,
+                    None,
+                    format!("{label}: {m}"),
+                );
+            }
+        }
+        // Topology.
+        let roots = [uf.find(pin_item[k]), uf.find(pin_item[k] + 1)];
+        let pin_names = super::pin_offsets(y.kind());
+        if roots[0] == roots[1] {
+            sym_diag(
+                &mut diags,
+                Severity::Error,
+                k,
+                None,
+                format!(
+                    "{label}: both pins are on the same net (the {} is shorted)",
+                    kind_name(&y.data)
+                ),
+            );
+            continue;
+        }
+        let mut floating = false;
+        for j in 0..2 {
+            if Some(roots[j]) != ground_root && el_pins.get(&roots[j]).copied() == Some(1) {
+                let source = matches!(y.data, SymbolData::VoltageSource { .. });
+                floating |= !source;
+                sym_diag(
+                    &mut diags,
+                    if source {
+                        Severity::Warning
+                    } else {
+                        Severity::Error
+                    },
+                    k,
+                    Some(pins[k][j]),
+                    format!(
+                        "{label}: pin {} is not connected to any other part{}",
+                        pin_names[j].name,
+                        if source {
+                            " (allowed for a voltage source, e.g. a switch control source)"
+                        } else {
+                            ""
+                        }
+                    ),
+                );
+            }
+        }
+        if let (Some(a), Some(b)) = (pin_node[k][0], pin_node[k][1]) {
+            if !floating {
+                edges.push((k, a.0, b.0));
+            }
+        }
+    }
+
+    // --- Ground, loops of voltage sources, parts without a path to ground.
+    if any_element && ground_root.is_none() {
+        diags.push(Diagnostic {
+            severity: Severity::Error,
+            symbol: None,
+            wire: None,
+            at: None,
+            message: "the schematic has no ground symbol (or net label \"0\" / \"gnd\")".into(),
+        });
+    }
+    let mut vloop = UnionFind::new(nodes.len() + 1);
+    let mut first_source: BTreeMap<usize, usize> = BTreeMap::new();
+    for &(k, a, b) in &edges {
+        if !matches!(s.symbols[k].data, SymbolData::VoltageSource { .. }) {
+            continue;
+        }
+        let (ra, rb) = (vloop.find(a), vloop.find(b));
+        if ra == rb {
+            let other = first_source
+                .get(&ra)
+                .map(|&f| s.symbols[f].label())
+                .unwrap_or_default();
+            sym_diag(
+                &mut diags,
+                Severity::Error,
+                k,
+                None,
+                format!(
+                    "{}: closes a loop of voltage sources (with {other}): parallel or \
+                     shorted sources",
+                    s.symbols[k].label()
+                ),
+            );
+        } else {
+            vloop.union(a, b);
+            let r = vloop.find(a);
+            first_source.entry(r).or_insert(k);
+        }
+    }
+    if ground_root.is_some() {
+        let mut conn = UnionFind::new(nodes.len() + 1);
+        for &(_, a, b) in &edges {
+            conn.union(a, b);
+        }
+        let mut reported = BTreeSet::new();
+        for &(k, a, _) in &edges {
+            let r = conn.find(a);
+            if r != conn.find(0) && reported.insert(r) {
+                sym_diag(
+                    &mut diags,
+                    Severity::Error,
+                    k,
+                    None,
+                    format!(
+                        "{}: this part of the circuit has no path to ground",
+                        s.symbols[k].label()
+                    ),
+                );
+            }
+        }
+    }
+    // Stable order: wire diagnostics (no symbol) first, then by symbol index.
+    diags.sort_by_key(|d| (d.symbol.is_some(), d.symbol.unwrap_or(0)));
+    Analysis {
+        diags,
+        pin_node,
+        nodes,
+    }
+}

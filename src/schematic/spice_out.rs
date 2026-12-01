@@ -1,0 +1,374 @@
+//! SPICE netlist writer: the inverse of [`crate::spice::parse`] on its subset.
+
+use std::collections::BTreeSet;
+
+use jouleon_core::circuit::{Circuit, ElementKind, NodeId, Pwm, Waveform};
+
+use super::SchematicError;
+use crate::spice::Tran;
+
+/// Writes `circuit` as a SPICE netlist that [`crate::spice::parse`] reads back to the same
+/// circuit, with `title` as the title line (line breaks become blanks)
+/// and an optional `.tran` card.
+///
+/// Mapping, the inverse of the import:
+///
+/// - Numbers in the shortest decimal form that parses to the same `f64`, so values come back
+///   bit-exact. Two values pass through a division on import: the sine phase (degrees →
+///   rad) and the gate of a switch that gets a new control source (f_sw = 1/per,
+///   duty = pw/per, phase = td/per). For those the writer picks the decimal number that
+///   gives the value back exactly when one exists within 64 ulps, else the nearest one, and
+///   the value comes back within a few ulps (relative error ~1e-16).
+/// - Node names are written in lower case (the import lowercases them); ground is `0`.
+/// - Element names are kept when their first letter is the card letter (any case), else the
+///   card letter and `_` are put in front (`HS` → `S_HS`, `HS.body` → `D_HS.body`); the
+///   import then gives the prefixed name.
+/// - `C`/`L` always carry `IC=`; sources are `DC`, `PULSE(v1 v2 td 0 0 pw per)`,
+///   `SIN(vo va f 0 0 phase_deg)` or `PWL(…)`.
+/// - Each diode gets its own `.model … D(RON= ROFF= VF=)`.
+/// - A switch gets a `.model … SW(RON= ROFF= VT= VH=0)` and control nodes: if the circuit
+///   has a voltage source with a `Pulse` waveform whose import mapping gives exactly the
+///   switch's gate, its terminals are the control nodes and VT is the middle of its two
+///   levels (so a switch imported from SPICE keeps its control source and the round trip
+///   import → export → import is exact). Otherwise a control source
+///   `VG_<switch>` (node `g_<switch>`, PULSE 0 → 1 V, VT = 0.5 V) is added after the
+///   elements; the re-imported circuit then has this extra source and node.
+///
+/// # Errors
+///
+/// [`SchematicError::Unsupported`] naming the element for what the import cannot read: IGBTs,
+/// `Step` waveforms, gates with dead time or sine modulation or with phase + duty > 1,
+/// names with blanks or `, ( ) = ;`, and node names `0`/`gnd` or names equal ignoring case.
+pub fn write_spice(
+    circuit: &Circuit,
+    title: &str,
+    tran: Option<&Tran>,
+) -> Result<String, SchematicError> {
+    circuit
+        .validate()
+        .map_err(|e| SchematicError::Unsupported(e.to_string()))?;
+    let unsupported = |m: String| Err(SchematicError::Unsupported(m));
+    let token_ok =
+        |s: &str| !s.is_empty() && !s.chars().any(|c| c.is_whitespace() || ",()=;".contains(c));
+
+    // Node names.
+    let mut node_names = Vec::with_capacity(circuit.nodes.len() + 1);
+    node_names.push("0".to_string());
+    let mut seen = BTreeSet::new();
+    for n in &circuit.nodes {
+        let l = n.to_lowercase();
+        if !token_ok(&l) || l == "0" || l == "gnd" {
+            return unsupported(format!(
+                "node \"{n}\" cannot be written to SPICE (blank, separator, or a ground name)"
+            ));
+        }
+        if !seen.insert(l.clone()) {
+            return unsupported(format!(
+                "node \"{n}\": node names must differ ignoring case in SPICE"
+            ));
+        }
+        node_names.push(l);
+    }
+    let node = |id: NodeId| node_names[id.0].as_str();
+
+    let mut cards = Vec::new();
+    let mut models = Vec::new();
+    let mut controls = Vec::new();
+    let mut el_names: BTreeSet<String> = BTreeSet::new();
+    for e in &circuit.elements {
+        let letter = match &e.kind {
+            ElementKind::Resistor { .. } => 'R',
+            ElementKind::Capacitor { .. } => 'C',
+            ElementKind::Inductor { .. } => 'L',
+            ElementKind::VoltageSource(_) => 'V',
+            ElementKind::CurrentSource(_) => 'I',
+            ElementKind::Switch { .. } => 'S',
+            ElementKind::Diode { .. } => 'D',
+            _ => {
+                return unsupported(format!(
+                    "{}: this element kind has no card in the SPICE subset (supported: R, C, \
+                     L, V, I, S, D)",
+                    e.name
+                ))
+            }
+        };
+        if !token_ok(&e.name) {
+            return unsupported(format!(
+                "{}: element names must not contain blanks or , ( ) = ;",
+                e.name
+            ));
+        }
+        let name = if e
+            .name
+            .chars()
+            .next()
+            .is_some_and(|c| c.eq_ignore_ascii_case(&letter))
+        {
+            e.name.clone()
+        } else {
+            format!("{letter}_{}", e.name)
+        };
+        if !el_names.insert(name.to_ascii_lowercase()) {
+            return unsupported(format!(
+                "{}: element name \"{name}\" is used twice ignoring case",
+                e.name
+            ));
+        }
+        let (a, b) = (node(e.a), node(e.b));
+        let card = match &e.kind {
+            ElementKind::Resistor { r } => format!("{name} {a} {b} {}", num(*r)),
+            ElementKind::Capacitor { c, v0 } => {
+                format!("{name} {a} {b} {} IC={}", num(*c), num(*v0))
+            }
+            ElementKind::Inductor { l, i0 } => {
+                format!("{name} {a} {b} {} IC={}", num(*l), num(*i0))
+            }
+            ElementKind::VoltageSource(w) | ElementKind::CurrentSource(w) => {
+                format!("{name} {a} {b} {}", source(w, &e.name)?)
+            }
+            ElementKind::Diode { r_on, r_off, v_f0 } => {
+                let m = format!("dm{}", models.len() + 1);
+                models.push(format!(
+                    ".model {m} D(RON={} ROFF={} VF={})",
+                    num(*r_on),
+                    num(*r_off),
+                    num(*v_f0)
+                ));
+                format!("{name} {a} {b} {m}")
+            }
+            ElementKind::Switch { r_on, r_off, gate } => {
+                let (nc_p, nc_n, vt) = match existing_control(circuit, gate) {
+                    Some((p, n, vt)) => (node(p).to_string(), node(n).to_string(), vt),
+                    None => {
+                        let (src, g) = new_control(circuit, &e.name, gate, &seen, &el_names)?;
+                        seen.insert(g.clone());
+                        let src_name = src.split(' ').next().unwrap_or_default();
+                        el_names.insert(src_name.to_ascii_lowercase());
+                        controls.push(src);
+                        (g, "0".to_string(), 0.5)
+                    }
+                };
+                let m = format!("sm{}", models.len() + 1);
+                models.push(format!(
+                    ".model {m} SW(RON={} ROFF={} VT={} VH=0)",
+                    num(*r_on),
+                    num(*r_off),
+                    num(vt)
+                ));
+                format!("{name} {a} {b} {nc_p} {nc_n} {m}")
+            }
+            _ => return unsupported(format!("{}: unsupported element kind", e.name)),
+        };
+        cards.push(card);
+    }
+    let mut out = String::new();
+    let title = title.replace(['\r', '\n'], " ");
+    out.push_str(if title.trim().is_empty() {
+        "jouleon netlist"
+    } else {
+        title.trim()
+    });
+    out.push('\n');
+    for c in cards.iter().chain(&controls).chain(&models) {
+        out.push_str(c);
+        out.push('\n');
+    }
+    if let Some(t) = tran {
+        out.push_str(&format!(".tran {} {}", num(t.t_step), num(t.t_stop)));
+        if t.t_start != 0.0 || t.t_max.is_some() {
+            out.push_str(&format!(" {}", num(t.t_start)));
+        }
+        if let Some(m) = t.t_max {
+            out.push_str(&format!(" {}", num(m)));
+        }
+        if t.uic {
+            out.push_str(" UIC");
+        }
+        out.push('\n');
+    }
+    out.push_str(".end\n");
+    Ok(out)
+}
+
+/// Shortest decimal form of a finite `v` that parses back to `v` (Rust's `Display` and
+/// `LowerExp` both print the shortest round-trip digits).
+fn num(v: f64) -> String {
+    let a = v.abs();
+    if v == 0.0 || (1e-3..1e6).contains(&a) {
+        format!("{v}")
+    } else {
+        format!("{v:e}")
+    }
+}
+
+/// A value `x` near `guess` (within 64 ulps) with `f(x) == target`, if there is one.
+fn solve(target: f64, guess: f64, f: impl Fn(f64) -> f64) -> Option<f64> {
+    if !guess.is_finite() {
+        return None;
+    }
+    if f(guess) == target {
+        return Some(guess);
+    }
+    let (mut up, mut down) = (guess, guess);
+    for _ in 0..64 {
+        up = up.next_up();
+        down = down.next_down();
+        if f(up) == target {
+            return Some(up);
+        }
+        if f(down) == target {
+            return Some(down);
+        }
+    }
+    None
+}
+
+fn source(w: &Waveform, name: &str) -> Result<String, SchematicError> {
+    Ok(match w {
+        Waveform::Dc { value } => format!("DC {}", num(*value)),
+        Waveform::Pulse {
+            v_low,
+            v_high,
+            delay,
+            width,
+            period,
+        } => format!(
+            "PULSE({} {} {} 0 0 {} {})",
+            num(*v_low),
+            num(*v_high),
+            num(*delay),
+            num(*width),
+            num(*period)
+        ),
+        Waveform::Sine {
+            offset,
+            amplitude,
+            f,
+            phase,
+        } => {
+            let deg =
+                solve(*phase, phase.to_degrees(), f64::to_radians).unwrap_or(phase.to_degrees());
+            format!(
+                "SIN({} {} {} 0 0 {})",
+                num(*offset),
+                num(*amplitude),
+                num(*f),
+                num(deg)
+            )
+        }
+        Waveform::Pwl { points } => {
+            let v: Vec<String> = points
+                .iter()
+                .map(|(t, v)| format!("{} {}", num(*t), num(*v)))
+                .collect();
+            format!("PWL({})", v.join(" "))
+        }
+        Waveform::Step { .. } => {
+            return Err(SchematicError::Unsupported(format!(
+                "{name}: a Step waveform has no SPICE form in the subset (use PWL)"
+            )))
+        }
+    })
+}
+
+/// The gate that [`crate::spice::parse`] derives from a control PULSE (module docs there).
+fn gate_of_pulse(delay: f64, width: f64, period: f64, complementary: bool) -> Option<Pwm> {
+    if !(width > 0.0 && width < period && delay + width <= period) {
+        return None;
+    }
+    Some(Pwm {
+        phase: delay / period,
+        complementary,
+        ..Pwm::new(1.0 / period, width / period)
+    })
+}
+
+/// A voltage source of `circuit` that gives exactly `gate`: (nc+, nc−, VT). Both node
+/// orders are tried (the reversed order negates the control voltage on import).
+fn existing_control(circuit: &Circuit, gate: &Pwm) -> Option<(NodeId, NodeId, f64)> {
+    circuit.elements.iter().find_map(|e| {
+        let ElementKind::VoltageSource(Waveform::Pulse {
+            v_low,
+            v_high,
+            delay,
+            width,
+            period,
+        }) = &e.kind
+        else {
+            return None;
+        };
+        [(1.0, e.a, e.b), (-1.0, e.b, e.a)]
+            .into_iter()
+            .find_map(|(sign, p, n)| {
+                // Control voltage outside (v_o) and inside (v_c) the pulse.
+                let (v_o, v_c) = (sign * v_low, sign * v_high);
+                if v_o == v_c {
+                    return None;
+                }
+                let compl = v_o > v_c;
+                let g = gate_of_pulse(*delay, *width, *period, compl)?;
+                let vt = v_o + (v_c - v_o) / 2.0;
+                // Import: on inside the pulse if v_c > VT and v_o <= VT, outside it if
+                // v_o > VT and v_c <= VT.
+                let ok = if compl {
+                    v_o > vt && v_c <= vt
+                } else {
+                    v_c > vt && v_o <= vt
+                };
+                (g == *gate && ok).then_some((p, n, vt))
+            })
+    })
+}
+
+/// A new control source for switch `name` with `gate`: (card, gate node name).
+fn new_control(
+    circuit: &Circuit,
+    name: &str,
+    gate: &Pwm,
+    nodes: &BTreeSet<String>,
+    elements: &BTreeSet<String>,
+) -> Result<(String, String), SchematicError> {
+    let bad = |m: &str| Err(SchematicError::Unsupported(format!("{name}: {m}")));
+    if gate.t_dead != 0.0 {
+        return bad("a gate with dead time has no SPICE PULSE form (t_dead must be 0)");
+    }
+    if gate.sine.is_some() {
+        return bad("a sine-modulated gate has no SPICE PULSE form");
+    }
+    // Exact values where some decimal number gives them back, else the nearest ones.
+    let p = solve(gate.f_sw, 1.0 / gate.f_sw, |p| 1.0 / p).unwrap_or(1.0 / gate.f_sw);
+    let w = solve(gate.duty, gate.duty * p, |w| w / p).unwrap_or(gate.duty * p);
+    let d = solve(gate.phase, gate.phase * p, |d| d / p).unwrap_or(gate.phase * p);
+    if gate_of_pulse(d, w, p, gate.complementary).is_none() {
+        return bad("the gate needs phase + duty <= 1 to be a SPICE PULSE");
+    }
+    let base = name.to_lowercase();
+    let mut node = format!("g_{base}");
+    let mut src = format!("VG_{name}");
+    let mut k = 1;
+    while nodes.contains(&node)
+        || elements.contains(&src.to_ascii_lowercase())
+        || circuit
+            .elements
+            .iter()
+            .any(|e| e.name.eq_ignore_ascii_case(&src))
+    {
+        k += 1;
+        node = format!("g_{base}_{k}");
+        src = format!("VG_{name}_{k}");
+    }
+    let (v1, v2) = if gate.complementary {
+        (1.0, 0.0)
+    } else {
+        (0.0, 1.0)
+    };
+    let card = format!(
+        "{src} {node} 0 PULSE({} {} {} 0 0 {} {})",
+        num(v1),
+        num(v2),
+        num(d),
+        num(w),
+        num(p)
+    );
+    Ok((card, node))
+}

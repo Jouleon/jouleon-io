@@ -1,0 +1,641 @@
+//! Schematic file format (`*.jsch.json`, own `format_version` 1) and netlist extraction for
+//! the graphical schematic editor.
+//!
+//! A [`Schematic`] holds symbols on an integer grid, orthogonal wires and junction dots.
+//! [`Schematic::to_circuit`] extracts the nets and returns the
+//! [`jouleon_core::circuit::Circuit`] of the transient solver; [`Schematic::validate`] lists
+//! every problem at once, each naming its symbol, for the editor to show at the symbol.
+//! [`Schematic::from_circuit`] / [`Schematic::from_spice`] place an existing netlist on the
+//! grid automatically, and [`write_spice`] writes a netlist that [`crate::spice::parse`] reads
+//! back. This module stores and converts data only; it holds no physics.
+//!
+//! # Coordinates
+//!
+//! Every coordinate is an integer in **grid units**: x to the right, y downwards (screen
+//! convention). The grid pitch is purely visual: the editor chooses how many pixels a grid
+//! unit has; nothing electrical depends on it. Pin positions come from the single table
+//! [`pin_offsets`] and the transform [`transform`] (mirror, then clockwise rotation), so the
+//! app draws pins from Rust data and never keeps its own geometry.
+//!
+//! # JSON
+//!
+//! ```json
+//! {
+//!   "format_version": 1,
+//!   "title": "RC",
+//!   "symbols": [
+//!     { "name": "V1", "kind": "voltage_source",
+//!       "params": { "waveform": { "Dc": { "value": 10.0 } } },
+//!       "position": { "x": 0, "y": 4 }, "rotation": 0, "mirror": false },
+//!     { "name": "R1", "kind": "resistor", "params": { "r": 1000.0 },
+//!       "position": { "x": 2, "y": 0 }, "rotation": 90 },
+//!     { "kind": "ground", "position": { "x": 0, "y": 6 } },
+//!     { "kind": "net_label", "params": { "net": "out" }, "position": { "x": 4, "y": 0 } }
+//!   ],
+//!   "wires": [ { "points": [ { "x": 0, "y": 2 }, { "x": 0, "y": 0 } ] } ],
+//!   "junctions": []
+//! }
+//! ```
+//!
+//! `kind` and `params` are given by [`SymbolData`]; every parameter is SI (Ω, F, H, V, A, s,
+//! Hz) and the waveforms and PWM gates are the core's serialised [`Waveform`] and [`Pwm`].
+//! `rotation` (default 0), `mirror` (default false), `name` (default empty), `wires` and
+//! `junctions` (default empty) may be left out. Unknown fields are ignored (forward
+//! compatibility); a newer `format_version` is rejected.
+//!
+//! # Connectivity
+//!
+//! - All segments of one wire are one net.
+//! - A wire vertex (end or corner), a pin or a junction dot connects everything that lies on
+//!   it: pins at that point, and wires whose segments pass through it (a T-joint connects).
+//! - Two wires that only cross (no vertex of either at the crossing) are **not** connected,
+//!   unless a junction dot sits at the crossing.
+//! - Pins at the same point are connected; a pin on a wire (end or interior) is connected.
+//! - Net labels with the same name (exact, case-sensitive) are one net; the label names it.
+//!   A label named `0` or `gnd` (any case) is ground, like a ground symbol.
+//! - Ground symbols are node 0. Other nets with element pins are numbered in order of first
+//!   appearance, symbol by symbol, pin `a` before pin `b` (the order of [`crate::spice::parse`]);
+//!   unlabelled nets are called `n1`, `n2`, … (skipping label names).
+//!
+//! # Elements
+//!
+//! Symbols become elements in symbol order, with the symbol name as element name. A MOSFET
+//! adds its body diode `"{name}.body"` and an IGBT its diode `"{name}.diode"` right after it
+//! (as `Circuit::mosfet` / `Circuit::igbt`, the diode's off-state resistance is the switch's
+//! `r_off`).
+
+mod geometry;
+mod netlist;
+mod place;
+mod spice_out;
+
+use jouleon_core::circuit::{Circuit, Element, ElementKind, NodeId, Pwm, Waveform};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub use geometry::{pin_offsets, transform, PinDef, Rotation, SymbolKind};
+pub use spice_out::write_spice;
+
+use crate::spice::SpiceError;
+
+/// Current schematic file format version (independent of the project [`crate::FORMAT_VERSION`]).
+pub const SCHEMATIC_FORMAT_VERSION: u32 = 1;
+
+/// File name extension of a schematic file, without the leading dot.
+pub const SCHEMATIC_EXTENSION: &str = "jsch.json";
+
+/// A point on the schematic grid, in grid units (x to the right, y downwards).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+pub struct GridPoint {
+    /// x in grid units.
+    pub x: i32,
+    /// y in grid units (positive is downwards).
+    pub y: i32,
+}
+
+impl GridPoint {
+    /// The point (`x`, `y`) in grid units.
+    pub const fn new(x: i32, y: i32) -> Self {
+        Self { x, y }
+    }
+
+    fn add(self, o: GridPoint) -> GridPoint {
+        GridPoint::new(self.x.saturating_add(o.x), self.y.saturating_add(o.y))
+    }
+}
+
+impl std::fmt::Display for GridPoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "({}, {})", self.x, self.y)
+    }
+}
+
+/// Antiparallel diode of a MOSFET (body diode) or IGBT: on v_F = `v_f0` + `r_on`·i. Its
+/// off-state resistance is the `r_off` of the switch.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AntiparallelDiode {
+    /// On-state slope resistance in Ω (finite, ≥ 0; 0 is ideal).
+    pub r_on: f64,
+    /// Forward threshold voltage in V (finite, ≥ 0).
+    pub v_f0: f64,
+}
+
+/// Kind and SI parameters of a symbol. Serialised as `"kind": "<snake_case>"` plus
+/// `"params": { … }` (no `params` for ground and probe). Ranges as in
+/// [`jouleon_core::circuit::ElementKind`], checked by [`Schematic::validate`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "params", rename_all = "snake_case")]
+pub enum SymbolData {
+    /// Resistor `r` in Ω (finite, > 0).
+    Resistor {
+        /// Resistance in Ω.
+        r: f64,
+    },
+    /// Capacitor `c` in F (finite, > 0), initial voltage `v0` = v_a − v_b in V (default 0).
+    Capacitor {
+        /// Capacitance in F.
+        c: f64,
+        /// Initial voltage in V.
+        #[serde(default)]
+        v0: f64,
+    },
+    /// Inductor `l` in H (finite, > 0), initial current `i0` a → b in A (default 0).
+    Inductor {
+        /// Inductance in H.
+        l: f64,
+        /// Initial current in A.
+        #[serde(default)]
+        i0: f64,
+    },
+    /// Voltage source v_plus − v_minus = waveform(t) in V.
+    VoltageSource {
+        /// Source value over time (V).
+        waveform: Waveform,
+    },
+    /// Current source: waveform(t) in A flows from `a` through the source into `b`.
+    CurrentSource {
+        /// Source value over time (A).
+        waveform: Waveform,
+    },
+    /// Controlled switch from `a` to `b`: `r_on`, `r_off` in Ω, on while `gate` is high.
+    Switch {
+        /// On-state resistance in Ω (finite, ≥ 0).
+        r_on: f64,
+        /// Off-state resistance in Ω (finite, > r_on).
+        r_off: f64,
+        /// Gate signal.
+        gate: Pwm,
+    },
+    /// Diode, anode `a`, cathode `b`: `r_on`, `r_off` in Ω, `v_f0` in V.
+    Diode {
+        /// On-state slope resistance in Ω (finite, ≥ 0).
+        r_on: f64,
+        /// Off-state resistance in Ω (finite, > r_on).
+        r_off: f64,
+        /// Forward threshold voltage in V (finite, ≥ 0).
+        v_f0: f64,
+    },
+    /// MOSFET drain → source: channel as a switch (`r_on`, `r_off` in Ω, `gate`) plus an
+    /// optional body diode `"{name}.body"` (anode = source).
+    Mosfet {
+        /// Channel on-state resistance R_DS(on) in Ω (finite, ≥ 0).
+        r_on: f64,
+        /// Off-state resistance in Ω (finite, > r_on), also of the body diode.
+        r_off: f64,
+        /// Gate signal.
+        gate: Pwm,
+        /// Body diode, `None` (or absent) for none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body_diode: Option<AntiparallelDiode>,
+    },
+    /// IGBT collector → emitter (`ElementKind::Igbt`: `v_ce0` in V, `r_on`, `r_off` in Ω,
+    /// `gate`) plus an optional antiparallel diode `"{name}.diode"` (anode = emitter).
+    Igbt {
+        /// On-state slope resistance in Ω (finite, ≥ 0).
+        r_on: f64,
+        /// Off-state resistance in Ω (finite, > r_on), also of the diode.
+        r_off: f64,
+        /// On-state threshold voltage V_CE0 in V (finite, ≥ 0).
+        v_ce0: f64,
+        /// Gate signal.
+        gate: Pwm,
+        /// Antiparallel diode, `None` (or absent) for none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        diode: Option<AntiparallelDiode>,
+    },
+    /// Ground (node 0).
+    Ground,
+    /// Net label naming the net under its pin.
+    NetLabel {
+        /// Net name, non-empty. `0` and `gnd` (any case) mean ground.
+        net: String,
+    },
+    /// Voltage probe: reports the node under its pin as `name` in [`SchematicNetlist::probes`].
+    Probe,
+}
+
+impl SymbolData {
+    /// The kind without parameters.
+    pub fn kind(&self) -> SymbolKind {
+        match self {
+            SymbolData::Resistor { .. } => SymbolKind::Resistor,
+            SymbolData::Capacitor { .. } => SymbolKind::Capacitor,
+            SymbolData::Inductor { .. } => SymbolKind::Inductor,
+            SymbolData::VoltageSource { .. } => SymbolKind::VoltageSource,
+            SymbolData::CurrentSource { .. } => SymbolKind::CurrentSource,
+            SymbolData::Switch { .. } => SymbolKind::Switch,
+            SymbolData::Diode { .. } => SymbolKind::Diode,
+            SymbolData::Mosfet { .. } => SymbolKind::Mosfet,
+            SymbolData::Igbt { .. } => SymbolKind::Igbt,
+            SymbolData::Ground => SymbolKind::Ground,
+            SymbolData::NetLabel { .. } => SymbolKind::NetLabel,
+            SymbolData::Probe => SymbolKind::Probe,
+        }
+    }
+
+    /// The core elements of a symbol `name` between `a` and `b` (empty for ground, net label
+    /// and probe).
+    pub fn elements(&self, name: &str, a: NodeId, b: NodeId) -> Vec<Element> {
+        let el = |name: &str, a, b, kind| Element {
+            name: name.to_string(),
+            a,
+            b,
+            kind,
+        };
+        let anti = |suffix: &str, r_off: f64, d: &AntiparallelDiode| {
+            el(
+                &format!("{name}.{suffix}"),
+                b,
+                a,
+                ElementKind::Diode {
+                    r_on: d.r_on,
+                    r_off,
+                    v_f0: d.v_f0,
+                },
+            )
+        };
+        let one = |kind| vec![el(name, a, b, kind)];
+        match self {
+            SymbolData::Resistor { r } => one(ElementKind::Resistor { r: *r }),
+            SymbolData::Capacitor { c, v0 } => one(ElementKind::Capacitor { c: *c, v0: *v0 }),
+            SymbolData::Inductor { l, i0 } => one(ElementKind::Inductor { l: *l, i0: *i0 }),
+            SymbolData::VoltageSource { waveform } => {
+                one(ElementKind::VoltageSource(waveform.clone()))
+            }
+            SymbolData::CurrentSource { waveform } => {
+                one(ElementKind::CurrentSource(waveform.clone()))
+            }
+            SymbolData::Switch { r_on, r_off, gate } => one(ElementKind::Switch {
+                r_on: *r_on,
+                r_off: *r_off,
+                gate: gate.clone(),
+            }),
+            SymbolData::Diode { r_on, r_off, v_f0 } => one(ElementKind::Diode {
+                r_on: *r_on,
+                r_off: *r_off,
+                v_f0: *v_f0,
+            }),
+            SymbolData::Mosfet {
+                r_on,
+                r_off,
+                gate,
+                body_diode,
+            } => {
+                let mut v = one(ElementKind::Switch {
+                    r_on: *r_on,
+                    r_off: *r_off,
+                    gate: gate.clone(),
+                });
+                v.extend(body_diode.iter().map(|d| anti("body", *r_off, d)));
+                v
+            }
+            SymbolData::Igbt {
+                r_on,
+                r_off,
+                v_ce0,
+                gate,
+                diode,
+            } => {
+                let mut v = one(ElementKind::Igbt {
+                    r_on: *r_on,
+                    r_off: *r_off,
+                    v_ce0: *v_ce0,
+                    gate: gate.clone(),
+                });
+                v.extend(diode.iter().map(|d| anti("diode", *r_off, d)));
+                v
+            }
+            SymbolData::Ground | SymbolData::NetLabel { .. } | SymbolData::Probe => Vec::new(),
+        }
+    }
+}
+
+/// A placed symbol.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Symbol {
+    /// Name: the element name for element symbols (non-empty, unique), the probe name for a
+    /// probe (non-empty, unique among probes); free (may be empty) for ground and net labels.
+    #[serde(default)]
+    pub name: String,
+    /// Kind and parameters.
+    #[serde(flatten)]
+    pub data: SymbolData,
+    /// Position (origin of the pin offsets) in grid units.
+    pub position: GridPoint,
+    /// Rotation about `position`, clockwise.
+    #[serde(default)]
+    pub rotation: Rotation,
+    /// Mirrored about the vertical axis through `position` (applied before the rotation).
+    #[serde(default)]
+    pub mirror: bool,
+}
+
+impl Symbol {
+    /// The kind without parameters.
+    pub fn kind(&self) -> SymbolKind {
+        self.data.kind()
+    }
+
+    /// Absolute pin positions in grid units, in the order of [`pin_offsets`].
+    pub fn pins(&self) -> Vec<GridPoint> {
+        pin_offsets(self.kind())
+            .iter()
+            .map(|p| {
+                self.position.add(transform(
+                    GridPoint::new(p.x, p.y),
+                    self.rotation,
+                    self.mirror,
+                ))
+            })
+            .collect()
+    }
+
+    /// The name used in messages: the name, or `"<kind> at (x, y)"` when it is empty.
+    pub fn label(&self) -> String {
+        if self.name.is_empty() {
+            let kind = serde_json::to_value(self.kind())
+                .ok()
+                .and_then(|v| v.as_str().map(|s| s.replace('_', " ")))
+                .unwrap_or_default();
+            format!("{kind} at {}", self.position)
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
+/// A wire: an orthogonal polyline through `points` (at least 2, each segment horizontal or
+/// vertical), grid units.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Wire {
+    /// Vertices in grid units.
+    pub points: Vec<GridPoint>,
+}
+
+/// A schematic (format version [`SCHEMATIC_FORMAT_VERSION`]). The version is not a field:
+/// [`Schematic::to_json`] writes it and [`Schematic::from_json`] checks it.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Schematic {
+    /// Title (free text).
+    #[serde(default)]
+    pub title: String,
+    /// Symbols; element symbols become circuit elements in this order.
+    #[serde(default)]
+    pub symbols: Vec<Symbol>,
+    /// Wires.
+    #[serde(default)]
+    pub wires: Vec<Wire>,
+    /// Junction dots: everything on such a point is connected (also crossing wires).
+    #[serde(default)]
+    pub junctions: Vec<GridPoint>,
+}
+
+/// How serious a [`Diagnostic`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    /// [`Schematic::to_circuit`] fails.
+    Error,
+    /// Suspicious, but the circuit is built.
+    Warning,
+}
+
+/// One problem found by [`Schematic::validate`], located for the editor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Diagnostic {
+    /// Error or warning.
+    pub severity: Severity,
+    /// Index of the symbol in [`Schematic::symbols`], if the problem is at a symbol.
+    pub symbol: Option<usize>,
+    /// Index of the wire in [`Schematic::wires`], if the problem is at a wire.
+    pub wire: Option<usize>,
+    /// Grid point to mark (the symbol position, the pin or the wire point).
+    pub at: Option<GridPoint>,
+    /// Message; it starts with the symbol name ([`Symbol::label`]) when there is a symbol.
+    pub message: String,
+}
+
+impl std::fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self.severity {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+        };
+        write!(f, "{s}: {}", self.message)
+    }
+}
+
+/// A probe resolved to a circuit node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbeNode {
+    /// Probe name.
+    pub name: String,
+    /// The node under the probe ([`NodeId::GROUND`] on ground).
+    pub node: NodeId,
+}
+
+/// Result of [`Schematic::to_circuit`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct SchematicNetlist {
+    /// The circuit of the transient solver.
+    pub circuit: Circuit,
+    /// Probes with a node, in symbol order (probes on nets without elements are left out).
+    pub probes: Vec<ProbeNode>,
+    /// Per symbol, per pin: the node of the pin, `None` for a net without element pins.
+    pub symbol_nodes: Vec<Vec<Option<NodeId>>>,
+    /// Warnings of [`Schematic::validate`].
+    pub warnings: Vec<Diagnostic>,
+}
+
+/// Error of the schematic functions.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SchematicError {
+    /// Malformed JSON or a wrong field type.
+    Json(String),
+    /// The file has a format version this build cannot read.
+    UnsupportedVersion {
+        /// Version in the file.
+        found: u64,
+        /// Newest version this build reads.
+        supported: u32,
+    },
+    /// [`Schematic::validate`] found errors (the list holds errors and warnings).
+    Invalid(Vec<Diagnostic>),
+    /// The circuit or netlist cannot be represented (message names the element).
+    Unsupported(String),
+    /// SPICE import error.
+    Spice(SpiceError),
+}
+
+impl std::fmt::Display for SchematicError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SchematicError::Json(m) => write!(f, "schematic JSON: {m}"),
+            SchematicError::UnsupportedVersion { found, supported } => write!(
+                f,
+                "schematic format version {found} is not supported (this build reads 1 to \
+                 {supported})"
+            ),
+            SchematicError::Invalid(d) => {
+                let errors: Vec<String> = d
+                    .iter()
+                    .filter(|d| d.severity == Severity::Error)
+                    .map(|d| d.message.clone())
+                    .collect();
+                write!(f, "invalid schematic: {}", errors.join("; "))
+            }
+            SchematicError::Unsupported(m) => write!(f, "{m}"),
+            SchematicError::Spice(e) => write!(f, "SPICE: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for SchematicError {}
+
+impl From<SpiceError> for SchematicError {
+    fn from(e: SpiceError) -> Self {
+        SchematicError::Spice(e)
+    }
+}
+
+#[derive(Serialize)]
+struct FileOut<'a> {
+    format_version: u32,
+    #[serde(flatten)]
+    schematic: &'a Schematic,
+}
+
+impl Schematic {
+    /// Reads a schematic file. Checks `format_version` (missing, not an integer, 0 or newer
+    /// than [`SCHEMATIC_FORMAT_VERSION`] are errors) and the field types; unknown fields are
+    /// ignored. Does not validate the circuit ([`Schematic::validate`]).
+    pub fn from_json(text: &str) -> Result<Self, SchematicError> {
+        let v: Value =
+            serde_json::from_str(text).map_err(|e| SchematicError::Json(e.to_string()))?;
+        let version = v
+            .get("format_version")
+            .ok_or_else(|| SchematicError::Json("missing format_version".into()))?
+            .as_u64()
+            .ok_or_else(|| {
+                SchematicError::Json("format_version must be a non-negative integer".into())
+            })?;
+        if version == 0 || version > u64::from(SCHEMATIC_FORMAT_VERSION) {
+            return Err(SchematicError::UnsupportedVersion {
+                found: version,
+                supported: SCHEMATIC_FORMAT_VERSION,
+            });
+        }
+        serde_json::from_value(v).map_err(|e| SchematicError::Json(e.to_string()))
+    }
+
+    /// Writes the schematic as pretty JSON with `format_version` = [`SCHEMATIC_FORMAT_VERSION`].
+    pub fn to_json(&self) -> String {
+        let out = FileOut {
+            format_version: SCHEMATIC_FORMAT_VERSION,
+            schematic: self,
+        };
+        // Serialising plain data with finite or non-finite f64 cannot fail with serde_json
+        // except for non-string map keys, which this type has none of.
+        serde_json::to_string_pretty(&out).unwrap_or_default()
+    }
+
+    /// Every problem of the schematic (errors and warnings), in a stable order: wires, then
+    /// symbols. Error kinds: malformed wires, symbols without or with duplicate names,
+    /// parameters out of range (core message), both pins on one net (shorted part), floating
+    /// pins (a non-ground net with a single element pin; only a warning for voltage sources,
+    /// e.g. a SPICE switch control source), loops of voltage sources, no ground, parts with no
+    /// path to ground, empty net labels and probe names.
+    pub fn validate(&self) -> Vec<Diagnostic> {
+        netlist::analyse(self).diags
+    }
+
+    /// Extracts the nets and builds the circuit (module docs for the rules).
+    ///
+    /// # Errors
+    ///
+    /// [`SchematicError::Invalid`] with the whole list of [`Schematic::validate`] if it holds
+    /// an error.
+    pub fn to_circuit(&self) -> Result<SchematicNetlist, SchematicError> {
+        let a = netlist::analyse(self);
+        if a.diags.iter().any(|d| d.severity == Severity::Error) {
+            return Err(SchematicError::Invalid(a.diags));
+        }
+        let mut circuit = Circuit {
+            nodes: a.nodes.clone(),
+            elements: Vec::new(),
+        };
+        let mut probes = Vec::new();
+        for (s, pins) in self.symbols.iter().zip(&a.pin_node) {
+            match s.data {
+                SymbolData::Probe => {
+                    if let Some(node) = pins[0] {
+                        probes.push(ProbeNode {
+                            name: s.name.clone(),
+                            node,
+                        });
+                    }
+                }
+                _ if s.kind().is_element() => {
+                    let (Some(na), Some(nb)) = (pins[0], pins[1]) else {
+                        continue;
+                    };
+                    circuit.elements.extend(s.data.elements(&s.name, na, nb));
+                }
+                _ => {}
+            }
+        }
+        circuit.validate().map_err(|e| {
+            SchematicError::Invalid(vec![Diagnostic {
+                severity: Severity::Error,
+                symbol: None,
+                wire: None,
+                at: None,
+                message: e.to_string(),
+            }])
+        })?;
+        Ok(SchematicNetlist {
+            circuit,
+            probes,
+            symbol_nodes: a.pin_node,
+            warnings: a.diags,
+        })
+    }
+
+    /// Places `circuit` on the grid so that [`Schematic::to_circuit`] gives it back, with
+    /// `title` as title.
+    ///
+    /// Layout: one column per element, left to right by the smallest non-ground node index
+    /// of the element (stable); every element vertical, its non-ground pin on top; one
+    /// horizontal bus per node above the elements (node k at y = −2k) with a net label of the
+    /// node name at its left end; grounded pins get a ground symbol. A switch followed by its
+    /// body diode `"{name}.body"` (anode = source, same `r_off`) becomes one MOSFET symbol, an
+    /// IGBT followed by `"{name}.diode"` one IGBT symbol with its diode.
+    ///
+    /// Lossless when the circuit's nodes are numbered in order of first appearance over the
+    /// elements (as [`crate::spice::parse`] and the core templates do) and every node is used;
+    /// otherwise the result is the same netlist with the nodes renumbered in that order.
+    ///
+    /// # Errors
+    ///
+    /// [`SchematicError::Unsupported`] if `circuit.validate()` fails or for an element kind
+    /// this format does not know.
+    pub fn from_circuit(circuit: &Circuit, title: &str) -> Result<Self, SchematicError> {
+        place::from_circuit(circuit, title)
+    }
+
+    /// Imports a SPICE netlist ([`crate::spice::parse`]) and places it with
+    /// [`Schematic::from_circuit`]; the title line becomes the title. A `.tran` card is not
+    /// kept (the schematic holds no analysis settings).
+    pub fn from_spice(text: &str) -> Result<Self, SchematicError> {
+        let n = crate::spice::parse(text)?;
+        Self::from_circuit(&n.circuit, &n.title)
+    }
+
+    /// The SPICE netlist of [`Schematic::to_circuit`] ([`write_spice`], no `.tran`).
+    pub fn to_spice(&self) -> Result<String, SchematicError> {
+        let n = self.to_circuit()?;
+        write_spice(&n.circuit, &self.title, None)
+    }
+}

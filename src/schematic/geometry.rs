@@ -1,0 +1,191 @@
+//! Symbol geometry: the one table of pin offsets per symbol kind and the rotation / mirror
+//! transform. The app draws pins from these functions and never keeps its own copy.
+
+use serde::{Deserialize, Serialize};
+
+use super::GridPoint;
+
+/// Kind of a schematic symbol, without its parameters (the `kind` string of the JSON).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SymbolKind {
+    /// Resistor (`ElementKind::Resistor`).
+    Resistor,
+    /// Capacitor (`ElementKind::Capacitor`).
+    Capacitor,
+    /// Inductor (`ElementKind::Inductor`).
+    Inductor,
+    /// Independent voltage source (`ElementKind::VoltageSource`).
+    VoltageSource,
+    /// Independent current source (`ElementKind::CurrentSource`).
+    CurrentSource,
+    /// Controlled switch (`ElementKind::Switch`).
+    Switch,
+    /// Diode (`ElementKind::Diode`).
+    Diode,
+    /// MOSFET: a switch plus an optional antiparallel body diode (`Circuit::mosfet`).
+    Mosfet,
+    /// IGBT (`ElementKind::Igbt`) plus an optional antiparallel diode (`Circuit::igbt`).
+    Igbt,
+    /// Ground: its pin is node 0.
+    Ground,
+    /// Net label: every pin on a net label with the same name is one net.
+    NetLabel,
+    /// Voltage probe: names the net under its pin in the results; not a circuit element.
+    Probe,
+}
+
+impl SymbolKind {
+    /// Every symbol kind, in the order of this enum.
+    pub const ALL: [SymbolKind; 12] = [
+        SymbolKind::Resistor,
+        SymbolKind::Capacitor,
+        SymbolKind::Inductor,
+        SymbolKind::VoltageSource,
+        SymbolKind::CurrentSource,
+        SymbolKind::Switch,
+        SymbolKind::Diode,
+        SymbolKind::Mosfet,
+        SymbolKind::Igbt,
+        SymbolKind::Ground,
+        SymbolKind::NetLabel,
+        SymbolKind::Probe,
+    ];
+
+    /// True for kinds that become circuit elements (all but ground, net label and probe).
+    pub fn is_element(self) -> bool {
+        !matches!(
+            self,
+            SymbolKind::Ground | SymbolKind::NetLabel | SymbolKind::Probe
+        )
+    }
+}
+
+/// One pin of a symbol: its name and its offset from the symbol position in grid units, for
+/// rotation 0 without mirror (x to the right, y downwards, as on screen).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct PinDef {
+    /// Pin name, e.g. `"drain"`.
+    pub name: &'static str,
+    /// Offset in x, grid units.
+    pub x: i32,
+    /// Offset in y, grid units (positive is downwards).
+    pub y: i32,
+}
+
+const fn pin(name: &'static str, x: i32, y: i32) -> PinDef {
+    PinDef { name, x, y }
+}
+
+const TWO_PIN_AB: [PinDef; 2] = [pin("a", 0, -2), pin("b", 0, 2)];
+const SOURCE_V: [PinDef; 2] = [pin("plus", 0, -2), pin("minus", 0, 2)];
+const DIODE: [PinDef; 2] = [pin("anode", 0, -2), pin("cathode", 0, 2)];
+const MOSFET: [PinDef; 2] = [pin("drain", 0, -2), pin("source", 0, 2)];
+const IGBT: [PinDef; 2] = [pin("collector", 0, -2), pin("emitter", 0, 2)];
+const GROUND: [PinDef; 1] = [pin("gnd", 0, 0)];
+const NET_LABEL: [PinDef; 1] = [pin("net", 0, 0)];
+const PROBE: [PinDef; 1] = [pin("p", 0, 0)];
+
+/// The pin table: pins of `kind` at rotation 0 without mirror, in element terminal order.
+///
+/// Every element symbol has two pins, 4 grid units apart on the vertical axis: the first pin
+/// (terminal `a` of the core element) at (0, −2), the second (terminal `b`) at (0, +2).
+///
+/// | Kind | Pin `a` (0, −2) | Pin `b` (0, +2) |
+/// |------|-----------------|-----------------|
+/// | resistor, capacitor, inductor, switch | `a` | `b` |
+/// | voltage source (v_a − v_b = w(t)) | `plus` | `minus` |
+/// | current source (w(t) flows a → b through the source; arrow points to `b`) | `a` | `b` |
+/// | diode | `anode` | `cathode` |
+/// | MOSFET (body diode anode at `source`) | `drain` | `source` |
+/// | IGBT (diode anode at `emitter`) | `collector` | `emitter` |
+///
+/// Ground (`gnd`), net label (`net`) and probe (`p`) have one pin at (0, 0). The gate of a
+/// switch, MOSFET or IGBT is a PWM parameter, not a pin.
+pub fn pin_offsets(kind: SymbolKind) -> &'static [PinDef] {
+    match kind {
+        SymbolKind::Resistor
+        | SymbolKind::Capacitor
+        | SymbolKind::Inductor
+        | SymbolKind::CurrentSource
+        | SymbolKind::Switch => &TWO_PIN_AB,
+        SymbolKind::VoltageSource => &SOURCE_V,
+        SymbolKind::Diode => &DIODE,
+        SymbolKind::Mosfet => &MOSFET,
+        SymbolKind::Igbt => &IGBT,
+        SymbolKind::Ground => &GROUND,
+        SymbolKind::NetLabel => &NET_LABEL,
+        SymbolKind::Probe => &PROBE,
+    }
+}
+
+/// Rotation of a symbol about its position, clockwise as seen on screen (y downwards), in
+/// steps of 90°. Serialised as the integer 0, 90, 180 or 270 (degrees).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(try_from = "u16", into = "u16")]
+pub enum Rotation {
+    /// 0°.
+    #[default]
+    R0,
+    /// 90° clockwise: an offset (0, −2) (up) becomes (2, 0) (right).
+    R90,
+    /// 180°.
+    R180,
+    /// 270° clockwise (90° counter-clockwise).
+    R270,
+}
+
+impl Rotation {
+    /// The angle in degrees: 0, 90, 180 or 270.
+    pub fn degrees(self) -> u16 {
+        match self {
+            Rotation::R0 => 0,
+            Rotation::R90 => 90,
+            Rotation::R180 => 180,
+            Rotation::R270 => 270,
+        }
+    }
+}
+
+impl From<Rotation> for u16 {
+    fn from(r: Rotation) -> u16 {
+        r.degrees()
+    }
+}
+
+impl TryFrom<u16> for Rotation {
+    type Error = String;
+
+    fn try_from(deg: u16) -> Result<Self, String> {
+        match deg {
+            0 => Ok(Rotation::R0),
+            90 => Ok(Rotation::R90),
+            180 => Ok(Rotation::R180),
+            270 => Ok(Rotation::R270),
+            d => Err(format!("rotation {d} must be 0, 90, 180 or 270")),
+        }
+    }
+}
+
+/// Maps a pin `offset` (rotation 0, no mirror) to the symbol's frame: first the mirror
+/// (x → −x, about the vertical axis through the symbol position), then the clockwise
+/// `rotation` (90°: (x, y) → (−y, x) with y downwards).
+///
+/// This is the order of a Flutter `Canvas` drawing a symbol with `translate(position)`,
+/// `rotate(degrees·π/180)`, `scale(mirror ? −1 : 1, 1)`. Coordinates saturate at the `i32`
+/// range.
+pub fn transform(offset: GridPoint, rotation: Rotation, mirror: bool) -> GridPoint {
+    let x = if mirror {
+        offset.x.saturating_neg()
+    } else {
+        offset.x
+    };
+    let y = offset.y;
+    let (x, y) = match rotation {
+        Rotation::R0 => (x, y),
+        Rotation::R90 => (y.saturating_neg(), x),
+        Rotation::R180 => (x.saturating_neg(), y.saturating_neg()),
+        Rotation::R270 => (y, x.saturating_neg()),
+    };
+    GridPoint { x, y }
+}

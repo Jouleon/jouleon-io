@@ -25,10 +25,14 @@
 //! built-in library, and [`evaluate_document`] evaluates with them.
 //!
 //! [`spice`] imports a SPICE netlist subset into a `jouleon_core::circuit::Circuit`.
+//! [`schematic`] is the schematic editor's file format (`*.jsch.json`): symbols on a grid,
+//! wires and net labels, net extraction to a `Circuit`, automatic placement of a netlist and
+//! SPICE export.
 
 mod document;
 mod evaluate;
 mod inductor;
+pub mod schematic;
 pub mod spice;
 mod v1;
 mod v2;
