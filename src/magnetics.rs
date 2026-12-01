@@ -5,12 +5,12 @@
 //! `propose_design`). Only data mapping; every formula lives in `jouleon-core`.
 
 use jouleon_core::losses::{
-    AcResistanceFactor, AirGap, DesignMaterial, DesignProposal, DesignTarget, Excitation,
-    FieldSolverOverrides, MagneticDesign, MagneticDesignResult, WindingDesign, COPPER_RHO_20,
-    COPPER_TC,
+    AcResistanceFactor, AirGap, DesignLimits, DesignMaterial, DesignProposal, DesignTarget,
+    Excitation, FieldSolverOverrides, MagneticDesign, MagneticDesignResult, WindingDesign,
+    COPPER_RHO_20, COPPER_TC,
 };
 
-use crate::evaluate::inductor_params;
+use crate::evaluate::{inductor_fit_range, inductor_params};
 use crate::{CoreMaterial, Inductor, IoError, Project, ProjectDocument, Study, ThermalSetup};
 
 /// The core's design inputs of a project's buck inductor: the design, the excitation of the
@@ -151,9 +151,10 @@ fn t_ambient(project: &Project) -> f64 {
 }
 
 /// Evaluates the magnetics design of the project's buck inductor
-/// ([`magnetics_design_inputs`], then `MagneticDesign::evaluate` of the core): inductance from
-/// the reluctance model, flux densities, B_sat margin, core and winding loss and McLyman's
-/// surface temperature rise.
+/// ([`magnetics_design_inputs`], then `MagneticDesign::evaluate_with_fit_range` of the core
+/// with the material's Steinmetz fit range, [`inductor_fit_range`]): inductance from the
+/// reluctance model, flux densities, B_sat margin, core and winding loss, McLyman's surface
+/// temperature rise and the validity warnings (`MagneticDesignResult::warnings`).
 ///
 /// # Errors
 ///
@@ -161,25 +162,60 @@ fn t_ambient(project: &Project) -> f64 {
 pub fn evaluate_magnetics_design(doc: &ProjectDocument) -> Result<MagneticDesignResult, IoError> {
     doc.validate()?;
     let (design, excitation, t_a) = magnetics_design_inputs(&doc.project)?;
+    let fit_range = project_fit_range(&doc.project)?;
     design
-        .evaluate(&excitation, t_a)
+        .evaluate_with_fit_range(&excitation, t_a, fit_range.as_ref())
         .map_err(IoError::Calculation)
 }
 
-/// Turns / gap proposal for the project's buck inductor (`jouleon_core::losses::propose_design`)
-/// with the core, material, conductor and fringing setting of its design inputs and the
-/// requirements `target` (its `t_ambient` in °C is used as given).
+/// Steinmetz fit range of the buck inductor's material ([`inductor_fit_range`]); `None` without
+/// a buck inductor.
+fn project_fit_range(
+    project: &Project,
+) -> Result<Option<jouleon_core::losses::SteinmetzFitRange>, IoError> {
+    match &project.study {
+        Study::Buck {
+            inductor: Some(inductor),
+            ..
+        } => inductor_fit_range(inductor),
+        _ => Ok(None),
+    }
+}
+
+/// Turns / gap proposal for the project's buck inductor
+/// ([`propose_magnetics_design_with_t_max`] without a temperature limit).
 ///
 /// # Errors
 ///
-/// Those of [`magnetics_design_inputs`] and [`IoError::Calculation`] for the core's errors.
+/// Those of [`propose_magnetics_design_with_t_max`].
 pub fn propose_magnetics_design(
     doc: &ProjectDocument,
     target: &DesignTarget,
 ) -> Result<DesignProposal, IoError> {
+    propose_magnetics_design_with_t_max(doc, target, None)
+}
+
+/// Turns / gap proposal for the project's buck inductor
+/// (`jouleon_core::losses::propose_design_with_limits`) with the core, material, conductor and
+/// fringing setting of its design inputs, the requirements `target` (its `t_ambient` in °C is
+/// used as given), the highest component temperature `t_max` in °C (`None`: no limit; finite,
+/// > −273.15) and the material's Steinmetz fit range for the warnings ([`inductor_fit_range`]).
+///
+/// # Errors
+///
+/// Those of [`magnetics_design_inputs`] and [`IoError::Calculation`] for the core's errors.
+pub fn propose_magnetics_design_with_t_max(
+    doc: &ProjectDocument,
+    target: &DesignTarget,
+    t_max: Option<f64>,
+) -> Result<DesignProposal, IoError> {
     doc.validate()?;
     let (design, excitation, _) = magnetics_design_inputs(&doc.project)?;
-    jouleon_core::losses::propose_design(
+    let limits = DesignLimits {
+        t_max,
+        fit_range: project_fit_range(&doc.project)?,
+    };
+    jouleon_core::losses::propose_design_with_limits(
         &design.core,
         &design.material,
         &design.winding,
@@ -187,6 +223,93 @@ pub fn propose_magnetics_design(
         design.overrides.ac_factor,
         &excitation,
         target,
+        &limits,
     )
     .map_err(IoError::Calculation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::evaluate_document;
+    use jouleon_core::losses::{DesignWarning, LossWarning};
+
+    const EXAMPLE: &str = include_str!("../../../examples/projects/buck-inductor-design.jouleon");
+
+    /// Review #201 finding 9: the stored loss balance (mode 1) and the design inputs of the
+    /// example model the same inductor. Hand values: round wire d = 2.1 mm (2.2 mm insulated),
+    /// A_cu = π·d²/4 = 3.464 mm², N = 10, MLT = 56 mm (example-ee-core):
+    /// R_dc,20 = ρ20·N·MLT/A_cu = 2.788 mΩ; I_rms = √(20² + 4²/12) A = 20.033 A →
+    /// J_rms = 5.78 A/mm² (≤ 6 A/mm²); ⌊20 mm/2.2 mm⌋ = 9 per layer → 2 layers of 5 turns,
+    /// Dowell h = (√π/2)·d, η = 5·h/h_w (Dowell 1966, sec. 5).
+    #[test]
+    fn example_design_and_loss_balance_describe_the_same_inductor() {
+        let doc = ProjectDocument::from_json(EXAMPLE).unwrap();
+        let r = evaluate_magnetics_design(&doc).unwrap();
+        let d = 2.1e-3;
+        let a_cu = std::f64::consts::PI / 4.0 * d * d;
+        let r_dc_20 = 1.0 / 58e6 * 10.0 * 0.056 / a_cu;
+        let i_rms = (400.0f64 + 16.0 / 12.0).sqrt();
+        assert!((r.layout.r_dc_20 / r_dc_20 - 1.0).abs() < 1e-12);
+        assert!((r.j_rms / (i_rms / a_cu) - 1.0).abs() < 1e-9, "{}", r.j_rms);
+        assert!(r.j_rms <= 6e6);
+        let h = std::f64::consts::PI.sqrt() / 2.0 * d;
+        assert_eq!((r.layout.layers, r.layout.turns_per_layer), (2, 5));
+        assert!((r.layout.dowell.thickness / h - 1.0).abs() < 1e-15);
+        assert!((r.layout.porosity / (5.0 * h / 0.02) - 1.0).abs() < 1e-15);
+        let Study::Buck {
+            inductor: Some(l), ..
+        } = &doc.project.study
+        else {
+            unreachable!()
+        };
+        assert!((l.winding.r_dc_20 / r_dc_20 - 1.0).abs() < 1e-12);
+        // The stored Dowell factor is the designer's (same layers, foil, porosity, ρ20).
+        let stored = inductor_params(l).unwrap().winding;
+        let (f_r, _) = stored.f_r(200e3, r.t).unwrap();
+        assert!((f_r / r.f_r_fundamental - 1.0).abs() < 1e-12, "{f_r}");
+        // Mode 1 with the stored R_th (McLyman-equivalent ΔT/P of the design point) gives the
+        // same temperature and losses within the differences of the two models (L from the
+        // stored ripple vs the reluctance model, harmonic count).
+        let m1 = evaluate_document(&doc).unwrap().inductor.unwrap();
+        assert!(
+            (m1.t_winding - r.t).abs() < 0.5,
+            "{} vs {}",
+            m1.t_winding,
+            r.t
+        );
+        assert!((m1.p_winding / r.p_winding - 1.0).abs() < 0.01);
+        assert!((m1.p_core / r.p_core - 1.0).abs() < 0.01);
+        // Validity: only the DC bias (I_dc = 20 A ≫ ΔI/2 = 2 A) is flagged; the point is inside
+        // the material's fit range, the B_sat table and McLyman's ΔT range.
+        assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+        assert!(matches!(
+            r.warnings[0],
+            DesignWarning::Loss {
+                warning: LossWarning::DcBiasNotModelled { .. }
+            }
+        ));
+    }
+
+    /// The temperature limit rejects exactly the candidates above it.
+    #[test]
+    fn proposal_temperature_limit() {
+        let doc = ProjectDocument::from_json(EXAMPLE).unwrap();
+        let target = DesignTarget {
+            l_target: 11.25e-6,
+            k_sat: 0.8,
+            fill_limit: 0.5,
+            n_max: 30,
+            gapped: true,
+            t_ambient: 40.0,
+        };
+        let all = propose_magnetics_design(&doc, &target).unwrap();
+        let t_max = 70.0;
+        let hot = all.candidates.iter().filter(|c| c.result.t > t_max).count();
+        assert!(hot > 0 && hot < all.candidates.len(), "{hot}");
+        let limited = propose_magnetics_design_with_t_max(&doc, &target, Some(t_max)).unwrap();
+        assert_eq!(limited.candidates.len(), all.candidates.len() - hot);
+        assert!(limited.candidates.iter().all(|c| c.result.t <= t_max));
+        assert!(propose_magnetics_design_with_t_max(&doc, &target, Some(f64::NAN)).is_err());
+    }
 }

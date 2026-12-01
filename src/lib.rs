@@ -65,7 +65,7 @@ pub use inductor::{
 };
 pub use magnetics::{
     evaluate_magnetics_design, magnetics_design_inputs, propose_magnetics_design,
-    MagneticsDesignInputs,
+    propose_magnetics_design_with_t_max, MagneticsDesignInputs,
 };
 pub use mission::{
     evaluate_mission, evaluate_mission_observed, load_profile_csv, parse_load_profile_csv,
