@@ -36,6 +36,7 @@
 //! SPICE export.
 
 mod circuit;
+mod circuit_project;
 mod document;
 mod evaluate;
 mod inductor;
@@ -53,6 +54,12 @@ mod v4;
 pub use circuit::{
     simulate_schematic, CircuitAnalysis, CircuitAnalysisMode, CircuitElementPower, CircuitRun,
     CircuitRunError,
+};
+pub use circuit_project::{
+    check_circuit_sweep, simulate_circuit_document, simulate_circuit_project,
+    sweep_circuit_document, sweep_circuit_project, CircuitDeviceResult, CircuitProjectRun,
+    CircuitSweep, CircuitSweepPoint, CircuitSweepRun, CircuitSweepValues, MAX_SWEEP_POINTS,
+    SWEEP_T_AMBIENT, SWEEP_T_J,
 };
 pub use document::{
     resolve_component, validate_components, ComponentOrigin, ProjectDocument, ResolvedComponent,
@@ -92,7 +99,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Current project format version, written by [`ProjectFile::to_json`] and [`Project::to_json`].
-pub const FORMAT_VERSION: u32 = 9;
+pub const FORMAT_VERSION: u32 = 10;
 
 /// Oldest project format version that [`Project::from_json`] can still open (and migrate).
 pub const OLDEST_SUPPORTED_VERSION: u32 = 1;
@@ -332,14 +339,25 @@ pub enum Study {
     },
     /// Own circuit drawn in the schematic editor, simulated as drawn (since format version
     /// 9). The study holds the schematic (the data of a `*.jsch.json` file of schematic
-    /// format version 1, without its `format_version`) and its analysis settings; parts,
-    /// thermal setup and the `simulation` section are kept but not used.
+    /// format version 1, without its `format_version`) and its analysis settings; the
+    /// `simulation` section is kept but not used. Since format version 10 a diode, MOSFET or
+    /// IGBT symbol may name a part of `parts` (`Symbol::part`): its datasheet model sets the
+    /// on-state values at the junction temperature, and the thermal setup couples the
+    /// junction temperatures ([`simulate_circuit_project`]); `junction_temperature` and
+    /// `sweep` are also version 10.
     Circuit {
         /// The schematic: symbols with their parameters (SI units), wires, junctions.
         schematic: Schematic,
         /// Analysis settings (transient or periodic steady state).
         #[serde(default)]
         analysis: CircuitAnalysis,
+        /// Fixed junction temperature in °C of every device with a library part (since
+        /// format version 10); `None`: electro-thermal coupling through `thermal`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        junction_temperature: Option<f64>,
+        /// Parameter sweep (since format version 10); `None`: none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sweep: Option<CircuitSweep>,
     },
 }
 
@@ -600,6 +618,28 @@ pub(crate) fn write_json(
     })?)
 }
 
+/// The first version-10 key the project uses, for messages; `None` if it uses none.
+fn v10_feature(p: &Project) -> Option<&'static str> {
+    let Study::Circuit {
+        schematic,
+        junction_temperature,
+        sweep,
+        ..
+    } = &p.study
+    else {
+        return None;
+    };
+    if schematic.symbols.iter().any(|s| s.part.is_some()) {
+        Some("schematic symbol \"part\"")
+    } else if junction_temperature.is_some() {
+        Some("study.junction_temperature")
+    } else if sweep.is_some() {
+        Some("study.sweep")
+    } else {
+        None
+    }
+}
+
 /// Reads the `components` section of a version-7 file: the record lists of a library file of
 /// [`COMPONENTS_LIBRARY_VERSION`] (`parts` and `igbts`, both optional here), read and
 /// validated by `jouleon_library::read_library`.
@@ -698,9 +738,19 @@ pub(crate) fn read_document(s: &str) -> Result<(Project, Library), IoError> {
         // (migration v7 → v8: nothing but the version).
         8 => serde_json::from_value::<Project>(value)?,
         // Version 9 adds the `circuit` study (migration v8 → v9: nothing but the version).
-        9 => serde_json::from_value::<Project>(value)?,
+        // Version 10 adds the circuit study's symbol `part`, `junction_temperature` and
+        // `sweep` (migration v9 → v10: nothing but the version).
+        9 | 10 => serde_json::from_value::<Project>(value)?,
         v => return Err(IoError::UnsupportedVersion(v)),
     };
+    if version < 10 {
+        if let Some(what) = v10_feature(&project) {
+            return Err(IoError::Invalid(format!(
+                "format version {version} has no {what} (added in version 10); set \
+                 format_version to 10 to keep it"
+            )));
+        }
+    }
     if version < 9 && matches!(project.study, Study::Circuit { .. }) {
         return Err(IoError::Invalid(format!(
             "format version {version} has no \"circuit\" study (added in version 9); set \
@@ -917,11 +967,35 @@ impl Project {
                     ids,
                 )
             }
-            Study::Circuit { analysis, .. } => {
+            Study::Circuit {
+                schematic,
+                analysis,
+                junction_temperature,
+                sweep,
+            } => {
                 analysis
                     .validate()
                     .map_err(|m| IoError::Invalid(format!("study.analysis: {m}")))?;
-                (Vec::new(), Vec::new())
+                if let Some(t) = junction_temperature {
+                    finite("study.junction_temperature", *t)?;
+                }
+                if let Some(sw) = sweep {
+                    sw.validate()
+                        .map_err(|m| IoError::Invalid(format!("study.{m}")))?;
+                }
+                let mut ids = Vec::new();
+                for (k, sym) in schematic.symbols.iter().enumerate() {
+                    let Some(id) = &sym.part else { continue };
+                    let field = format!("study.schematic.symbols[{k}].part");
+                    if schematic.symbols[..k]
+                        .iter()
+                        .any(|o| o.part.as_deref() == Some(id))
+                    {
+                        return invalid(format!("{field}: part \"{id}\" is used twice"));
+                    }
+                    ids.push((field, id));
+                }
+                (Vec::new(), ids)
             }
         };
         for (name, x) in numbers {
@@ -1037,7 +1111,7 @@ mod tests {
     fn round_trip_is_lossless() {
         let p = full_project();
         let s = p.to_json().unwrap();
-        assert!(s.trim_start().starts_with("{\n  \"format_version\": 9,"));
+        assert!(s.trim_start().starts_with("{\n  \"format_version\": 10,"));
         let q = Project::from_json(&s).unwrap();
         assert_eq!(q, p);
         // Writing again gives the identical text.
@@ -1072,9 +1146,9 @@ mod tests {
 
     #[test]
     fn newer_version_is_rejected_with_clear_message() {
-        let s = edit(|v| v["format_version"] = 10.into());
+        let s = edit(|v| v["format_version"] = 11.into());
         let e = Project::from_json(&s).unwrap_err();
-        assert!(matches!(e, IoError::UnsupportedVersion(10)));
+        assert!(matches!(e, IoError::UnsupportedVersion(11)));
         assert!(e.is_newer_version());
         assert!(e.to_string().contains("newer"), "{e}");
         assert!(e.to_string().contains("update Jouleon"), "{e}");

@@ -7,6 +7,7 @@
 //! integral of v·i (`SwitchingResult::integrate`) over the averaging window, as
 //! `jouleon_core::circuit::templates::simulate_periodic` does for its `element_power`.
 
+use jouleon_core::circuit::electro_thermal::SimulationOutput;
 use jouleon_core::circuit::{
     periodic_steady_state_observed, Circuit, Control, PeriodicMode, PeriodicOptions, Progress,
     SwitchingOptions, SwitchingResult,
@@ -119,6 +120,9 @@ pub enum CircuitRunError {
     Settings(String),
     /// `jouleon-core` rejected the circuit, did not converge or was cancelled.
     Solver(jouleon_core::Error),
+    /// The project's parts or thermal setup do not fit the schematic (an unknown or
+    /// wrong-kind part, a missing thermal entry); the text says which.
+    Setup(String),
 }
 
 impl std::fmt::Display for CircuitRunError {
@@ -127,6 +131,7 @@ impl std::fmt::Display for CircuitRunError {
             CircuitRunError::Schematic(e) => write!(f, "{e}"),
             CircuitRunError::Settings(m) => write!(f, "{m}"),
             CircuitRunError::Solver(e) => write!(f, "{e}"),
+            CircuitRunError::Setup(m) => write!(f, "{m}"),
         }
     }
 }
@@ -141,67 +146,143 @@ fn positive(name: &str, x: f64) -> Result<f64, String> {
     }
 }
 
+/// The checked settings of one run.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Plan {
+    /// Transient to `t_stop` (s) with steps ≤ `h_max` (s), averaged from `t_a` (s).
+    Transient {
+        t_stop: f64,
+        h_max: f64,
+        t_a: f64,
+        dc_start: bool,
+    },
+    /// Periodic steady state with period `period` (s).
+    Periodic {
+        period: f64,
+        h_max: f64,
+        mode: PeriodicMode,
+    },
+}
+
+impl Plan {
+    /// Checks `settings` (positive times, a period for the periodic analyses).
+    pub(crate) fn new(settings: &CircuitAnalysis) -> Result<Self, CircuitRunError> {
+        let set = CircuitRunError::Settings;
+        let h_max = positive("h_max", settings.h_max).map_err(set)?;
+        Ok(match settings.mode {
+            CircuitAnalysisMode::Transient => {
+                let t_stop = positive("t_stop", settings.t_stop).map_err(set)?;
+                let t_a = match settings.period {
+                    Some(t) if t.is_finite() && t > 0.0 && t < t_stop => t_stop - t,
+                    _ => 0.0,
+                };
+                Plan::Transient {
+                    t_stop,
+                    h_max: h_max.min(t_stop),
+                    t_a,
+                    dc_start: settings.dc_start,
+                }
+            }
+            CircuitAnalysisMode::PeriodicShooting | CircuitAnalysisMode::PeriodicBruteForce => {
+                let period = settings.period.ok_or_else(|| {
+                    CircuitRunError::Settings("the periodic steady state needs a period".into())
+                })?;
+                let period = positive("period", period).map_err(set)?;
+                let mode = if settings.mode == CircuitAnalysisMode::PeriodicShooting {
+                    PeriodicMode::Shooting
+                } else {
+                    PeriodicMode::BruteForce
+                };
+                Plan::Periodic {
+                    period,
+                    h_max,
+                    mode,
+                }
+            }
+        })
+    }
+
+    /// Integrates `c`: waveforms, averaging window (s) and the extra values (end time in s,
+    /// steady-state residual).
+    pub(crate) fn integrate(
+        &self,
+        c: &Circuit,
+        observer: &mut dyn FnMut(Progress) -> Control,
+    ) -> jouleon_core::Result<SimulationOutput<(f64, Option<f64>)>> {
+        match *self {
+            Plan::Transient {
+                t_stop,
+                h_max,
+                t_a,
+                dc_start,
+            } => {
+                let opts = SwitchingOptions::new(t_stop, h_max);
+                let x0 = if dc_start {
+                    Some(c.switching_dc_state(0.0, opts.abs_tol)?)
+                } else {
+                    None
+                };
+                let w = c.switching_transient_observed(&opts, x0.as_deref(), observer)?;
+                Ok((w, (t_a, t_stop), (t_stop, None)))
+            }
+            Plan::Periodic {
+                period,
+                h_max,
+                mode,
+            } => {
+                let opts = PeriodicOptions::new(mode, h_max);
+                let sol = periodic_steady_state_observed(c, period, None, &opts, observer)?;
+                Ok((sol.waveforms, (0.0, period), (period, Some(sol.residual))))
+            }
+        }
+    }
+}
+
 /// Runs `schematic` with `settings`: [`Schematic::to_circuit`], then the adaptive switching
 /// transient or the periodic steady state (shooting or brute force, default tolerances of
 /// `PeriodicOptions::new`), reporting progress to `observer` (which may stop the run).
 /// Returns the waveforms and the average power per element over the window (transient: the
 /// last `period` if it is set and shorter than `t_stop`, else the whole run; periodic: one
 /// period).
+///
+/// Every element is ideal as drawn; library parts ([`crate::schematic::Symbol::part`]) and
+/// the thermal setup of a project are used by [`crate::simulate_circuit_project`].
 pub fn simulate_schematic(
     schematic: &Schematic,
     settings: &CircuitAnalysis,
     observer: &mut dyn FnMut(Progress) -> Control,
 ) -> Result<CircuitRun, CircuitRunError> {
     let n = schematic.to_circuit().map_err(CircuitRunError::Schematic)?;
-    let c = &n.circuit;
-    let h_max = positive("h_max", settings.h_max).map_err(CircuitRunError::Settings)?;
-    let (w, t_end, window, residual) = match settings.mode {
-        CircuitAnalysisMode::Transient => {
-            let t_stop = positive("t_stop", settings.t_stop).map_err(CircuitRunError::Settings)?;
-            let opts = SwitchingOptions::new(t_stop, h_max.min(t_stop));
-            let x0 = if settings.dc_start {
-                Some(
-                    c.switching_dc_state(0.0, opts.abs_tol)
-                        .map_err(CircuitRunError::Solver)?,
-                )
-            } else {
-                None
-            };
-            let w = c
-                .switching_transient_observed(&opts, x0.as_deref(), observer)
-                .map_err(CircuitRunError::Solver)?;
-            let t_a = match settings.period {
-                Some(t) if t.is_finite() && t > 0.0 && t < t_stop => t_stop - t,
-                _ => 0.0,
-            };
-            (w, t_stop, (t_a, t_stop), None)
+    let plan = Plan::new(settings)?;
+    let (w, window, (t_end, residual)) = plan
+        .integrate(&n.circuit, observer)
+        .map_err(CircuitRunError::Solver)?;
+    Ok(CircuitRun::new(schematic, n, w, t_end, window, residual))
+}
+
+impl CircuitRun {
+    /// The run of `netlist` (whose circuit produced `waveforms`) with the element powers over
+    /// `window` (s).
+    pub(crate) fn new(
+        schematic: &Schematic,
+        netlist: SchematicNetlist,
+        waveforms: SwitchingResult,
+        t_end: f64,
+        window: (f64, f64),
+        residual: Option<f64>,
+    ) -> Self {
+        let element_power =
+            element_power(schematic, &netlist.circuit, &waveforms, window.0, window.1);
+        CircuitRun {
+            netlist,
+            waveforms,
+            t_end,
+            window_start: window.0,
+            window_end: window.1,
+            element_power,
+            residual,
         }
-        CircuitAnalysisMode::PeriodicShooting | CircuitAnalysisMode::PeriodicBruteForce => {
-            let period = settings.period.ok_or_else(|| {
-                CircuitRunError::Settings("the periodic steady state needs a period".into())
-            })?;
-            let period = positive("period", period).map_err(CircuitRunError::Settings)?;
-            let mode = if settings.mode == CircuitAnalysisMode::PeriodicShooting {
-                PeriodicMode::Shooting
-            } else {
-                PeriodicMode::BruteForce
-            };
-            let opts = PeriodicOptions::new(mode, h_max);
-            let sol = periodic_steady_state_observed(c, period, None, &opts, observer)
-                .map_err(CircuitRunError::Solver)?;
-            (sol.waveforms, period, (0.0, period), Some(sol.residual))
-        }
-    };
-    let element_power = element_power(schematic, c, &w, window.0, window.1);
-    Ok(CircuitRun {
-        netlist: n,
-        waveforms: w,
-        t_end,
-        window_start: window.0,
-        window_end: window.1,
-        element_power,
-        residual,
-    })
+    }
 }
 
 /// Average absorbed power per element over `[t_a, t_b]`.

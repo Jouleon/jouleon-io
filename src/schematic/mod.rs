@@ -66,6 +66,7 @@
 
 mod geometry;
 mod netlist;
+mod params;
 mod place;
 mod spice_out;
 
@@ -74,6 +75,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use geometry::{pin_offsets, transform, PinDef, Rotation, SymbolKind};
+pub use params::{set_symbol_parameter, symbol_parameters};
 pub use spice_out::write_spice;
 
 use crate::spice::SpiceError;
@@ -330,6 +332,15 @@ pub struct Symbol {
     /// Mirrored about the vertical axis through `position` (applied before the rotation).
     #[serde(default)]
     pub mirror: bool,
+    /// Library part of a diode, MOSFET or IGBT symbol in a project: the
+    /// [`crate::PartRef::id`] of a placement in the project's `parts` (since project format
+    /// version 10). The project run ([`crate::simulate_circuit_project`]) then takes the
+    /// on-state parameters from the part's datasheet model at the junction temperature and
+    /// evaluates its losses; the symbol's own on-state values are ignored. `None` (absent):
+    /// the ideal element as given. A standalone schematic file keeps the key but does not use
+    /// it ([`Schematic::to_circuit`] always builds the symbol's own values).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
 }
 
 impl Symbol {
