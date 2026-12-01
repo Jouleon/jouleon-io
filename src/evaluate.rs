@@ -743,6 +743,7 @@ fn analytic(project: &Project, components: &Library) -> Result<ProjectResult, Io
                 warnings: Vec::new(),
             })
         }
+        Study::Circuit { .. } => Err(circuit_unsupported()),
     }
 }
 
@@ -1185,7 +1186,18 @@ fn template_setup(
                 inductor: None,
             }
         }
+        Study::Circuit { .. } => return Err(circuit_unsupported()),
     })
+}
+
+/// Error of the template evaluations for an own-circuit study, which runs as drawn
+/// ([`crate::simulate_schematic`]) instead.
+pub(crate) fn circuit_unsupported() -> IoError {
+    IoError::Unsupported(
+        "an own-circuit study is simulated as drawn (simulate_schematic), not as a converter \
+         template"
+            .into(),
+    )
 }
 
 /// The core inputs of a switching / shooting evaluation: template, junction-temperature model

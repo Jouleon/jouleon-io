@@ -121,6 +121,7 @@ fn topology(study: &Study) -> &'static str {
         Study::Buck { .. } => "buck",
         Study::HalfBridge { .. } => "half bridge",
         Study::B6 { .. } => "B6",
+        Study::Circuit { .. } => "circuit",
     }
 }
 
@@ -211,6 +212,7 @@ pub fn set_parameter(
             P::PowerFactor => &mut o.cos_phi,
             _ => return missing(&format!("a {topo} study")),
         },
+        Study::Circuit { .. } => return missing(&format!("a {topo} study")),
     };
     *field = value;
     Ok(())
