@@ -1,6 +1,6 @@
 # `.jouleon` project file schema
 
-The frozen 1.x format (version 7), every field with units and the compatibility promise:
+The frozen 1.x format (version 7; version 8 adds optional sections, below), every field with units and the compatibility promise:
 [`docs/project-format.md`](../../docs/project-format.md). This file is the development
 history of each version.
 
@@ -23,7 +23,75 @@ Rules for every version:
   `jouleon-library`; since version 7 a project may embed further component records (with
   their provenance) in `components`.
 
-## Version 7 (current, the 1.x format)
+## Version 8 (current, Jouleon 2.x)
+
+Version 8 is version 7 plus three optional, additive elements (V20-IO-02). Each is written only
+when present; the keys come after `simulation` and before `components`.
+
+1. **`load_profile`** (simulation mode 4, `jouleon_io::ProjectLoadProfile`):
+
+   ```jsonc
+   "load_profile": {
+     "channels": ["load_current", "ambient_temperature"],   // ProjectParameter names
+     "time": [0.0, 60.0, 120.0],                              // s, strictly increasing, ≥ 2
+     "values": [[20.0, 40.0], [10.0, 40.0], [25.0, 45.0]],    // one row per time, SI units
+     "interpolation": "step" | "linear",                      // default step
+     "repeat": 1,                                             // ≥ 1, default 1
+     "h_max": 0.5,           // optional, s (core default 0.1 s)
+     "c_sink": 150.0,        // optional, J/K, shared heat sink capacity (default 0)
+     "record_every": 2       // optional, ≥ 1
+   }
+   ```
+
+   Channels are `ProjectParameter`s (`load_current` A, `switching_frequency` Hz,
+   `input_voltage` V, `output_voltage` V, `ripple_current` A, `modulation_index` 1,
+   `power_factor` 1, `ambient_temperature` °C, `inductance` H, `sink_resistance` K/W, `turns`
+   1, `air_gap` m), each at most once. `ambient_temperature` as a channel makes the ambient
+   follow the profile. CSV import/export: `parse_load_profile_csv` / `load_profile_csv`
+   (`time [s];load_current [A];…`, `;`-separated, SI unit in brackets required, errors with
+   line and column). `evaluate_mission` maps it to `jouleon_core::mission::simulate_mission`
+   (loss function = the mode-1 loss formulas at the step's operating point and junction
+   temperatures; per-device paths as Cauer ladder + massless case node, a shared heat sink as
+   `ThermalTransient::shared_heatsink` with `c_sink`).
+2. **`optimizer`** (`jouleon_io::OptimizerSettings`):
+
+   ```jsonc
+   "optimizer": {
+     "parameters": [ { "parameter": "switching_frequency", "lower": 16000.0, "upper": 200000.0,
+                       "initial": 50000.0 /* optional */ } ],
+     "objective": "total_loss" | "efficiency" | "max_junction_temperature",
+     "constraints": { "t_j_max": 125.0 /* °C */, "b_peak_max": 0.3 /* T */ },  // optional
+     "method": "brent" | "golden_section",   // optional
+     "x_tol": 1e-6, "max_evaluations": 1000, "penalty_weight": 100.0          // optional
+   }
+   ```
+
+   `optimize` / `sweep` map it to `jouleon_core::optimize` (`turns` is an integer parameter,
+   enumerated). Each point is a copy of the project with the values set by `set_parameter` and
+   evaluated like `evaluate_document`. `b_peak_max` needs `study.inductor.design`.
+3. **`study.inductor.design`** (`jouleon_io::InductorDesign`): magnetics design inputs —
+   `core` (library core id, `jouleon_library::find_magnetic_core`), `gap` (m), `fringing`,
+   `conductor` (`jouleon_core::losses::Conductor`: `round` d/d_outer, `foil`
+   thickness/width/insulation, `litz` strands/d_strand/d_outer, all m), optional `layers`,
+   `porosity`, `rho_20` (Ω·m), `mu_r`, `b_sat` (`[{ "t": °C, "b_sat": T }]`, required for an
+   inline Steinmetz material). Turns, material and α_T come from the inductor.
+   `evaluate_magnetics_design` / `propose_magnetics_design` call the core designer; the mode-1
+   loss balance keeps using the stored `v_e`, `a_e`, `turns` and `winding`.
+
+`set_parameter` / `with_parameter` (`ProjectParameter`) is the single parameter → field
+mapping used by the app's sweep (`jouleon-ffi`), the optimizer and the load profiles.
+
+Golden file: `tests/golden/v8.jouleon` (the v7 golden file plus a load profile and optimizer
+settings). Examples: `examples/projects/buck-drive-cycle.jouleon` (mode 4, 10-min drive
+cycle), `buck-optimizer.jouleon`, `buck-inductor-design.jouleon`.
+
+### Migration v7 → v8
+
+Nothing but the version: a version-7 file is read unchanged and written back differing only in
+`format_version`. The three new elements in a file of version 1 to 7 are `IoError::Invalid`
+(an older reader ignored them; keeping them would change the file's meaning).
+
+## Version 7 (the 1.x format)
 
 Version 7 is version 6 plus an optional top-level `components` section, written as the last
 key and only when it is not empty (V1-IO-01):

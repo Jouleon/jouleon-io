@@ -4,9 +4,9 @@
 //! `project.json` plus binary results later. Every file carries an integer `format_version`;
 //! older versions are migrated on load, newer ones are rejected with a clear error.
 //!
-//! The schema of the current version ([`FORMAT_VERSION`] = 7, the format of Jouleon 1.x) is
-//! specified in `docs/project-format.md`; the migration history is in
-//! `crates/jouleon-io/SCHEMA.md`. This crate only stores data: it holds no
+//! The schema of the 1.x format (version 7) is specified in `docs/project-format.md`; the
+//! current version ([`FORMAT_VERSION`] = 8) adds optional sections, and the migration history
+//! is in `crates/jouleon-io/SCHEMA.md`. This crate only stores data: it holds no
 //! physics and checks only structure (finite numbers, unique and resolvable ids), never
 //! physical validity, which `jouleon-core` checks when it calculates.
 //!
@@ -23,6 +23,11 @@
 //! datasheet import) in its `components` section: [`ProjectDocument`] holds the project with
 //! them, [`resolve_component`] looks an id up in the project's components and then in the
 //! built-in library, and [`evaluate_document`] evaluates with them.
+//!
+//! Since format version 8 a project may hold a load profile (simulation mode 4,
+//! [`evaluate_mission`], CSV import [`parse_load_profile_csv`]), optimizer settings
+//! ([`optimize`], [`sweep`]) and magnetics design inputs on the buck inductor
+//! ([`evaluate_magnetics_design`]); [`set_parameter`] is the shared parameter → field mapping.
 //!
 //! [`spice`] imports a SPICE netlist subset into a `jouleon_core::circuit::Circuit`.
 //! [`schematic`] is the schematic editor's file format (`*.jsch.json`): symbols on a grid,
