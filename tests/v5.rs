@@ -176,7 +176,7 @@ fn expected_shooting() -> Project {
 
 #[test]
 fn stored_v5_files_open_and_round_trip_losslessly() {
-    assert_eq!(FORMAT_VERSION, 8);
+    assert_eq!(FORMAT_VERSION, 9);
     for (text, expected) in [
         (V5_TABLE, expected_table()),
         (V5_HEATSINK, expected_heatsink()),
@@ -190,7 +190,7 @@ fn stored_v5_files_open_and_round_trip_losslessly() {
         // (apart from the version: v5 → v6 → v7 → v8 adds only optional keys).
         let mut a: Value = serde_json::from_str(text).unwrap();
         assert_eq!(a["format_version"], 5);
-        a["format_version"] = 8.into();
+        a["format_version"] = 9.into();
         let b: Value = serde_json::from_str(&s).unwrap();
         assert_eq!(a, b);
         let q = Project::from_json(&s).unwrap();

@@ -5,7 +5,8 @@
 //! older versions are migrated on load, newer ones are rejected with a clear error.
 //!
 //! The schema of the 1.x format (version 7) is specified in `docs/project-format.md`; the
-//! current version ([`FORMAT_VERSION`] = 8) adds optional sections, and the migration history
+//! current version ([`FORMAT_VERSION`] = 9) adds optional sections (8) and the own-circuit
+//! study (9, [`Study::Circuit`], run by [`simulate_schematic`]), and the migration history
 //! is in `crates/jouleon-io/SCHEMA.md`. This crate only stores data: it holds no
 //! physics and checks only structure (finite numbers, unique and resolvable ids), never
 //! physical validity, which `jouleon-core` checks when it calculates.
@@ -34,6 +35,7 @@
 //! wires and net labels, net extraction to a `Circuit`, automatic placement of a netlist and
 //! SPICE export.
 
+mod circuit;
 mod document;
 mod evaluate;
 mod inductor;
@@ -48,6 +50,10 @@ mod v2;
 mod v3;
 mod v4;
 
+pub use circuit::{
+    simulate_schematic, CircuitAnalysis, CircuitAnalysisMode, CircuitElementPower, CircuitRun,
+    CircuitRunError,
+};
 pub use document::{
     resolve_component, validate_components, ComponentOrigin, ProjectDocument, ResolvedComponent,
     COMPONENTS_LIBRARY_VERSION,
@@ -81,16 +87,17 @@ pub use params::{set_parameter, with_parameter, ProjectParameter};
 use jouleon_core::thermal::{Cauer, Foster};
 use jouleon_core::topology::{B6OperatingPoint, BuckOperatingPoint, HalfBridgeOperatingPoint};
 use jouleon_library::Library;
+use schematic::Schematic;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Current project format version, written by [`ProjectFile::to_json`] and [`Project::to_json`].
-pub const FORMAT_VERSION: u32 = 8;
+pub const FORMAT_VERSION: u32 = 9;
 
 /// Oldest project format version that [`Project::from_json`] can still open (and migrate).
 pub const OLDEST_SUPPORTED_VERSION: u32 = 1;
 
-/// A Jouleon project (format version 8): parts, thermal setup, study, simulation settings and
+/// A Jouleon project (format version 9): parts, thermal setup, study, simulation settings and
 /// the optional load profile and optimizer settings.
 ///
 /// The format version is not a field: it is written by [`Project::to_json`] and checked by
@@ -322,6 +329,17 @@ pub enum Study {
         igbts: [String; 6],
         /// [`PartRef::id`]s of the six antiparallel diodes (kind `diode`), in position order.
         diodes: [String; 6],
+    },
+    /// Own circuit drawn in the schematic editor, simulated as drawn (since format version
+    /// 9). The study holds the schematic (the data of a `*.jsch.json` file of schematic
+    /// format version 1, without its `format_version`) and its analysis settings; parts,
+    /// thermal setup and the `simulation` section are kept but not used.
+    Circuit {
+        /// The schematic: symbols with their parameters (SI units), wires, junctions.
+        schematic: Schematic,
+        /// Analysis settings (transient or periodic steady state).
+        #[serde(default)]
+        analysis: CircuitAnalysis,
     },
 }
 
@@ -679,8 +697,16 @@ pub(crate) fn read_document(s: &str) -> Result<(Project, Library), IoError> {
         // Version 8 adds the optional `load_profile`, `optimizer` and `study.inductor.design`
         // (migration v7 → v8: nothing but the version).
         8 => serde_json::from_value::<Project>(value)?,
+        // Version 9 adds the `circuit` study (migration v8 → v9: nothing but the version).
+        9 => serde_json::from_value::<Project>(value)?,
         v => return Err(IoError::UnsupportedVersion(v)),
     };
+    if version < 9 && matches!(project.study, Study::Circuit { .. }) {
+        return Err(IoError::Invalid(format!(
+            "format version {version} has no \"circuit\" study (added in version 9); set \
+             format_version to 9 to open it"
+        )));
+    }
     if version < 8 {
         if let Study::Buck {
             inductor: Some(Inductor {
@@ -891,6 +917,12 @@ impl Project {
                     ids,
                 )
             }
+            Study::Circuit { analysis, .. } => {
+                analysis
+                    .validate()
+                    .map_err(|m| IoError::Invalid(format!("study.analysis: {m}")))?;
+                (Vec::new(), Vec::new())
+            }
         };
         for (name, x) in numbers {
             finite(&format!("study.operating_point.{name}"), x)?;
@@ -1005,7 +1037,7 @@ mod tests {
     fn round_trip_is_lossless() {
         let p = full_project();
         let s = p.to_json().unwrap();
-        assert!(s.trim_start().starts_with("{\n  \"format_version\": 8,"));
+        assert!(s.trim_start().starts_with("{\n  \"format_version\": 9,"));
         let q = Project::from_json(&s).unwrap();
         assert_eq!(q, p);
         // Writing again gives the identical text.
@@ -1040,9 +1072,9 @@ mod tests {
 
     #[test]
     fn newer_version_is_rejected_with_clear_message() {
-        let s = edit(|v| v["format_version"] = 9.into());
+        let s = edit(|v| v["format_version"] = 10.into());
         let e = Project::from_json(&s).unwrap_err();
-        assert!(matches!(e, IoError::UnsupportedVersion(9)));
+        assert!(matches!(e, IoError::UnsupportedVersion(10)));
         assert!(e.is_newer_version());
         assert!(e.to_string().contains("newer"), "{e}");
         assert!(e.to_string().contains("update Jouleon"), "{e}");

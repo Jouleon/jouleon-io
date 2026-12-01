@@ -1,6 +1,6 @@
 # `.jouleon` project file schema
 
-The frozen 1.x format (version 7; version 8 adds optional sections, below), every field with units and the compatibility promise:
+The frozen 1.x format (version 7; version 8 adds optional sections and version 9 the own-circuit study, below), every field with units and the compatibility promise:
 [`docs/project-format.md`](../../docs/project-format.md). This file is the development
 history of each version.
 
@@ -23,7 +23,49 @@ Rules for every version:
   `jouleon-library`; since version 7 a project may embed further component records (with
   their provenance) in `components`.
 
-## Version 8 (current, Jouleon 2.x)
+## Version 9 (current, Jouleon 2.1)
+
+Version 9 is version 8 plus one new study type, `circuit`: an own circuit drawn in the
+schematic editor, simulated as drawn (`jouleon_io::Study::Circuit`).
+
+```jsonc
+"study": {
+  "type": "circuit",
+  "schematic": {            // the data of a *.jsch.json file (schematic format version 1)
+    "title": "…",           // without its own format_version
+    "symbols": [ … ], "wires": [ … ], "junctions": [ … ]
+  },
+  "analysis": {             // optional, default: transient 1 ms, h_max 1 µs
+    "mode": "transient" | "periodic_shooting" | "periodic_brute_force",
+    "t_stop": 0.001,        // s, > 0 (transient end time)
+    "h_max": 1e-6,          // s, > 0 (largest step)
+    "period": 1e-5,         // optional, s, > 0: required by the periodic modes; transient:
+                            // the element powers are averaged over the last period
+    "dc_start": false       // transient from the DC operating point
+  }
+}
+```
+
+- `parts`, `thermal` and `simulation` stay required keys and are kept, but the circuit study
+  does not use them (`parts` is usually empty). The template evaluations (`evaluate*`,
+  `evaluate_mission`, `optimize`, `set_parameter`) return `IoError::Unsupported` /
+  `IoError::Invalid` for it.
+- `simulate_schematic(schematic, analysis, observer)` runs it: `Schematic::to_circuit`, then
+  the core's switching transient or periodic steady state, and the average absorbed power per
+  element over the window (the core's exact v·i integral). The schematic editor's own run
+  (`jouleon-ffi` `schematic_simulate`) uses the same function.
+- A change of the schematic format needs a project version bump as well, since the project
+  embeds its data without a version of its own.
+
+Test file: `tests/data/v9_circuit_rc.jouleon` (RC step, checked against the closed-form
+energies in `tests/v9.rs`).
+
+### Migration v8 → v9
+
+Nothing but the version: a version-8 file is read unchanged and written back differing only in
+`format_version`. A `circuit` study in a file of version 1 to 8 is `IoError::Invalid`.
+
+## Version 8 (Jouleon 2.0)
 
 Version 8 is version 7 plus three optional, additive elements (V20-IO-02). Each is written only
 when present; the keys come after `simulation` and before `components`.
