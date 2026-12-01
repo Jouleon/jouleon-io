@@ -6,7 +6,9 @@
 //! `jouleon_core::topology::BuckOperatingPoint::inductor_losses_coupled`; every loss and
 //! temperature formula lives in `jouleon-core` / `jouleon-fem2d`.
 
-use jouleon_core::losses::{AcFactorTable, DowellWinding, SteinmetzFitRange, SteinmetzParams};
+use jouleon_core::losses::{
+    AcFactorTable, BsatPoint, Conductor, DowellWinding, SteinmetzFitRange, SteinmetzParams,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::IoError;
@@ -36,6 +38,98 @@ pub struct Inductor {
     pub winding: Winding,
     /// Thermal path of the inductor.
     pub thermal: InductorThermal,
+    /// Magnetics design inputs (since format version 8): library core, conductor and air gap
+    /// for `jouleon_core::losses::MagneticDesign` ([`crate::evaluate_magnetics_design`]).
+    /// `None`: no design. The loss balance of [`crate::evaluate`] keeps using `v_e`, `a_e`,
+    /// `turns` and `winding` as stored; the design is evaluated on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design: Option<InductorDesign>,
+}
+
+/// Magnetics design inputs of an [`Inductor`] (since format version 8). Together with the
+/// inductor's `turns`, `core` material and `winding.alpha_t` they form a
+/// `jouleon_core::losses::MagneticDesign`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InductorDesign {
+    /// Library id of the core shape (`jouleon_library::find_magnetic_core`, e.g.
+    /// `"example-ee-core"`), not blank.
+    pub core: String,
+    /// Total air gap l_g along the magnetic path in m (finite, ≥ 0, < l_e of the core; 0 for an
+    /// ungapped core).
+    pub gap: f64,
+    /// `true`: McLyman's fringing factor widens the gap cross-section
+    /// (`jouleon_core::losses::fringing_factor`); `false`: no fringing.
+    pub fringing: bool,
+    /// Conductor of every turn (`jouleon_core::losses::Conductor`, dimensions in m).
+    pub conductor: Conductor,
+    /// Number of layers (≥ 1, ≤ turns); absent: from the window
+    /// (`jouleon_core::losses::WindingDesign::layers`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layers: Option<u32>,
+    /// Dowell porosity η (dimensionless, (0, 1]); absent: from the layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub porosity: Option<f64>,
+    /// Conductor resistivity at 20 °C in Ω·m (finite, > 0); absent: copper,
+    /// `jouleon_core::losses::COPPER_RHO_20`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rho_20: Option<f64>,
+    /// Initial relative permeability μ_r (dimensionless, ≥ 1); overrides the library
+    /// material's value, required for an inline Steinmetz material.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mu_r: Option<f64>,
+    /// Saturation flux density B_sat(T) table (T in °C, B_sat in T); overrides the library
+    /// material's table, required for an inline Steinmetz material.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub b_sat: Option<Vec<BsatPoint>>,
+}
+
+impl InductorDesign {
+    /// Structural checks: core id not blank, every number finite.
+    pub fn validate(&self) -> Result<(), IoError> {
+        let bad = |m: String| Err(IoError::Invalid(format!("study.inductor.design.{m}")));
+        if self.core.trim().is_empty() {
+            return bad("core is blank".into());
+        }
+        let mut numbers: Vec<(String, f64)> = vec![("gap".into(), self.gap)];
+        match self.conductor {
+            Conductor::Round { d, d_outer } => {
+                numbers.push(("conductor.d".into(), d));
+                numbers.push(("conductor.d_outer".into(), d_outer));
+            }
+            Conductor::Foil {
+                thickness,
+                width,
+                insulation,
+            } => {
+                numbers.push(("conductor.thickness".into(), thickness));
+                numbers.push(("conductor.width".into(), width));
+                numbers.push(("conductor.insulation".into(), insulation));
+            }
+            Conductor::Litz {
+                d_strand, d_outer, ..
+            } => {
+                numbers.push(("conductor.d_strand".into(), d_strand));
+                numbers.push(("conductor.d_outer".into(), d_outer));
+            }
+        }
+        for (name, x) in [
+            ("porosity", self.porosity),
+            ("rho_20", self.rho_20),
+            ("mu_r", self.mu_r),
+        ] {
+            if let Some(x) = x {
+                numbers.push((name.into(), x));
+            }
+        }
+        for (k, p) in self.b_sat.iter().flatten().enumerate() {
+            numbers.push((format!("b_sat[{k}].t"), p.t));
+            numbers.push((format!("b_sat[{k}].b_sat"), p.b_sat));
+        }
+        match numbers.iter().find(|(_, x)| !x.is_finite()) {
+            Some((name, x)) => bad(format!("{name} = {x} is not a finite number")),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Core material of an [`Inductor`].
@@ -247,6 +341,9 @@ impl Inductor {
                     finite(&format!("winding.ac_factor.model.{name}"), *x)?;
                 }
             }
+        }
+        if let Some(d) = &self.design {
+            d.validate()?;
         }
         finite("thermal.r_th", self.thermal.r_th)
     }

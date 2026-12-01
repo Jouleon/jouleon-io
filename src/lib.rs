@@ -32,6 +32,10 @@
 mod document;
 mod evaluate;
 mod inductor;
+mod magnetics;
+mod mission;
+mod optimizer;
+mod params;
 pub mod schematic;
 pub mod spice;
 mod v1;
@@ -51,9 +55,23 @@ pub use evaluate::{
     periodic_inputs, DeviceResult, Evaluation, InductorResult, PeriodicStats, ProjectResult,
 };
 pub use inductor::{
-    AcFactor, CoreMaterial, Fem2dAcFactor, Fem2dWindingModel, Inductor, InductorThermal,
-    ThermalReference, Winding,
+    AcFactor, CoreMaterial, Fem2dAcFactor, Fem2dWindingModel, Inductor, InductorDesign,
+    InductorThermal, ThermalReference, Winding,
 };
+pub use magnetics::{
+    evaluate_magnetics_design, magnetics_design_inputs, propose_magnetics_design,
+    MagneticsDesignInputs,
+};
+pub use mission::{
+    evaluate_mission, evaluate_mission_observed, load_profile_csv, parse_load_profile_csv,
+    MissionEvaluation, ProfileInterpolation, ProjectLoadProfile,
+};
+pub use optimizer::{
+    evaluate_point, optimize, optimize_observed, sweep, OptimizerConstraints, OptimizerMethod,
+    OptimizerObjective, OptimizerParameter, OptimizerSettings, ProjectOptimization,
+    DEFAULT_MAX_EVALUATIONS, DEFAULT_X_TOL,
+};
+pub use params::{set_parameter, with_parameter, ProjectParameter};
 
 use jouleon_core::thermal::{Cauer, Foster};
 use jouleon_core::topology::{B6OperatingPoint, BuckOperatingPoint, HalfBridgeOperatingPoint};
@@ -62,12 +80,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Current project format version, written by [`ProjectFile::to_json`] and [`Project::to_json`].
-pub const FORMAT_VERSION: u32 = 7;
+pub const FORMAT_VERSION: u32 = 8;
 
 /// Oldest project format version that [`Project::from_json`] can still open (and migrate).
 pub const OLDEST_SUPPORTED_VERSION: u32 = 1;
 
-/// A Jouleon project (format version 7): parts, thermal setup, study and simulation settings.
+/// A Jouleon project (format version 8): parts, thermal setup, study, simulation settings and
+/// the optional load profile and optimizer settings.
 ///
 /// The format version is not a field: it is written by [`Project::to_json`] and checked by
 /// [`Project::from_json`]. Component definitions embedded in a file (format version 7
@@ -90,6 +109,13 @@ pub struct Project {
     /// Absent in a file means [`Simulation::default`] (analytic).
     #[serde(default)]
     pub simulation: Simulation,
+    /// Load profile of simulation mode 4 ([`evaluate_mission`]), since format version 8;
+    /// `None`: no mission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_profile: Option<ProjectLoadProfile>,
+    /// Optimizer settings ([`optimize`]), since format version 8; `None`: no optimizer run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optimizer: Option<OptimizerSettings>,
 }
 
 /// Unit system marker of a project file.
@@ -530,6 +556,10 @@ pub(crate) fn write_json(
         thermal: &'a ThermalSetup,
         study: &'a Study,
         simulation: &'a Simulation,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        load_profile: &'a Option<ProjectLoadProfile>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        optimizer: &'a Option<OptimizerSettings>,
         #[serde(skip_serializing_if = "Library::is_empty")]
         components: &'a Library,
     }
@@ -541,6 +571,8 @@ pub(crate) fn write_json(
         thermal: &project.thermal,
         study: &project.study,
         simulation,
+        load_profile: &project.load_profile,
+        optimizer: &project.optimizer,
         components,
     })?)
 }
@@ -589,6 +621,19 @@ pub(crate) fn read_document(s: &str) -> Result<(Project, Library), IoError> {
             )))
         }
     };
+    // Version 8 sections: an older reader ignored these keys, so keeping them would change
+    // the file's meaning and dropping them would lose data.
+    if version < 8 {
+        if let Some(key) = ["load_profile", "optimizer"]
+            .into_iter()
+            .find(|k| map.contains_key(*k))
+        {
+            return Err(IoError::Invalid(format!(
+                "format version {version} has no \"{key}\" section (added in version 8); \
+                 set format_version to 8 to keep it"
+            )));
+        }
+    }
     let project = match version {
         1 => serde_json::from_value::<v1::ProjectV1>(value)?
             .migrate()
@@ -626,8 +671,25 @@ pub(crate) fn read_document(s: &str) -> Result<(Project, Library), IoError> {
         // Migration v6 → v7: the project keys are unchanged; version 7 only adds the
         // optional `components` section (empty for a version-6 file, see above).
         6 | 7 => serde_json::from_value::<Project>(value)?,
+        // Version 8 adds the optional `load_profile`, `optimizer` and `study.inductor.design`
+        // (migration v7 → v8: nothing but the version).
+        8 => serde_json::from_value::<Project>(value)?,
         v => return Err(IoError::UnsupportedVersion(v)),
     };
+    if version < 8 {
+        if let Study::Buck {
+            inductor: Some(Inductor {
+                design: Some(_), ..
+            }),
+            ..
+        } = &project.study
+        {
+            return Err(IoError::Invalid(format!(
+                "format version {version} has no study.inductor.design (added in version 8); \
+                 set format_version to 8 to keep it"
+            )));
+        }
+    }
     project.validate()?;
     Ok((project, components))
 }
@@ -678,6 +740,12 @@ impl Project {
     /// [`Simulation::validate`] included).
     pub fn validate(&self) -> Result<(), IoError> {
         self.simulation.validate()?;
+        if let Some(l) = &self.load_profile {
+            l.validate()?;
+        }
+        if let Some(o) = &self.optimizer {
+            o.validate()?;
+        }
         if let Study::Buck {
             inductor: Some(l), ..
         } = &self.study
@@ -923,6 +991,8 @@ mod tests {
                 inductor: None,
             },
             simulation: Simulation::default(),
+            load_profile: None,
+            optimizer: None,
         }
     }
 
@@ -930,7 +1000,7 @@ mod tests {
     fn round_trip_is_lossless() {
         let p = full_project();
         let s = p.to_json().unwrap();
-        assert!(s.trim_start().starts_with("{\n  \"format_version\": 7,"));
+        assert!(s.trim_start().starts_with("{\n  \"format_version\": 8,"));
         let q = Project::from_json(&s).unwrap();
         assert_eq!(q, p);
         // Writing again gives the identical text.
@@ -965,9 +1035,9 @@ mod tests {
 
     #[test]
     fn newer_version_is_rejected_with_clear_message() {
-        let s = edit(|v| v["format_version"] = 8.into());
+        let s = edit(|v| v["format_version"] = 9.into());
         let e = Project::from_json(&s).unwrap_err();
-        assert!(matches!(e, IoError::UnsupportedVersion(8)));
+        assert!(matches!(e, IoError::UnsupportedVersion(9)));
         assert!(e.is_newer_version());
         assert!(e.to_string().contains("newer"), "{e}");
         assert!(e.to_string().contains("update Jouleon"), "{e}");

@@ -382,7 +382,7 @@ pub fn evaluate_with(project: &Project, simulation: &Simulation) -> Result<Proje
     .map(|e| e.result)
 }
 
-fn run(
+pub(crate) fn run(
     project: &Project,
     components: &Library,
     simulation: &Simulation,
@@ -801,7 +801,7 @@ fn placement<'a>(
 }
 
 /// Library MOSFET of a `mosfet` placement.
-fn library_mosfet(
+pub(crate) fn library_mosfet(
     project: &Project,
     components: &Library,
     role: &str,
@@ -838,7 +838,10 @@ fn library_igbt(
 }
 
 /// Junction-to-case model: the project override, or else the library model.
-fn junction_case(over: &Option<JunctionCase>, library: &Foster) -> Result<Foster, IoError> {
+pub(crate) fn junction_case(
+    over: &Option<JunctionCase>,
+    library: &Foster,
+) -> Result<Foster, IoError> {
     match over {
         None => Ok(library.clone()),
         Some(JunctionCase::Foster(f)) => Ok(f.clone()),
@@ -847,17 +850,17 @@ fn junction_case(over: &Option<JunctionCase>, library: &Foster) -> Result<Foster
 }
 
 /// Thermal setup of a buck / half bridge.
-enum MosfetThermal {
+pub(crate) enum MosfetThermal {
     /// R_th,ja in K/W of (high side, low side).
     PerDevice((f64, f64)),
     /// Both switches on one heat sink (device 0 high side, 1 low side).
     Shared(SharedHeatsink),
 }
 
-type MosfetPair = (Switch, Switch, MosfetThermal, f64);
+pub(crate) type MosfetPair = (Switch, Switch, MosfetThermal, f64);
 
 /// Both MOSFETs of a buck / half bridge with their thermal setup and T_a in °C.
-fn mosfet_pair(
+pub(crate) fn mosfet_pair(
     project: &Project,
     components: &Library,
     high_side: &str,
@@ -922,7 +925,7 @@ fn mosfet_pair(
     Ok((hs, ls, MosfetThermal::PerDevice(r), *t_ambient))
 }
 
-type B6Setup = (IgbtParams, DiodeParams, SharedHeatsink, f64);
+pub(crate) type B6Setup = (IgbtParams, DiodeParams, SharedHeatsink, f64);
 
 /// The 12 library records of a B6 study, IGBTs then diodes, with their placement ids, and the
 /// core parameters of the (identical) IGBT and diode.
@@ -974,7 +977,7 @@ fn b6_library_z(k: usize, r: &IgbtRecord) -> &Foster {
 }
 
 /// Device parameters and the 12-device heat sink of a B6 study.
-fn b6_setup(
+pub(crate) fn b6_setup(
     project: &Project,
     components: &Library,
     igbts: &[String; 6],

@@ -58,6 +58,8 @@ pub fn buck() -> Project {
             inductor: None,
         },
         simulation: jouleon_io::Simulation::default(),
+        load_profile: None,
+        optimizer: None,
     }
 }
 
@@ -83,6 +85,8 @@ pub fn half_bridge() -> Project {
             low_side: "low_side".into(),
         },
         simulation: jouleon_io::Simulation::default(),
+        load_profile: None,
+        optimizer: None,
     }
 }
 
@@ -134,6 +138,8 @@ pub fn b6() -> Project {
             diodes,
         },
         simulation: jouleon_io::Simulation::default(),
+        load_profile: None,
+        optimizer: None,
     }
 }
 

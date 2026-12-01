@@ -66,6 +66,7 @@ fn table_inductor() -> Inductor {
             r_th: 15.0,
             reference: ThermalReference::Ambient,
         },
+        design: None,
     }
 }
 
@@ -175,7 +176,7 @@ fn expected_shooting() -> Project {
 
 #[test]
 fn stored_v5_files_open_and_round_trip_losslessly() {
-    assert_eq!(FORMAT_VERSION, 7);
+    assert_eq!(FORMAT_VERSION, 8);
     for (text, expected) in [
         (V5_TABLE, expected_table()),
         (V5_HEATSINK, expected_heatsink()),
@@ -186,10 +187,10 @@ fn stored_v5_files_open_and_round_trip_losslessly() {
         let s = p.to_json().unwrap();
         // Same JSON values as the stored file (number formatting may differ), and writing
         // again gives the identical text.
-        // (apart from the version: v5 → v6 → v7 adds only optional keys).
+        // (apart from the version: v5 → v6 → v7 → v8 adds only optional keys).
         let mut a: Value = serde_json::from_str(text).unwrap();
         assert_eq!(a["format_version"], 5);
-        a["format_version"] = 7.into();
+        a["format_version"] = 8.into();
         let b: Value = serde_json::from_str(&s).unwrap();
         assert_eq!(a, b);
         let q = Project::from_json(&s).unwrap();

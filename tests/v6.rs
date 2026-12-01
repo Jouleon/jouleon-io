@@ -23,7 +23,7 @@ const V5_TABLE: &str = include_str!("data/v5_buck_inductor_table.jouleon");
 
 #[test]
 fn stored_v6_file_round_trips() {
-    assert_eq!(FORMAT_VERSION, 7);
+    assert_eq!(FORMAT_VERSION, 8);
     let p = Project::from_json(V6_L_FIT).unwrap();
     let Study::Buck {
         operating_point: op,

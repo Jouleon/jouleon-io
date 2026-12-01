@@ -1,5 +1,5 @@
-//! Golden files: one stored project per format version 1 to 7 (`tests/golden/vN.jouleon`),
-//! each loaded, migrated to the current version and evaluated (V1-IO-01).
+//! Golden files: one stored project per format version 1 to 8 (`tests/golden/vN.jouleon`),
+//! each loaded, migrated to the current version and evaluated (V1-IO-01, V20-IO-02).
 //!
 //! All seven files describe the same study, the inputs of the reference case
 //! `tests/reference/topology/buck-48v-12v-20a-si` (buck 48 V → 12 V, 20 A, ΔI = 4 A, 200 kHz,
@@ -17,7 +17,7 @@ use jouleon_library::datasheet::LibraryRecord;
 use jouleon_library::Library;
 use serde_json::{json, Value};
 
-const GOLDEN: [(u32, &str); 7] = [
+const GOLDEN: [(u32, &str); 8] = [
     (1, include_str!("golden/v1.jouleon")),
     (2, include_str!("golden/v2.jouleon")),
     (3, include_str!("golden/v3.jouleon")),
@@ -25,8 +25,18 @@ const GOLDEN: [(u32, &str); 7] = [
     (5, include_str!("golden/v5.jouleon")),
     (6, include_str!("golden/v6.jouleon")),
     (7, include_str!("golden/v7.jouleon")),
+    (8, include_str!("golden/v8.jouleon")),
 ];
 const V7: &str = include_str!("golden/v7.jouleon");
+const V8: &str = include_str!("golden/v8.jouleon");
+
+/// `text` with its `"format_version": 7` replaced by 8: the migration v7 → v8 changes nothing
+/// else.
+fn as_v8(text: &str) -> String {
+    let s = text.replacen("\"format_version\": 7,", "\"format_version\": 8,", 1);
+    assert_ne!(s, text);
+    s
+}
 const CASE: &str = include_str!("../../../tests/reference/topology/buck-48v-12v-20a-si/case.json");
 const EXAMPLE: &str = include_str!("../../../examples/projects/user-component.jouleon");
 
@@ -65,7 +75,7 @@ fn check_reference_case(r: &ProjectResult, file: &str) {
 
 #[test]
 fn golden_files_have_their_version() {
-    assert_eq!(FORMAT_VERSION, 7);
+    assert_eq!(FORMAT_VERSION, 8);
     for (version, text) in GOLDEN {
         let v: Value = serde_json::from_str(text).unwrap();
         assert_eq!(v["format_version"], version);
@@ -83,10 +93,10 @@ fn every_golden_file_loads_migrates_and_evaluates_to_the_reference_case() {
         assert_eq!(r.devices[1].part, "low_side");
         check_reference_case(&r, &file);
 
-        // Migrated to the current version: written as version 7, read back equal, and
+        // Migrated to the current version: written as version 8, read back equal, and
         // written again byte for byte.
         let s = doc.to_json().unwrap();
-        assert!(s.starts_with("{\n  \"format_version\": 7,"), "{file}");
+        assert!(s.starts_with("{\n  \"format_version\": 8,"), "{file}");
         let again = ProjectDocument::from_json(&s).unwrap();
         assert_eq!(again, doc, "{file}");
         assert_eq!(again.to_json().unwrap(), s, "{file}");
@@ -150,7 +160,16 @@ fn v1_to_v5_give_identical_projects_and_v6_the_same_losses() {
 #[test]
 fn v7_round_trip_is_byte_stable() {
     let doc = ProjectDocument::from_json(V7).unwrap();
-    assert_eq!(doc.to_json().unwrap(), V7);
+    assert_eq!(doc.to_json().unwrap(), as_v8(V7));
+    // The v8 golden file is the v7 one plus a load profile and optimizer settings: written
+    // back byte for byte, and without the two sections it is the migrated v7 document.
+    let v8 = ProjectDocument::from_json(V8).unwrap();
+    assert_eq!(v8.to_json().unwrap(), V8);
+    assert!(v8.project.load_profile.is_some() && v8.project.optimizer.is_some());
+    let mut stripped = v8.clone();
+    stripped.project.load_profile = None;
+    stripped.project.optimizer = None;
+    assert_eq!(stripped, doc);
     // Every element of the embedded records survives: the MOSFET copy equals the built-in
     // part apart from id, description and source note; the IGBT copy keeps its source.
     let mut builtin = jouleon_library::find("example-si-100v").unwrap();
@@ -178,8 +197,8 @@ fn v7_with_embedded_part_gives_the_losses_of_the_builtin_part() {
 #[test]
 fn example_user_component_evaluates_like_the_builtin_part() {
     let doc = ProjectDocument::from_json(EXAMPLE).unwrap();
-    // The file is in the canonical current format.
-    assert_eq!(doc.to_json().unwrap(), EXAMPLE);
+    // The file is in the canonical format of version 7 (written as 8, nothing else changes).
+    assert_eq!(doc.to_json().unwrap(), as_v8(EXAMPLE));
     // The embedded part is a generic example part (named and sourced as such).
     assert_eq!(doc.components.parts.len(), 1);
     let part = &doc.components.parts[0];
@@ -224,9 +243,9 @@ fn project_from_json_refuses_to_drop_embedded_components() {
 
 #[test]
 fn newer_version_is_a_typed_error() {
-    for v in [8_u64, 1000] {
-        let text = V7.replacen(
-            "\"format_version\": 7,",
+    for v in [9_u64, 1000] {
+        let text = V8.replacen(
+            "\"format_version\": 8,",
             &format!("\"format_version\": {v},"),
             1,
         );

@@ -1,0 +1,217 @@
+{
+  "format_version": 8,
+  "name": "Buck 48→12 V, 20 A (reference case buck-48v-12v-20a-si)",
+  "units": "si",
+  "parts": [
+    {
+      "id": "high_side",
+      "library_id": "example-embedded-si-100v",
+      "kind": "mosfet"
+    },
+    {
+      "id": "low_side",
+      "library_id": "example-embedded-si-100v",
+      "kind": "mosfet"
+    }
+  ],
+  "thermal": {
+    "type": "per_device",
+    "t_ambient": 40.0,
+    "devices": [
+      {
+        "part": "high_side",
+        "r_case_ambient": 2.0
+      },
+      {
+        "part": "low_side",
+        "r_case_ambient": 2.0
+      }
+    ]
+  },
+  "study": {
+    "type": "buck",
+    "operating_point": {
+      "v_in": 48.0,
+      "v_out": 12.0,
+      "i_out": 20.0,
+      "i_ripple": 4.0,
+      "f_sw": 200000.0
+    },
+    "high_side": "high_side",
+    "low_side": "low_side"
+  },
+  "simulation": {
+    "mode": "analytic"
+  },
+  "load_profile": {
+    "channels": [
+      "load_current",
+      "ambient_temperature"
+    ],
+    "time": [
+      0.0,
+      60.0,
+      120.0,
+      180.0
+    ],
+    "values": [
+      [
+        20.0,
+        40.0
+      ],
+      [
+        10.0,
+        40.0
+      ],
+      [
+        25.0,
+        45.0
+      ],
+      [
+        20.0,
+        40.0
+      ]
+    ],
+    "interpolation": "linear",
+    "repeat": 2,
+    "h_max": 0.5,
+    "record_every": 4
+  },
+  "optimizer": {
+    "parameters": [
+      {
+        "parameter": "switching_frequency",
+        "lower": 100000.0,
+        "upper": 400000.0
+      }
+    ],
+    "objective": "total_loss",
+    "constraints": {
+      "t_j_max": 125.0
+    },
+    "method": "golden_section",
+    "x_tol": 0.0001,
+    "max_evaluations": 200
+  },
+  "components": {
+    "parts": [
+      {
+        "id": "example-embedded-si-100v",
+        "description": "Generic 100 V silicon MOSFET embedded in the project (example values, a copy of the built-in example-si-100v)",
+        "technology": "Si MOSFET",
+        "v_ds_max": 100.0,
+        "electrical": {
+          "r_ds_on_25": 0.004,
+          "r_ds_on_tc": 0.007,
+          "e_on_ref": 0.00006,
+          "e_off_ref": 0.00004,
+          "i_ref": 50.0,
+          "v_ref": 50.0
+        },
+        "z_th_jc": {
+          "elements": [
+            {
+              "r": 0.15,
+              "tau": 0.0002
+            },
+            {
+              "r": 0.35,
+              "tau": 0.005
+            }
+          ]
+        },
+        "source": {
+          "kind": "example",
+          "note": "Illustrative values for demos and tests; not taken from any datasheet. Same values as the built-in example-si-100v."
+        }
+      }
+    ],
+    "igbts": [
+      {
+        "id": "example-embedded-igbt-1200v",
+        "description": "Generic 1200 V / 150 A IGBT module position embedded in the project (example values, a copy of the built-in example-igbt-1200v; not used by the study)",
+        "technology": "Si IGBT",
+        "package": "module",
+        "v_ces_max": 1200.0,
+        "i_c_nom": 150.0,
+        "igbt": {
+          "on_state": {
+            "t_j_ref": 125.0,
+            "v_0_ref": 0.8,
+            "v_0_tc": 0.0,
+            "r_ref": 0.008,
+            "r_tc": 0.0
+          },
+          "switching": {
+            "e_on_ref": 0.006,
+            "e_off_ref": 0.008,
+            "scaling": {
+              "i_ref": 150.0,
+              "v_ref": 600.0,
+              "t_j_ref": 125.0,
+              "k_i": 1.0,
+              "k_v": 1.0,
+              "tc_e": 0.0
+            }
+          },
+          "z_th_jc": {
+            "elements": [
+              {
+                "r": 0.02,
+                "tau": 0.001
+              },
+              {
+                "r": 0.06,
+                "tau": 0.02
+              },
+              {
+                "r": 0.04,
+                "tau": 0.1
+              }
+            ]
+          }
+        },
+        "diode": {
+          "on_state": {
+            "t_j_ref": 125.0,
+            "v_0_ref": 0.9,
+            "v_0_tc": 0.0,
+            "r_ref": 0.006,
+            "r_tc": 0.0
+          },
+          "recovery": {
+            "e_rec_ref": 0.004,
+            "scaling": {
+              "i_ref": 150.0,
+              "v_ref": 600.0,
+              "t_j_ref": 125.0,
+              "k_i": 1.0,
+              "k_v": 1.0,
+              "tc_e": 0.0
+            }
+          },
+          "z_th_jc": {
+            "elements": [
+              {
+                "r": 0.04,
+                "tau": 0.001
+              },
+              {
+                "r": 0.1,
+                "tau": 0.02
+              },
+              {
+                "r": 0.06,
+                "tau": 0.1
+              }
+            ]
+          }
+        },
+        "source": {
+          "kind": "example",
+          "note": "Illustrative values for demos and tests; not taken from any datasheet."
+        }
+      }
+    ]
+  }
+}
