@@ -1,0 +1,286 @@
+//! Numeric symbol parameters by key, for the parameter sweep of an own-circuit project
+//! ([`crate::CircuitSweep`]). The keys are those of the schematic editor's flat parameter
+//! list (`jouleon-ffi` `schematic_param_defs`): e.g. `r` of a resistor, `value` of a DC
+//! source, `f_sw` / `duty` of a gate. Every value is SI. Data mapping only.
+
+use jouleon_core::circuit::{Pwm, Waveform};
+
+use super::{Symbol, SymbolData};
+
+const GATE: [&str; 4] = ["f_sw", "duty", "phase", "t_dead"];
+const SINE: [&str; 3] = ["sine_amplitude", "sine_f_m", "sine_angle"];
+
+fn waveform_keys(w: &Waveform) -> Vec<&'static str> {
+    match w {
+        Waveform::Dc { .. } => vec!["value"],
+        Waveform::Step { .. } => vec!["v0", "v1", "t0"],
+        Waveform::Pulse { .. } => vec!["v_low", "v_high", "delay", "width", "period"],
+        Waveform::Sine { .. } => vec!["offset", "amplitude", "f", "phase"],
+        _ => Vec::new(),
+    }
+}
+
+fn gate_keys(g: &Pwm) -> Vec<&'static str> {
+    let sine = g.sine.is_some();
+    GATE.into_iter()
+        .chain(SINE.into_iter().filter(|_| sine))
+        .collect()
+}
+
+/// Keys of the numeric parameters of `symbol` that [`set_symbol_parameter`] can set, in the
+/// editor's order. A diode, MOSFET or IGBT symbol with a library part ([`Symbol::part`]) has
+/// no on-state keys (`r_on`, `v_f0`, `v_ce0`, `body_*`, `diode_*`): the part's model sets
+/// them. Ground, net label, probe and piecewise-linear sources have none.
+pub fn symbol_parameters(symbol: &Symbol) -> Vec<&'static str> {
+    let part = symbol.part.is_some();
+    let on = |keys: &[&'static str]| -> Vec<&'static str> {
+        if part {
+            Vec::new()
+        } else {
+            keys.to_vec()
+        }
+    };
+    match &symbol.data {
+        SymbolData::Resistor { .. } => vec!["r"],
+        SymbolData::Capacitor { .. } => vec!["c", "v0"],
+        SymbolData::Inductor { .. } => vec!["l", "i0"],
+        SymbolData::VoltageSource { waveform } | SymbolData::CurrentSource { waveform } => {
+            waveform_keys(waveform)
+        }
+        SymbolData::Switch { gate, .. } => ["r_on", "r_off"]
+            .into_iter()
+            .chain(gate_keys(gate))
+            .collect(),
+        SymbolData::Diode { .. } => {
+            let mut v = on(&["r_on"]);
+            v.push("r_off");
+            v.extend(on(&["v_f0"]));
+            v
+        }
+        SymbolData::Mosfet {
+            gate, body_diode, ..
+        } => {
+            let mut v = on(&["r_on"]);
+            v.push("r_off");
+            v.extend(gate_keys(gate));
+            if body_diode.is_some() {
+                v.extend(on(&["body_r_on", "body_v_f0"]));
+            }
+            v
+        }
+        SymbolData::Igbt { gate, diode, .. } => {
+            let mut v = on(&["r_on"]);
+            v.push("r_off");
+            v.extend(on(&["v_ce0"]));
+            v.extend(gate_keys(gate));
+            if diode.is_some() {
+                v.extend(on(&["diode_r_on", "diode_v_f0"]));
+            }
+            v
+        }
+        SymbolData::Ground | SymbolData::NetLabel { .. } | SymbolData::Probe => Vec::new(),
+    }
+}
+
+fn gate_field<'a>(g: &'a mut Pwm, key: &str) -> Option<&'a mut f64> {
+    Some(match key {
+        "f_sw" => &mut g.f_sw,
+        "duty" => &mut g.duty,
+        "phase" => &mut g.phase,
+        "t_dead" => &mut g.t_dead,
+        "sine_amplitude" => &mut g.sine.as_mut()?.amplitude,
+        "sine_f_m" => &mut g.sine.as_mut()?.f_m,
+        "sine_angle" => &mut g.sine.as_mut()?.angle,
+        _ => return None,
+    })
+}
+
+fn waveform_field<'a>(w: &'a mut Waveform, key: &str) -> Option<&'a mut f64> {
+    Some(match (w, key) {
+        (Waveform::Dc { value }, "value") => value,
+        (Waveform::Step { v0, .. }, "v0") => v0,
+        (Waveform::Step { v1, .. }, "v1") => v1,
+        (Waveform::Step { t0, .. }, "t0") => t0,
+        (Waveform::Pulse { v_low, .. }, "v_low") => v_low,
+        (Waveform::Pulse { v_high, .. }, "v_high") => v_high,
+        (Waveform::Pulse { delay, .. }, "delay") => delay,
+        (Waveform::Pulse { width, .. }, "width") => width,
+        (Waveform::Pulse { period, .. }, "period") => period,
+        (Waveform::Sine { offset, .. }, "offset") => offset,
+        (Waveform::Sine { amplitude, .. }, "amplitude") => amplitude,
+        (Waveform::Sine { f, .. }, "f") => f,
+        (Waveform::Sine { phase, .. }, "phase") => phase,
+        _ => return None,
+    })
+}
+
+fn field<'a>(data: &'a mut SymbolData, key: &str) -> Option<&'a mut f64> {
+    match data {
+        SymbolData::Resistor { r } => (key == "r").then_some(r),
+        SymbolData::Capacitor { c, v0 } => match key {
+            "c" => Some(c),
+            "v0" => Some(v0),
+            _ => None,
+        },
+        SymbolData::Inductor { l, i0 } => match key {
+            "l" => Some(l),
+            "i0" => Some(i0),
+            _ => None,
+        },
+        SymbolData::VoltageSource { waveform } | SymbolData::CurrentSource { waveform } => {
+            waveform_field(waveform, key)
+        }
+        SymbolData::Switch { r_on, r_off, gate } => match key {
+            "r_on" => Some(r_on),
+            "r_off" => Some(r_off),
+            _ => gate_field(gate, key),
+        },
+        SymbolData::Diode { r_on, r_off, v_f0 } => match key {
+            "r_on" => Some(r_on),
+            "r_off" => Some(r_off),
+            "v_f0" => Some(v_f0),
+            _ => None,
+        },
+        SymbolData::Mosfet {
+            r_on,
+            r_off,
+            gate,
+            body_diode,
+        } => match key {
+            "r_on" => Some(r_on),
+            "r_off" => Some(r_off),
+            "body_r_on" => body_diode.as_mut().map(|d| &mut d.r_on),
+            "body_v_f0" => body_diode.as_mut().map(|d| &mut d.v_f0),
+            _ => gate_field(gate, key),
+        },
+        SymbolData::Igbt {
+            r_on,
+            r_off,
+            v_ce0,
+            gate,
+            diode,
+        } => match key {
+            "r_on" => Some(r_on),
+            "r_off" => Some(r_off),
+            "v_ce0" => Some(v_ce0),
+            "diode_r_on" => diode.as_mut().map(|d| &mut d.r_on),
+            "diode_v_f0" => diode.as_mut().map(|d| &mut d.v_f0),
+            _ => gate_field(gate, key),
+        },
+        SymbolData::Ground | SymbolData::NetLabel { .. } | SymbolData::Probe => None,
+    }
+}
+
+/// Sets the numeric parameter `key` (one of [`symbol_parameters`]) of `symbol` to `value`
+/// (SI unit of the key, finite). Ranges are checked when the circuit is built
+/// ([`super::Schematic::validate`]).
+///
+/// Errors: a message naming the symbol for a key the symbol does not have (or that its
+/// library part sets) or a non-finite value.
+pub fn set_symbol_parameter(symbol: &mut Symbol, key: &str, value: f64) -> Result<(), String> {
+    if !value.is_finite() {
+        return Err(format!("{}.{key} = {value} is not finite", symbol.label()));
+    }
+    if !symbol_parameters(symbol).contains(&key) {
+        return Err(format!(
+            "{} has no parameter \"{key}\" to set (parameters: {})",
+            symbol.label(),
+            symbol_parameters(symbol).join(", ")
+        ));
+    }
+    let label = symbol.label();
+    let f = field(&mut symbol.data, key)
+        .ok_or_else(|| format!("{label} has no parameter \"{key}\""))?;
+    *f = value;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schematic::{AntiparallelDiode, GridPoint, Rotation};
+
+    fn sym(data: SymbolData) -> Symbol {
+        Symbol {
+            name: "X1".into(),
+            data,
+            position: GridPoint::new(0, 0),
+            rotation: Rotation::R0,
+            mirror: false,
+            part: None,
+        }
+    }
+
+    #[test]
+    fn every_listed_key_can_be_set() {
+        let gate = Pwm::new(100e3, 0.5);
+        let d = Some(AntiparallelDiode {
+            r_on: 0.01,
+            v_f0: 0.7,
+        });
+        let all = [
+            SymbolData::Resistor { r: 1.0 },
+            SymbolData::Capacitor { c: 1e-6, v0: 0.0 },
+            SymbolData::Inductor { l: 1e-6, i0: 0.0 },
+            SymbolData::VoltageSource {
+                waveform: Waveform::Dc { value: 1.0 },
+            },
+            SymbolData::CurrentSource {
+                waveform: Waveform::Sine {
+                    offset: 0.0,
+                    amplitude: 1.0,
+                    f: 50.0,
+                    phase: 0.0,
+                },
+            },
+            SymbolData::Switch {
+                r_on: 0.0,
+                r_off: 1e9,
+                gate: gate.clone(),
+            },
+            SymbolData::Diode {
+                r_on: 0.0,
+                r_off: 1e9,
+                v_f0: 0.7,
+            },
+            SymbolData::Mosfet {
+                r_on: 0.0,
+                r_off: 1e9,
+                gate: gate.clone(),
+                body_diode: d.clone(),
+            },
+            SymbolData::Igbt {
+                r_on: 0.0,
+                r_off: 1e9,
+                v_ce0: 1.0,
+                gate,
+                diode: d,
+            },
+        ];
+        for data in all {
+            let mut s = sym(data);
+            for key in symbol_parameters(&s) {
+                set_symbol_parameter(&mut s, key, 0.123).unwrap();
+                let v = field(&mut s.data, key).unwrap();
+                assert_eq!(*v, 0.123, "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_key_and_part_owned_keys_are_rejected() {
+        let mut s = sym(SymbolData::Resistor { r: 1.0 });
+        assert!(set_symbol_parameter(&mut s, "c", 1.0).is_err());
+        assert!(set_symbol_parameter(&mut s, "r", f64::NAN).is_err());
+        let mut m = sym(SymbolData::Mosfet {
+            r_on: 0.01,
+            r_off: 1e9,
+            gate: Pwm::new(1e3, 0.5),
+            body_diode: None,
+        });
+        m.part = Some("M1".into());
+        assert!(set_symbol_parameter(&mut m, "r_on", 1.0).is_err());
+        set_symbol_parameter(&mut m, "f_sw", 2e3).unwrap();
+        assert!(!symbol_parameters(&m).contains(&"body_r_on"));
+    }
+}

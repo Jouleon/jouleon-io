@@ -44,12 +44,13 @@ fn no_observer() -> impl FnMut(Progress) -> Control {
 }
 
 #[test]
-fn stored_v9_circuit_project_round_trips_byte_identically() {
-    assert_eq!(FORMAT_VERSION, 9);
+fn stored_v9_circuit_project_migrates_to_v10_unchanged() {
+    assert_eq!(FORMAT_VERSION, 10);
     let doc = ProjectDocument::from_json(V9_CIRCUIT).unwrap();
     let Study::Circuit {
         schematic,
         analysis,
+        ..
     } = &doc.project.study
     else {
         panic!("not a circuit study: {:?}", doc.project.study)
@@ -57,7 +58,11 @@ fn stored_v9_circuit_project_round_trips_byte_identically() {
     assert_eq!(analysis, &rc_analysis());
     assert_eq!(schematic.symbols.len(), rc_schematic().symbols.len());
     assert!(doc.project.parts.is_empty());
-    assert_eq!(doc.to_json().unwrap(), V9_CIRCUIT);
+    // Migration v9 → v10 changes nothing but the version.
+    assert_eq!(
+        doc.to_json().unwrap(),
+        V9_CIRCUIT.replacen("\"format_version\": 9,", "\"format_version\": 10,", 1)
+    );
     // The embedded schematic is the schematic file's data: written out as a `*.jsch.json`
     // file it reads back equal.
     assert_eq!(
@@ -77,9 +82,11 @@ fn circuit_project_built_in_code_round_trips() {
             dc_start: true,
             ..rc_analysis()
         },
+        junction_temperature: None,
+        sweep: None,
     };
     let s = p.to_json().unwrap();
-    assert!(s.starts_with("{\n  \"format_version\": 9,"));
+    assert!(s.starts_with("{\n  \"format_version\": 10,"));
     let q = Project::from_json(&s).unwrap();
     assert_eq!(q, p);
     assert_eq!(q.to_json().unwrap(), s);
@@ -115,6 +122,7 @@ fn rc_step_average_powers_match_the_closed_form() {
     let Study::Circuit {
         schematic,
         analysis,
+        ..
     } = &p.study
     else {
         unreachable!()

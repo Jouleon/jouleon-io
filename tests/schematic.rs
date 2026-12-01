@@ -111,6 +111,7 @@ fn pin_positions_for_all_rotations_and_mirror() {
             position: p(10, 20),
             rotation,
             mirror,
+            part: None,
         };
         assert_eq!(s.pins(), want.to_vec(), "{rotation:?} mirror {mirror}");
     }
@@ -146,6 +147,7 @@ fn sym(name: &str, data: SymbolData, x: i32, y: i32) -> Symbol {
         position: p(x, y),
         rotation: Rotation::R0,
         mirror: false,
+        part: None,
     }
 }
 

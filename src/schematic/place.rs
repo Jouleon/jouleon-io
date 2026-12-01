@@ -163,6 +163,7 @@ pub(super) fn from_circuit(circuit: &Circuit, title: &str) -> Result<Schematic, 
             position: GridPoint::new(x, ROW),
             rotation,
             mirror: false,
+            part: None,
         });
         // Top pin (never ground: a ≠ b) straight up to its bus.
         wires.push(Wire {
@@ -176,6 +177,7 @@ pub(super) fn from_circuit(circuit: &Circuit, title: &str) -> Result<Schematic, 
                 position: GridPoint::new(x, ROW + 2),
                 rotation: Rotation::R0,
                 mirror: false,
+                part: None,
             });
         } else {
             // Down, one column right, then up to the bus: never through the top pin.
@@ -216,6 +218,7 @@ pub(super) fn from_circuit(circuit: &Circuit, title: &str) -> Result<Schematic, 
             position: GridPoint::new(start, y),
             rotation: Rotation::R0,
             mirror: false,
+            part: None,
         });
     }
     symbols.extend(extra);
