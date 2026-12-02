@@ -68,6 +68,7 @@ impl ProjectV4 {
                     high_side,
                     low_side,
                     inductor: None,
+                    schematic: None,
                 },
                 StudyV4::HalfBridge {
                     operating_point,
@@ -77,6 +78,7 @@ impl ProjectV4 {
                     operating_point,
                     high_side,
                     low_side,
+                    schematic: None,
                 },
                 StudyV4::B6 {
                     operating_point,
@@ -86,6 +88,7 @@ impl ProjectV4 {
                     operating_point,
                     igbts,
                     diodes,
+                    schematic: None,
                 },
             },
             simulation: self.simulation,

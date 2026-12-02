@@ -15,15 +15,20 @@
 //! network (its thermal path is one-way in mode 1 as well) and is not evaluated here.
 
 use jouleon_core::circuit::Control;
-use jouleon_core::losses::{DiodeParams, IgbtParams, MosfetParams};
+use jouleon_core::losses::{DiodeParams, IgbtParams, Losses, MosfetParams};
 use jouleon_core::mission::{
     simulate_mission_observed, Ambient, Interpolation, LoadProfile, MissionOptions,
     MissionProgress, MissionResult,
 };
 use jouleon_core::thermal::{Foster, ThermalNetwork, ThermalScheme, ThermalTransient};
+use jouleon_core::topology::BoostRectifier;
 use serde::{Deserialize, Serialize};
 
-use crate::evaluate::{b6_setup, junction_case, mosfet_pair, MosfetThermal};
+use crate::evaluate::boost::parts as boost_parts;
+use crate::evaluate::{
+    b6_setup, full_bridge_parts, full_bridge_thermal, junction_case, mosfet_pair,
+    two_device_thermal, FullBridgeParts, FullBridgeThermal, MosfetThermal,
+};
 use crate::{
     set_parameter, IoError, Project, ProjectDocument, ProjectParameter, Study, ThermalSetup,
 };
@@ -335,7 +340,7 @@ pub fn load_profile_csv(profile: &ProjectLoadProfile) -> String {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MissionEvaluation {
     /// [`crate::PartRef::id`] of each heat source of the result, in study order (buck / half
-    /// bridge: high side, low side; B6: six IGBTs, then six diodes).
+    /// bridge and boost: high side, low side; B6: six IGBTs, then six diodes).
     pub devices: Vec<String>,
     /// The core's mission result (junction temperatures in °C, losses in W, energies in J,
     /// rainflow cycles; series indexed like `devices`).
@@ -345,7 +350,18 @@ pub struct MissionEvaluation {
 /// Device parameters of the loss function.
 enum Devices {
     Mosfets(MosfetParams, MosfetParams),
+    Boost(BoostRectifier, MosfetParams),
     B6(IgbtParams, DiodeParams),
+    /// Flyback switch and rectifier (a MOSFET rectifier as its diode equivalent).
+    Flyback(MosfetParams, DiodeParams),
+    /// Push-pull switches a, b and rectifiers a, b.
+    PushPull([MosfetParams; 2], [DiodeParams; 2]),
+    /// Full bridge: primary switches and rectifiers (`evaluate::full_bridge_parts`).
+    FullBridge(Box<FullBridgeParts>),
+    /// The eight DAB switches in core position order.
+    Dab(Vec<MosfetParams>),
+    /// The eight resonant-converter switches in core position order.
+    Resonant(Vec<MosfetParams>),
 }
 
 /// [`evaluate_mission_observed`] without an observer.
@@ -428,6 +444,33 @@ pub fn evaluate_mission_observed(
                 model,
             )
         }
+        Study::Boost {
+            high_side,
+            low_side,
+            ..
+        } => {
+            let p = boost_parts(project, &doc.components, high_side, low_side)?;
+            let (setup, _) = two_device_thermal(
+                project,
+                (high_side, &p.z_rectifier),
+                (low_side, &p.z_low_side),
+            )?;
+            let model = match setup {
+                MosfetThermal::Shared(sink) => {
+                    ThermalTransient::shared_heatsink(&sink, c_sink, ThermalScheme::Exponential)
+                        .map_err(calc)?
+                }
+                MosfetThermal::PerDevice(_) => per_device_model(
+                    project,
+                    &[(high_side, &p.z_rectifier), (low_side, &p.z_low_side)],
+                )?,
+            };
+            (
+                Devices::Boost(p.rectifier, p.low_side),
+                vec![high_side.clone(), low_side.clone()],
+                model,
+            )
+        }
         Study::B6 { igbts, diodes, .. } => {
             let (igbt, diode, sink, _) = b6_setup(project, &doc.components, igbts, diodes)?;
             let model =
@@ -435,6 +478,89 @@ pub fn evaluate_mission_observed(
                     .map_err(calc)?;
             let ids = igbts.iter().chain(diodes.iter()).cloned().collect();
             (Devices::B6(igbt, diode), ids, model)
+        }
+        Study::Flyback {
+            switch, rectifier, ..
+        } => {
+            let (s, r, placed) =
+                crate::isolated::flyback_parts(project, &doc.components, switch, rectifier)?;
+            let model = placed_model(project, &placed, c_sink)?;
+            let ids = placed.iter().map(|p| p.id.clone()).collect();
+            (Devices::Flyback(s, r), ids, model)
+        }
+        Study::PushPull {
+            switches,
+            rectifier,
+            ..
+        } => {
+            let (s, r, placed) =
+                crate::isolated::push_pull_parts(project, &doc.components, switches, rectifier)?;
+            let model = placed_model(project, &placed, c_sink)?;
+            let ids = placed.iter().map(|p| p.id.clone()).collect();
+            (Devices::PushPull(s, r), ids, model)
+        }
+        Study::FullBridge {
+            primary, rectifier, ..
+        } => {
+            let parts = full_bridge_parts(project, &doc.components, primary, rectifier)?;
+            let model = match full_bridge_thermal(project, &parts)?.0 {
+                FullBridgeThermal::Shared(sink) => {
+                    ThermalTransient::shared_heatsink(&sink, c_sink, ThermalScheme::Exponential)
+                        .map_err(calc)?
+                }
+                FullBridgeThermal::PerDevice(_) => {
+                    let list: Vec<(&String, &Foster)> = parts
+                        .ids
+                        .iter()
+                        .map(|(id, _)| id)
+                        .zip(&parts.z_th_jc)
+                        .collect();
+                    per_device_model(project, &list)?
+                }
+            };
+            let ids = parts.ids.iter().map(|(id, _)| id.clone()).collect();
+            (Devices::FullBridge(Box::new(parts)), ids, model)
+        }
+        Study::Dab {
+            primary, secondary, ..
+        } => {
+            let ids = crate::dab::dab_ids(primary, secondary);
+            let switches = crate::dab::dab_switches(project, &doc.components, &ids)?;
+            let model = match crate::dab::dab_thermal(project, &ids, &switches)?.0 {
+                crate::dab::DabThermal::Shared(sink) => {
+                    ThermalTransient::shared_heatsink(&sink, c_sink, ThermalScheme::Exponential)
+                        .map_err(calc)?
+                }
+                crate::dab::DabThermal::PerDevice(_) => {
+                    let parts: Vec<(&String, &Foster)> = ids
+                        .iter()
+                        .zip(switches.iter().map(|s| &s.z_th_jc))
+                        .collect();
+                    per_device_model(project, &parts)?
+                }
+            };
+            let params = switches.into_iter().map(|s| s.electrical).collect();
+            (Devices::Dab(params), ids, model)
+        }
+        Study::Cllc { .. } | Study::BidirectionalCll { .. } => {
+            let (_, ids) = crate::resonant::resonant_study(&project.study)
+                .ok_or_else(|| IoError::Invalid("not a resonant study".into()))?;
+            let switches = crate::resonant::resonant_switches(project, &doc.components, &ids)?;
+            let model = match crate::resonant::resonant_thermal(project, &ids, &switches)?.0 {
+                crate::resonant::ResonantThermal::Shared(sink) => {
+                    ThermalTransient::shared_heatsink(&sink, c_sink, ThermalScheme::Exponential)
+                        .map_err(calc)?
+                }
+                crate::resonant::ResonantThermal::PerDevice(_) => {
+                    let parts: Vec<(&String, &Foster)> = ids
+                        .iter()
+                        .zip(switches.iter().map(|s| &s.z_th_jc))
+                        .collect();
+                    per_device_model(project, &parts)?
+                }
+            };
+            let params = switches.into_iter().map(|s| s.electrical).collect();
+            (Devices::Resonant(params), ids, model)
         }
         Study::Circuit { .. } => return Err(crate::evaluate::circuit_unsupported()),
     };
@@ -491,6 +617,17 @@ fn step_losses(project: &Project, devices: &Devices, t_j: &[f64]) -> Result<Vec<
             Ok(vec![l.high_side.losses.total(), l.low_side.losses.total()])
         }
         (
+            Study::Boost {
+                operating_point, ..
+            },
+            Devices::Boost(rectifier, low_side),
+        ) => {
+            let l = operating_point
+                .losses(rectifier, low_side, (t_j[0], t_j[1]))
+                .map_err(calc)?;
+            Ok(vec![l.high_side.total(), l.low_side.total()])
+        }
+        (
             Study::B6 {
                 operating_point, ..
             },
@@ -507,9 +644,116 @@ fn step_losses(project: &Project, devices: &Devices, t_j: &[f64]) -> Result<Vec<
                 l.map(|l| l.total()).map_err(calc)
             })
             .collect(),
+        (
+            Study::Flyback {
+                operating_point, ..
+            },
+            Devices::Flyback(s, r),
+        ) => {
+            let l = operating_point
+                .losses(s, r, (t_j[0], t_j[1]))
+                .map_err(calc)?;
+            // The clamp loss heats the clamp resistor, not a junction.
+            Ok(vec![l.switch.total(), l.rectifier.total()])
+        }
+        (
+            Study::PushPull {
+                operating_point, ..
+            },
+            Devices::PushPull(s, r),
+        ) => {
+            let l = operating_point
+                .losses(
+                    [&s[0], &s[1]],
+                    [&r[0], &r[1]],
+                    [t_j[0], t_j[1], t_j[2], t_j[3]],
+                )
+                .map_err(calc)?;
+            Ok(l.switches
+                .iter()
+                .chain(&l.rectifiers)
+                .map(|x| x.total())
+                .collect())
+        }
+        (
+            Study::FullBridge {
+                operating_point, ..
+            },
+            Devices::FullBridge(p),
+        ) => {
+            let t: [f64; 8] = t_j.try_into().map_err(|_| {
+                IoError::Invalid("full bridge: eight junction temperatures expected".into())
+            })?;
+            let l = operating_point
+                .losses(&p.primary, &p.rectifier, &t)
+                .map_err(calc)?;
+            Ok(l.devices().iter().map(Losses::total).collect())
+        }
+        (
+            Study::Dab {
+                operating_point, ..
+            },
+            Devices::Dab(switches),
+        ) => Ok(operating_point
+            .losses(switches, t_j)
+            .map_err(calc)?
+            .switch_totals()),
+        (Study::Cllc { .. } | Study::BidirectionalCll { .. }, Devices::Resonant(switches)) => {
+            let (op, _) = crate::resonant::resonant_study(&project.study)
+                .ok_or_else(|| IoError::Invalid("not a resonant study".into()))?;
+            Ok(op.losses(switches, t_j).map_err(calc)?.switch_totals())
+        }
         _ => Err(IoError::Invalid(
             "the study changed its topology during the mission".into(),
         )),
+    }
+}
+
+/// Transient model of the resolved devices of a flyback / push-pull study: a shared heat sink
+/// with exactly these devices, or per-device paths ([`per_device_model`]).
+fn placed_model(
+    project: &Project,
+    placed: &[crate::isolated::Placed],
+    c_sink: f64,
+) -> Result<ThermalTransient, IoError> {
+    let calc = IoError::Calculation;
+    match &project.thermal {
+        ThermalSetup::SharedHeatsink {
+            r_sink_ambient,
+            devices: mounts,
+            ..
+        } => {
+            if mounts.len() != placed.len() {
+                return Err(IoError::Unsupported(format!(
+                    "heat sink with {} devices: the study needs exactly its {} devices on it",
+                    mounts.len(),
+                    placed.len()
+                )));
+            }
+            let devices = placed
+                .iter()
+                .map(|p| {
+                    let m = mounts.iter().find(|m| m.part == p.id).ok_or_else(|| {
+                        IoError::Invalid(format!("part \"{}\" has no thermal entry", p.id))
+                    })?;
+                    Ok(jouleon_core::thermal::HeatsinkDevice {
+                        junction_case: junction_case(&m.junction_case, &p.z_th_jc)?,
+                        r_case_sink: m.r_case_sink,
+                    })
+                })
+                .collect::<Result<Vec<_>, IoError>>()?;
+            let sink = jouleon_core::thermal::SharedHeatsink {
+                devices,
+                r_sink_ambient: *r_sink_ambient,
+            };
+            ThermalTransient::shared_heatsink(&sink, c_sink, ThermalScheme::Exponential)
+                .map_err(calc)
+        }
+        ThermalSetup::PerDevice { .. } => {
+            let parts: Vec<(&String, &Foster)> =
+                placed.iter().map(|p| (&p.id, &p.z_th_jc)).collect();
+            per_device_model(project, &parts)
+        }
     }
 }
 

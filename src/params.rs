@@ -3,30 +3,33 @@
 //!
 //! [`ProjectParameter`] names one scalar input of a project (an operating-point value, the
 //! ambient temperature, a heat-sink resistance, an inductor turn count or air gap);
-//! [`set_parameter`] writes a value into a project. This is the one place that maps a
+//! [`set_parameter`] writes a value into a project. For the v2.3.0 templates (format v11) the
+//! mapping comes from the template registry ([`crate::TemplateParameter::parameter`]). This is the one place that maps a
 //! parameter to a project field: the app's sweep (`jouleon-ffi`), the AI tools, the optimizer
 //! ([`crate::optimize`]) and the load profiles ([`crate::evaluate_mission`]) all use it. It only
 //! stores the value; ranges are checked by `jouleon-core` when the project is evaluated.
 
 use serde::{Deserialize, Serialize};
 
-use crate::{IoError, Project, Study, ThermalSetup};
+use crate::{set_template_value, IoError, Project, Study, TemplateTopology, ThermalSetup};
 
 /// One scalar input of a project, in SI units (file name in snake case, e.g.
 /// `"switching_frequency"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectParameter {
-    /// Load current in A: buck `i_out`, half bridge `i_l_avg`, B6 `i_peak`.
+    /// Load current in A: buck, boost, full bridge, flyback and push-pull `i_out`, half
+    /// bridge `i_l_avg`, B6 `i_peak`.
     LoadCurrent,
     /// Switching frequency `f_sw` in Hz (all topologies).
     SwitchingFrequency,
-    /// Input / DC-link voltage in V: buck `v_in`, half bridge and B6 `v_dc`.
+    /// Input / DC-link voltage in V: `v_in` (buck and the v2.3.0 templates), half bridge and
+    /// B6 `v_dc`.
     InputVoltage,
-    /// Output voltage `v_out` in V (buck, half bridge).
+    /// Output voltage `v_out` in V (every template except B6).
     OutputVoltage,
-    /// Peak-to-peak ripple current `i_ripple` in A (buck, half bridge). For a buck it replaces
-    /// an inductance given instead (`l` is cleared).
+    /// Peak-to-peak ripple current `i_ripple` in A (buck, half bridge, boost, full bridge,
+    /// push-pull). For a buck it replaces an inductance given instead (`l` is cleared).
     RippleCurrent,
     /// Modulation index `m`, dimensionless (B6).
     ModulationIndex,
@@ -45,11 +48,25 @@ pub enum ProjectParameter {
     /// Air gap `study.inductor.design.gap` in m of a buck inductor with magnetics design
     /// inputs.
     AirGap,
+    /// Phase shift `phase_shift` in rad (DAB, since format version 11).
+    PhaseShift,
+    /// Transformer turns ratio `n` = N_p/N_s, dimensionless (isolated templates, since format
+    /// version 11).
+    TurnsRatio,
+    /// Series or leakage inductance in H referred to the primary (since format version 11):
+    /// DAB `l_s`, full bridge and flyback `l_lk`, CLLC `l_r1`, bidirectional CLL `l_s`.
+    SeriesInductance,
+    /// Magnetizing inductance in H referred to the primary (since format version 11):
+    /// flyback and CLLC `l_m`, bidirectional CLL `l_p`.
+    MagnetizingInductance,
+    /// Resonant capacitance in F on the primary side (since format version 11): CLLC `c_r1`,
+    /// bidirectional CLL `c_s`.
+    ResonantCapacitance,
 }
 
 impl ProjectParameter {
     /// Every parameter, in declaration order.
-    pub const ALL: [ProjectParameter; 12] = [
+    pub const ALL: [ProjectParameter; 17] = [
         ProjectParameter::LoadCurrent,
         ProjectParameter::SwitchingFrequency,
         ProjectParameter::InputVoltage,
@@ -62,6 +79,11 @@ impl ProjectParameter {
         ProjectParameter::SinkResistance,
         ProjectParameter::Turns,
         ProjectParameter::AirGap,
+        ProjectParameter::PhaseShift,
+        ProjectParameter::TurnsRatio,
+        ProjectParameter::SeriesInductance,
+        ProjectParameter::MagnetizingInductance,
+        ProjectParameter::ResonantCapacitance,
     ];
 
     /// The file name of the parameter (e.g. `"switching_frequency"`).
@@ -79,6 +101,11 @@ impl ProjectParameter {
             ProjectParameter::SinkResistance => "sink_resistance",
             ProjectParameter::Turns => "turns",
             ProjectParameter::AirGap => "air_gap",
+            ProjectParameter::PhaseShift => "phase_shift",
+            ProjectParameter::TurnsRatio => "turns_ratio",
+            ProjectParameter::SeriesInductance => "series_inductance",
+            ProjectParameter::MagnetizingInductance => "magnetizing_inductance",
+            ProjectParameter::ResonantCapacitance => "resonant_capacitance",
         }
     }
 
@@ -88,7 +115,7 @@ impl ProjectParameter {
     }
 
     /// SI unit symbol of the parameter: `"A"`, `"Hz"`, `"V"`, `"1"` (dimensionless and the
-    /// turn count), `"°C"`, `"H"`, `"K/W"`, `"m"`.
+    /// turn count), `"°C"`, `"H"`, `"K/W"`, `"m"`, `"rad"`, `"F"`.
     pub fn unit(self) -> &'static str {
         match self {
             ProjectParameter::LoadCurrent | ProjectParameter::RippleCurrent => "A",
@@ -96,9 +123,14 @@ impl ProjectParameter {
             ProjectParameter::InputVoltage | ProjectParameter::OutputVoltage => "V",
             ProjectParameter::ModulationIndex
             | ProjectParameter::PowerFactor
-            | ProjectParameter::Turns => "1",
+            | ProjectParameter::Turns
+            | ProjectParameter::TurnsRatio => "1",
             ProjectParameter::AmbientTemperature => "°C",
-            ProjectParameter::Inductance => "H",
+            ProjectParameter::Inductance
+            | ProjectParameter::SeriesInductance
+            | ProjectParameter::MagnetizingInductance => "H",
+            ProjectParameter::PhaseShift => "rad",
+            ProjectParameter::ResonantCapacitance => "F",
             ProjectParameter::SinkResistance => "K/W",
             ProjectParameter::AirGap => "m",
         }
@@ -117,12 +149,7 @@ impl std::fmt::Display for ProjectParameter {
 }
 
 fn topology(study: &Study) -> &'static str {
-    match study {
-        Study::Buck { .. } => "buck",
-        Study::HalfBridge { .. } => "half bridge",
-        Study::B6 { .. } => "B6",
-        Study::Circuit { .. } => "circuit",
-    }
+    TemplateTopology::of(study).map_or("circuit", TemplateTopology::name)
 }
 
 /// Sets the project field selected by `param` to `value` (unit of [`ProjectParameter::unit`]).
@@ -213,6 +240,21 @@ pub fn set_parameter(
             _ => return missing(&format!("a {topo} study")),
         },
         Study::Circuit { .. } => return missing(&format!("a {topo} study")),
+        // The v2.3.0 templates: the registry names the field of each parameter.
+        study => {
+            let key = TemplateTopology::of(study)
+                .and_then(|t| {
+                    t.info()
+                        .parameters
+                        .iter()
+                        .find(|p| p.parameter == Some(param))
+                })
+                .map(|p| p.key);
+            return match key {
+                Some(key) => set_template_value(study, key, Some(value)),
+                None => missing(&format!("a {topo} study")),
+            };
+        }
     };
     *field = value;
     Ok(())
@@ -279,5 +321,42 @@ mod tests {
             );
         }
         assert_eq!(ProjectParameter::from_name("f_sw"), None);
+    }
+
+    /// The registry links of every template agree with `set_parameter`: setting a linked
+    /// parameter changes exactly the registry field (explicit mapping for buck, half bridge
+    /// and B6, registry mapping for the v2.3.0 templates).
+    #[test]
+    fn registry_links_match_set_parameter() {
+        use crate::{template_default_project, template_value};
+        for t in TemplateTopology::ALL {
+            let project = template_default_project(t);
+            for p in t.info().parameters {
+                let Some(param) = p.parameter else { continue };
+                let x = 0.123;
+                let q = with_parameter(&project, param, x).unwrap();
+                assert_eq!(template_value(&q.study, p.key), Some(x), "{t}.{}", p.key);
+            }
+            for param in ProjectParameter::ALL {
+                let linked = t
+                    .info()
+                    .parameters
+                    .iter()
+                    .any(|p| p.parameter == Some(param));
+                let other = matches!(
+                    param,
+                    ProjectParameter::AmbientTemperature
+                        | ProjectParameter::SinkResistance
+                        | ProjectParameter::Turns
+                        | ProjectParameter::AirGap
+                );
+                if !linked && !other {
+                    assert!(
+                        with_parameter(&project, param, 1.0).is_err(),
+                        "{t} must not take {param}"
+                    );
+                }
+            }
+        }
     }
 }

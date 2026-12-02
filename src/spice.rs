@@ -32,7 +32,8 @@
 //! |------|---------|
 //! | `Rname n+ n- value` | `ElementKind::Resistor` (Ω) |
 //! | `Cname n+ n- value [IC=v0]` | `ElementKind::Capacitor`, v0 in V (default 0) |
-//! | `Lname n+ n- value [IC=i0]` | `ElementKind::Inductor`, i0 in A (default 0) |
+//! | `Lname n+ n- value [IC=i0] [NT=turns]` | `ElementKind::Inductor`, i0 in A (default 0); `NT` only matters for a coupled inductor |
+//! | `Kname L1 L2 [L3 L4] k` | coupled inductors → `ElementKind::Transformer` + `Winding`s (below) |
 //! | `Vname n+ n- source` / `Iname n+ n- source` | `ElementKind::VoltageSource` / `CurrentSource` |
 //! | `Sname n+ n- nc+ nc- model` | `ElementKind::Switch` with a `Pwm` gate (below) |
 //! | `Dname anode cathode model` | `ElementKind::Diode` |
@@ -74,7 +75,34 @@
 //! (before `td` the pulse is at v1 and the previous gate period has ended). The control
 //! source stays in the circuit (it is part of the netlist); it drives no current.
 //!
-//! Any other card (`E`, `F`, `G`, `H`, `K`, `M`, `Q`, `X`, `.subckt`, `.include`, `.param`,
+//! # Coupled inductors (documented mapping)
+//!
+//! `K` cards couple inductors (a card may list two or more; every pair of a group must be
+//! coupled, all with the same k). A group of 2 to 4 coupled inductors becomes one transformer
+//! (`Circuit::transformer` model: magnetizing inductance L_m referred to winding 1, leakage
+//! and resistance per winding). The dot of a coupled inductor is its first node (n+). Winding
+//! 1 is the winding whose cards come first; the transformer is named `T` when the coupled
+//! inductors are called `L_T.m1`, `L_T.m2`, … (the export of
+//! [`crate::schematic::write_spice`]), else after the first `K` card; winding k ≥ 2 is
+//! `"{name}.{k}"`.
+//!
+//! - **k = 1** (ideal coupling, leakage explicit): each coupled inductor is the magnetizing
+//!   inductance n_k²·L_m of winding k, so L_m is the value of winding 1's inductor. It needs
+//!   an uncoupled inductor in series, sharing a node with it and nothing else (n+ side
+//!   first): that is the leakage L_σk, its IC must equal the coupled inductor's IC (same
+//!   current direction). A resistor called `R_T.r<k>` in series beyond the leakage (again over
+//!   a node with nothing else) becomes the winding resistance; the inner nodes disappear. The
+//!   winding runs from the far end of the chain to the other node of the coupled inductor.
+//!   Turns: `NT=` on every coupled inductor gives N_k, and the values must then satisfy
+//!   L_k = (N_k/N_1)²·L_1 (relative 1e-9); without `NT`, N_1 = 1 and N_k = √(L_k/L_1).
+//! - **0 < k < 1**, two inductors L_1, L_2 (the usual coupled-inductor card): the inductance
+//!   matrix [[L_1, M], [M, L_2]] with M = k·√(L_1·L_2) is the transformer with n = N_2/N_1
+//!   (from `NT=` on both, else √(L_2/L_1)), L_m = M/n, L_σ1 = L_1 − L_m,
+//!   L_σ2 = L_2 − n²·L_m (with n = √(L_2/L_1): L_σk = (1 − k)·L_k); resistance 0. A leakage
+//!   ≤ 0 (an `NT` ratio far from √(L_2/L_1)) is an error. More than two inductors with k < 1
+//!   are an error (not representable with one magnetizing inductance in general).
+//!
+//! Any other card (`E`, `F`, `G`, `H`, `M`, `Q`, `X`, `.subckt`, `.include`, `.param`,
 //! `.ic`, `.options`, …) is an error naming its line.
 
 use jouleon_core::circuit::{
@@ -556,6 +584,15 @@ struct Pending {
     nodes: (String, String),
     kind: PendingKind,
     at: Tok,
+    /// `NT=` (turns) of an `L` card.
+    nt: Option<f64>,
+}
+
+/// A `K` card: coupled inductor names and the coupling coefficient.
+struct Coupling {
+    inductors: Vec<Tok>,
+    k: f64,
+    at: Tok,
 }
 
 enum PendingKind {
@@ -590,6 +627,7 @@ pub fn parse(text: &str) -> Result<SpiceNetlist, SpiceError> {
     let mut models: Vec<(String, Model, Tok)> = Vec::new();
     let mut tran: Option<Tran> = None;
     let mut pending: Vec<Pending> = Vec::new();
+    let mut couplings: Vec<Coupling> = Vec::new();
     for card in &cards {
         let head = &card[0];
         let lower = head.lower();
@@ -618,21 +656,39 @@ pub fn parse(text: &str) -> Result<SpiceNetlist, SpiceError> {
             continue;
         }
         let letter = lower.chars().next().unwrap_or(' ');
-        if !"rclvisd".contains(letter) {
+        if !"rclvisdk".contains(letter) {
             return Err(head.err(format!(
-                "unsupported card \"{}\" (supported elements: R, C, L, V, I, S, D)",
+                "unsupported card \"{}\" (supported elements: R, C, L, V, I, S, D, K)",
                 head.text
             )));
         }
         if pending
             .iter()
             .any(|p| p.name.eq_ignore_ascii_case(&head.text))
+            || couplings.iter().any(|c| c.at.is(&head.text))
         {
             return Err(head.err(format!("element name \"{}\" is used twice", head.text)));
         }
+        if letter == 'k' {
+            if card.len() < 4 {
+                return Err(head.err(format!(
+                    "card \"{}\" needs at least two inductor names and a coupling coefficient",
+                    head.text
+                )));
+            }
+            let k = card[card.len() - 1].num()?;
+            couplings.push(Coupling {
+                inductors: card[1..card.len() - 1].to_vec(),
+                k,
+                at: head.clone(),
+            });
+            continue;
+        }
         let (n_min, n_max) = match letter {
             'r' => (4, 4),
-            'c' | 'l' => (4, 7),
+            'c' => (4, 7),
+            // `IC=i0` and `NT=turns`: three fields each.
+            'l' => (4, 10),
             's' => (6, 6),
             'd' => (4, 4),
             _ => (3, usize::MAX),
@@ -653,18 +709,29 @@ pub fn parse(text: &str) -> Result<SpiceNetlist, SpiceError> {
             )));
         }
         let nodes = (node_name(&card[1]), node_name(&card[2]));
+        let mut nt = None;
         let kind = match letter {
             'r' => PendingKind::Ready(ElementKind::Resistor { r: card[3].num()? }),
             'c' | 'l' => {
                 let value = card[3].num()?;
                 let ps = params(&card[4..])?;
-                if let Some((k, _)) = ps.iter().find(|(k, _)| !k.is("ic")) {
+                let nt_ok = letter == 'l';
+                if let Some((k, _)) = ps
+                    .iter()
+                    .find(|(k, _)| !(k.is("ic") || nt_ok && k.is("nt")))
+                {
                     return Err(k.err(format!(
-                        "unsupported parameter \"{}\" (supported: IC)",
-                        k.text
+                        "unsupported parameter \"{}\" (supported: IC{})",
+                        k.text,
+                        if nt_ok { ", NT" } else { "" }
                     )));
                 }
-                let ic = ps.last().map_or(0.0, |(_, v)| *v);
+                let ic = ps
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| k.is("ic"))
+                    .map_or(0.0, |(_, v)| *v);
+                nt = ps.iter().rev().find(|(k, _)| k.is("nt")).map(|(_, v)| *v);
                 PendingKind::Ready(if letter == 'c' {
                     ElementKind::Capacitor { c: value, v0: ic }
                 } else {
@@ -686,6 +753,7 @@ pub fn parse(text: &str) -> Result<SpiceNetlist, SpiceError> {
             nodes,
             kind,
             at: head.clone(),
+            nt,
         });
     }
 
@@ -722,8 +790,10 @@ pub fn parse(text: &str) -> Result<SpiceNetlist, SpiceError> {
         });
     }
 
+    let items = merge_transformers(&pending, kinds, &couplings)?;
     let mut circuit = Circuit::new();
-    for (p, kind) in pending.iter().zip(kinds) {
+    let mut winding_tok: Option<Tok> = None;
+    for it in items {
         let mut id = |n: &str| {
             if n == "0" {
                 NodeId::GROUND
@@ -731,8 +801,17 @@ pub fn parse(text: &str) -> Result<SpiceNetlist, SpiceError> {
                 circuit.node(n).unwrap_or_else(|| circuit.add_node(n))
             }
         };
-        let (a, b) = (id(&p.nodes.0), id(&p.nodes.1));
-        circuit.add(&p.name, a, b, kind);
+        let (a, b) = (id(&it.nodes.0), id(&it.nodes.1));
+        let winding = matches!(
+            it.kind,
+            ElementKind::Transformer { .. } | ElementKind::Winding { .. }
+        );
+        circuit.add(&it.name, a, b, it.kind);
+        if winding {
+            // Checked with its transformer after the loop.
+            winding_tok.get_or_insert(it.at);
+            continue;
+        }
         // Check this element alone so that the error names its line.
         let mut one = Circuit {
             nodes: circuit.nodes.clone(),
@@ -740,13 +819,380 @@ pub fn parse(text: &str) -> Result<SpiceNetlist, SpiceError> {
         };
         one.elements
             .push(circuit.elements[circuit.elements.len() - 1].clone());
-        one.validate().map_err(|e| p.at.err(e.to_string()))?;
+        one.validate().map_err(|e| it.at.err(e.to_string()))?;
+    }
+    if let Some(tok) = winding_tok {
+        circuit.validate().map_err(|e| tok.err(e.to_string()))?;
     }
     Ok(SpiceNetlist {
         title,
         circuit,
         tran,
     })
+}
+
+/// One element of the imported circuit, in card order.
+struct Item {
+    name: String,
+    nodes: (String, String),
+    kind: ElementKind,
+    at: Tok,
+}
+
+/// One winding found by [`merge_transformers`].
+struct FoundWinding {
+    /// Smallest card index of its cards (position in the circuit).
+    pos: usize,
+    nodes: (String, String),
+    turns: Option<f64>,
+    /// Magnetizing inductance of the winding alone (k = 1) or self-inductance (k < 1), H.
+    l: f64,
+    r: f64,
+    l_leak: f64,
+    i0: f64,
+    /// Name of the magnetizing inductor card.
+    name: String,
+}
+
+/// Relative tolerance of the `NT=` consistency check L_k = (N_k/N_1)²·L_1.
+const NT_REL_TOL: f64 = 1e-9;
+
+/// Replaces coupled inductors (`K` cards) by transformer elements (module docs, "Coupled
+/// inductors"); the other cards pass through in order.
+fn merge_transformers(
+    pending: &[Pending],
+    kinds: Vec<ElementKind>,
+    couplings: &[Coupling],
+) -> Result<Vec<Item>, SpiceError> {
+    let pass = |p: &Pending, kind: ElementKind| Item {
+        name: p.name.clone(),
+        nodes: p.nodes.clone(),
+        kind,
+        at: p.at.clone(),
+    };
+    if couplings.is_empty() {
+        return Ok(pending.iter().zip(kinds).map(|(p, k)| pass(p, k)).collect());
+    }
+    let inductor = |t: &Tok| -> Result<usize, SpiceError> {
+        pending
+            .iter()
+            .position(|p| p.name.eq_ignore_ascii_case(&t.text))
+            .filter(|&j| matches!(kinds[j], ElementKind::Inductor { .. }))
+            .ok_or_else(|| t.err(format!("\"{}\" is not an inductor of the netlist", t.text)))
+    };
+    // Groups of coupled inductors (union-find over card indices).
+    let n = pending.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn root(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i];
+        }
+        i
+    }
+    let mut coupled = vec![false; n];
+    let mut pairs: Vec<(usize, usize, f64, &Tok)> = Vec::new();
+    for c in couplings {
+        if !(c.k > 0.0 && c.k <= 1.0) {
+            return Err(c
+                .at
+                .err(format!("coupling coefficient {} must be in (0, 1]", c.k)));
+        }
+        let js = c
+            .inductors
+            .iter()
+            .map(inductor)
+            .collect::<Result<Vec<_>, _>>()?;
+        for (x, &a) in js.iter().enumerate() {
+            coupled[a] = true;
+            for &b in &js[x + 1..] {
+                if a == b {
+                    return Err(c.at.err("an inductor is coupled with itself"));
+                }
+                pairs.push((a.min(b), a.max(b), c.k, &c.at));
+                let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+                parent[ra.max(rb)] = ra.min(rb);
+            }
+        }
+    }
+    // Terminal count per node (over the element cards).
+    let mut count: std::collections::BTreeMap<&str, usize> = Default::default();
+    for p in pending {
+        *count.entry(p.nodes.0.as_str()).or_default() += 1;
+        *count.entry(p.nodes.1.as_str()).or_default() += 1;
+    }
+    let internal = |node: &str| node != "0" && count.get(node).copied() == Some(2);
+    // The other card at an internal node.
+    let other_at = |node: &str, not: usize| {
+        pending
+            .iter()
+            .enumerate()
+            .find(|(j, p)| *j != not && (p.nodes.0 == node || p.nodes.1 == node))
+            .map(|(j, _)| j)
+    };
+    let mut consumed = vec![false; n];
+    let mut groups: Vec<(usize, Vec<FoundWinding>, &Tok, f64)> = Vec::new();
+    for g in 0..n {
+        if !coupled[g] || root(&mut parent, g) != g {
+            continue;
+        }
+        let members: Vec<usize> = (0..n)
+            .filter(|&j| coupled[j] && root(&mut parent, j) == g)
+            .collect();
+        let gp: Vec<&(usize, usize, f64, &Tok)> =
+            pairs.iter().filter(|p| members.contains(&p.0)).collect();
+        let at = gp[0].3;
+        let k = gp[0].2;
+        if gp.iter().any(|p| p.2 != k) {
+            return Err(at.err("all couplings of one transformer must have the same K"));
+        }
+        let w = members.len();
+        if w > jouleon_core::circuit::MAX_WINDINGS {
+            return Err(at.err(format!(
+                "at most {} coupled inductors per transformer",
+                jouleon_core::circuit::MAX_WINDINGS
+            )));
+        }
+        for (x, &a) in members.iter().enumerate() {
+            for &b in &members[x + 1..] {
+                if !gp.iter().any(|p| p.0 == a && p.1 == b) {
+                    return Err(at.err(format!(
+                        "{} and {} must be coupled with each other too (every pair of a \
+                         transformer's inductors)",
+                        pending[a].name, pending[b].name
+                    )));
+                }
+            }
+        }
+        let l_of = |j: usize| match kinds[j] {
+            ElementKind::Inductor { l, i0 } => (l, i0),
+            _ => (0.0, 0.0),
+        };
+        let mut found = Vec::new();
+        if k < 1.0 {
+            if w != 2 {
+                return Err(at.err(
+                    "a coupling K < 1 is supported for two inductors only (use K = 1 with \
+                     explicit leakage inductors for more windings)",
+                ));
+            }
+            for &j in &members {
+                let (l, i0) = l_of(j);
+                consumed[j] = true;
+                found.push(FoundWinding {
+                    pos: j,
+                    nodes: pending[j].nodes.clone(),
+                    turns: pending[j].nt,
+                    l,
+                    r: 0.0,
+                    l_leak: 0.0,
+                    i0,
+                    name: pending[j].name.clone(),
+                });
+            }
+        } else {
+            for &j in &members {
+                let (l, i0) = l_of(j);
+                let p = &pending[j];
+                // Leakage: an uncoupled inductor at an internal node of the magnetizing
+                // inductor (n+ side first); then a winding resistor `R_<name>.r<k>` beyond.
+                let mut chain = None;
+                for (side, node) in [(0, &p.nodes.0), (1, &p.nodes.1)] {
+                    if !internal(node) {
+                        continue;
+                    }
+                    let Some(q) = other_at(node, j) else { continue };
+                    if coupled[q] || consumed[q] {
+                        continue;
+                    }
+                    let ElementKind::Inductor {
+                        l: l_leak,
+                        i0: i_leak,
+                    } = kinds[q]
+                    else {
+                        continue;
+                    };
+                    chain = Some((side, node.clone(), q, l_leak, i_leak));
+                    break;
+                }
+                let Some((side, node, q, l_leak, i_leak)) = chain else {
+                    return Err(p.at.err(format!(
+                        "{}: a coupled inductor with K = 1 needs an explicit leakage inductor \
+                         in series (an inductor that shares a node with it and nothing else)",
+                        p.name
+                    )));
+                };
+                let lq = &pending[q];
+                // Direction a → b of the winding through the leakage card: n+ side means the
+                // chain runs far end → leakage → n+ of the magnetizing inductor.
+                let (far, sign) = if lq.nodes.0 == node {
+                    (lq.nodes.1.clone(), if side == 0 { -1.0 } else { 1.0 })
+                } else {
+                    (lq.nodes.0.clone(), if side == 0 { 1.0 } else { -1.0 })
+                };
+                if sign * i_leak != i0 {
+                    return Err(lq.at.err(format!(
+                        "{}: IC = {i_leak} A differs from the IC of the coupled inductor {} \
+                         in series",
+                        lq.name, p.name
+                    )));
+                }
+                consumed[j] = true;
+                consumed[q] = true;
+                let mut pos = j.min(q);
+                let mut end = far;
+                let mut r = 0.0;
+                let canonical_r = winding_resistor_name(&p.name);
+                if internal(&end) {
+                    if let Some(x) = other_at(&end, q) {
+                        let name_ok = canonical_r
+                            .as_deref()
+                            .is_some_and(|c| pending[x].name.eq_ignore_ascii_case(c));
+                        if let (true, false, ElementKind::Resistor { r: rx }) =
+                            (name_ok, consumed[x], &kinds[x])
+                        {
+                            r = *rx;
+                            consumed[x] = true;
+                            pos = pos.min(x);
+                            let px = &pending[x];
+                            end = if px.nodes.0 == end {
+                                px.nodes.1.clone()
+                            } else {
+                                px.nodes.0.clone()
+                            };
+                        }
+                    }
+                }
+                let nodes = if side == 0 {
+                    (end, p.nodes.1.clone())
+                } else {
+                    (p.nodes.0.clone(), end)
+                };
+                found.push(FoundWinding {
+                    pos,
+                    nodes,
+                    turns: p.nt,
+                    l,
+                    r,
+                    l_leak,
+                    i0,
+                    name: p.name.clone(),
+                });
+            }
+        }
+        found.sort_by_key(|f| f.pos);
+        groups.push((found[0].pos, found, at, k));
+    }
+
+    // Elements of every group.
+    let mut items: Vec<(usize, Item)> = Vec::new();
+    for (j, (p, kind)) in pending.iter().zip(kinds).enumerate() {
+        if !consumed[j] {
+            items.push((j, pass(p, kind)));
+        }
+    }
+    for (_, found, at, k) in groups {
+        let base = canonical_base(&found).unwrap_or_else(|| at.text.clone());
+        let nts: Vec<Option<f64>> = found.iter().map(|f| f.turns).collect();
+        let turns: Vec<f64> = if nts.iter().all(Option::is_some) {
+            nts.iter().map(|t| t.unwrap_or(1.0)).collect()
+        } else if nts.iter().all(Option::is_none) {
+            // N_1 = 1, N_k = √(L_k/L_1) (k = 1: L_k = n_k²·L_m; k < 1: n = √(L_2/L_1)).
+            found.iter().map(|f| (f.l / found[0].l).sqrt()).collect()
+        } else {
+            return Err(at.err("give NT= on all coupled inductors of a transformer or on none"));
+        };
+        let n: Vec<f64> = turns.iter().map(|t| t / turns[0]).collect();
+        let mut ws: Vec<(f64, f64)> = Vec::new(); // (l_leak, l_m)
+        let l_m;
+        if k < 1.0 {
+            // L_11 = L_1, L_22 = L_2, M = K·√(L_1·L_2) = n·L_m.
+            let m = k * (found[0].l * found[1].l).sqrt();
+            l_m = m / n[1];
+            ws.push((found[0].l - l_m, l_m));
+            ws.push((found[1].l - n[1] * n[1] * l_m, l_m));
+            if ws.iter().any(|w| w.0.is_nan() || w.0 <= 0.0) {
+                return Err(
+                    at.err("the NT= ratio and K give a leakage inductance ≤ 0 for one winding")
+                );
+            }
+        } else {
+            l_m = found[0].l;
+            for (f, nk) in found.iter().zip(&n) {
+                let want = nk * nk * l_m;
+                if ((f.l - want) / want).abs() > NT_REL_TOL {
+                    return Err(at.err(format!(
+                        "{}: L = {} H differs from (N_k/N_1)²·L_1 = {want} H of its NT= turns",
+                        f.name, f.l
+                    )));
+                }
+                ws.push((f.l_leak, l_m));
+            }
+        }
+        for (w, (f, (l_leak, _))) in found.iter().zip(ws).enumerate() {
+            let kind = if w == 0 {
+                ElementKind::Transformer {
+                    turns: turns[0],
+                    l_m,
+                    r: f.r,
+                    l_leak,
+                    i0: f.i0,
+                    core: None,
+                }
+            } else {
+                ElementKind::Winding {
+                    transformer: base.clone(),
+                    turns: turns[w],
+                    r: f.r,
+                    l_leak,
+                    i0: f.i0,
+                }
+            };
+            let name = if w == 0 {
+                base.clone()
+            } else {
+                format!("{base}.{}", w + 1)
+            };
+            items.push((
+                f.pos,
+                Item {
+                    name,
+                    nodes: f.nodes.clone(),
+                    kind,
+                    at: at.clone(),
+                },
+            ));
+        }
+    }
+    items.sort_by_key(|(pos, _)| *pos);
+    Ok(items.into_iter().map(|(_, it)| it).collect())
+}
+
+/// `L_<base>.m<k>` → (base, k) for the magnetizing inductors written by
+/// [`crate::schematic::write_spice`].
+fn split_magnetizing(name: &str) -> Option<(&str, usize)> {
+    let rest = name
+        .strip_prefix("L_")
+        .or_else(|| name.strip_prefix("l_"))?;
+    let dot = rest.rfind(".m")?;
+    let k = rest[dot + 2..].parse().ok()?;
+    Some((&rest[..dot], k))
+}
+
+/// The winding resistor name `R_<base>.r<k>` of the magnetizing inductor `L_<base>.m<k>`.
+fn winding_resistor_name(name: &str) -> Option<String> {
+    split_magnetizing(name).map(|(b, k)| format!("R_{b}.r{k}"))
+}
+
+/// The common base of magnetizing inductors `L_<base>.m1`, `L_<base>.m2`, … (in winding
+/// order), if all follow the writer's names.
+fn canonical_base(found: &[FoundWinding]) -> Option<String> {
+    let (base, _) = split_magnetizing(&found[0].name)?;
+    found
+        .iter()
+        .enumerate()
+        .all(|(w, f)| split_magnetizing(&f.name) == Some((base, w + 1)))
+        .then(|| base.to_string())
 }
 
 /// The gate of switch `p` from the PULSE source across its control nodes (module docs).

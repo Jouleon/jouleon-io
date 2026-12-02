@@ -9,6 +9,14 @@ use super::{Symbol, SymbolData};
 
 const GATE: [&str; 4] = ["f_sw", "duty", "phase", "t_dead"];
 const SINE: [&str; 3] = ["sine_amplitude", "sine_f_m", "sine_angle"];
+/// Keys of transformer winding k (1-based): `w{k}_turns`, `w{k}_r` (Ω), `w{k}_l_leak` (H),
+/// `w{k}_i0` (A).
+const WINDING: [[&str; 4]; 4] = [
+    ["w1_turns", "w1_r", "w1_l_leak", "w1_i0"],
+    ["w2_turns", "w2_r", "w2_l_leak", "w2_i0"],
+    ["w3_turns", "w3_r", "w3_l_leak", "w3_i0"],
+    ["w4_turns", "w4_r", "w4_l_leak", "w4_i0"],
+];
 
 fn waveform_keys(w: &Waveform) -> Vec<&'static str> {
     match w {
@@ -30,7 +38,9 @@ fn gate_keys(g: &Pwm) -> Vec<&'static str> {
 /// Keys of the numeric parameters of `symbol` that [`set_symbol_parameter`] can set, in the
 /// editor's order. A diode, MOSFET or IGBT symbol with a library part ([`Symbol::part`]) has
 /// no on-state keys (`r_on`, `v_f0`, `v_ce0`, `body_*`, `diode_*`): the part's model sets
-/// them. Ground, net label, probe and piecewise-linear sources have none.
+/// them. A transformer has `l_m` (H) and per winding k `w{k}_turns`, `w{k}_r` (Ω),
+/// `w{k}_l_leak` (H), `w{k}_i0` (A) (no core keys). Ground, net label, probe and
+/// piecewise-linear sources have none.
 pub fn symbol_parameters(symbol: &Symbol) -> Vec<&'static str> {
     let part = symbol.part.is_some();
     let on = |keys: &[&'static str]| -> Vec<&'static str> {
@@ -78,6 +88,9 @@ pub fn symbol_parameters(symbol: &Symbol) -> Vec<&'static str> {
             }
             v
         }
+        SymbolData::Transformer { windings, .. } => std::iter::once("l_m")
+            .chain(WINDING.iter().take(windings.len()).flatten().copied())
+            .collect(),
         SymbolData::Ground | SymbolData::NetLabel { .. } | SymbolData::Probe => Vec::new(),
     }
 }
@@ -167,6 +180,22 @@ fn field<'a>(data: &'a mut SymbolData, key: &str) -> Option<&'a mut f64> {
             "diode_v_f0" => diode.as_mut().map(|d| &mut d.v_f0),
             _ => gate_field(gate, key),
         },
+        SymbolData::Transformer { l_m, windings, .. } => {
+            if key == "l_m" {
+                return Some(l_m);
+            }
+            let (k, j) = WINDING
+                .iter()
+                .enumerate()
+                .find_map(|(k, keys)| keys.iter().position(|x| *x == key).map(|j| (k, j)))?;
+            let w = windings.get_mut(k)?;
+            Some(match j {
+                0 => &mut w.turns,
+                1 => &mut w.r,
+                2 => &mut w.l_leak,
+                _ => &mut w.i0,
+            })
+        }
         SymbolData::Ground | SymbolData::NetLabel { .. } | SymbolData::Probe => None,
     }
 }
@@ -255,6 +284,19 @@ mod tests {
                 v_ce0: 1.0,
                 gate,
                 diode: d,
+            },
+            SymbolData::Transformer {
+                l_m: 1e-3,
+                windings: vec![
+                    crate::schematic::SymbolWinding {
+                        turns: 1.0,
+                        r: 0.0,
+                        l_leak: 1e-6,
+                        i0: 0.0,
+                    };
+                    3
+                ],
+                core: None,
             },
         ];
         for data in all {

@@ -1,0 +1,233 @@
+{
+  "format_version": 11,
+  "name": "Buck 48→12 V, 20 A, with stored schematic",
+  "units": "si",
+  "parts": [
+    {
+      "id": "high_side",
+      "library_id": "example-si-100v",
+      "kind": "mosfet"
+    },
+    {
+      "id": "low_side",
+      "library_id": "example-si-100v",
+      "kind": "mosfet"
+    }
+  ],
+  "thermal": {
+    "type": "per_device",
+    "t_ambient": 40.0,
+    "devices": [
+      {
+        "part": "high_side",
+        "r_case_ambient": 2.0
+      },
+      {
+        "part": "low_side",
+        "r_case_ambient": 2.0
+      }
+    ]
+  },
+  "study": {
+    "type": "buck",
+    "operating_point": {
+      "v_in": 48.0,
+      "v_out": 12.0,
+      "i_out": 20.0,
+      "i_ripple": 4.0,
+      "f_sw": 200000.0
+    },
+    "high_side": "high_side",
+    "low_side": "low_side",
+    "schematic": {
+      "title": "RC step (tests/reference/transient/rc-step)",
+      "symbols": [
+        {
+          "name": "V1",
+          "kind": "voltage_source",
+          "params": {
+            "waveform": {
+              "Dc": {
+                "value": 10.0
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "R1",
+          "kind": "resistor",
+          "params": {
+            "r": 1000.0
+          },
+          "position": {
+            "x": 4,
+            "y": 4
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "C1",
+          "kind": "capacitor",
+          "params": {
+            "c": 1e-6,
+            "v0": 0.0
+          },
+          "position": {
+            "x": 8,
+            "y": 4
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "ground",
+          "position": {
+            "x": 0,
+            "y": 6
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "ground",
+          "position": {
+            "x": 8,
+            "y": 6
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "in"
+          },
+          "position": {
+            "x": -2,
+            "y": -2
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "out"
+          },
+          "position": {
+            "x": 3,
+            "y": -4
+          },
+          "rotation": 0,
+          "mirror": false
+        }
+      ],
+      "wires": [
+        {
+          "points": [
+            {
+              "x": 0,
+              "y": 2
+            },
+            {
+              "x": 0,
+              "y": -2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 4,
+              "y": 2
+            },
+            {
+              "x": 4,
+              "y": -2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 4,
+              "y": 6
+            },
+            {
+              "x": 4,
+              "y": 7
+            },
+            {
+              "x": 5,
+              "y": 7
+            },
+            {
+              "x": 5,
+              "y": -4
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 8,
+              "y": 2
+            },
+            {
+              "x": 8,
+              "y": -4
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -2,
+              "y": -2
+            },
+            {
+              "x": 4,
+              "y": -2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 3,
+              "y": -4
+            },
+            {
+              "x": 8,
+              "y": -4
+            }
+          ]
+        }
+      ],
+      "junctions": [
+        {
+          "x": 0,
+          "y": -2
+        },
+        {
+          "x": 5,
+          "y": -4
+        }
+      ]
+    }
+  },
+  "simulation": {
+    "mode": "analytic"
+  }
+}
