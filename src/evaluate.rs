@@ -15,8 +15,8 @@
 //! own `total()` values, and a buck total is the core's `LossTotal`.
 
 use jouleon_core::circuit::templates::{
-    simulate_periodic_observed, B6Template, BuckTemplate, JunctionTemperature, PeriodicResult,
-    PeriodicTemplate, TemplateThermal,
+    simulate_periodic_observed, B6Template, BuckTemplate, FlybackTemplate, JunctionTemperature,
+    PeriodicResult, PeriodicTemplate, PushPullTemplate, TemplateThermal,
 };
 use jouleon_core::circuit::{Control, PeriodicMode, PeriodicOptions, Progress};
 use jouleon_core::coupling::FixedPointOptions;
@@ -88,6 +88,10 @@ pub struct ProjectResult {
     /// Text for display: [`loss_warning_message`]. Not written when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<LossWarning>,
+    /// Loss of the RCD clamp of a flyback in W (since v2.3.0), included in `total_loss` and
+    /// the efficiency; `None` for every other study. Not written when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clamp_loss: Option<f64>,
 }
 
 /// Inductor part of a [`ProjectResult`], taken unchanged from the core's
@@ -669,6 +673,7 @@ fn analytic(project: &Project, components: &Library) -> Result<ProjectResult, Io
                 periodic: None,
                 inductor,
                 warnings: total.warnings,
+                clamp_loss: None,
             })
         }
         Study::HalfBridge {
@@ -706,6 +711,7 @@ fn analytic(project: &Project, components: &Library) -> Result<ProjectResult, Io
                 periodic: None,
                 inductor: None,
                 warnings: Vec::new(),
+                clamp_loss: None,
             })
         }
         Study::B6 {
@@ -746,6 +752,7 @@ fn analytic(project: &Project, components: &Library) -> Result<ProjectResult, Io
                 periodic: None,
                 inductor: None,
                 warnings: Vec::new(),
+                clamp_loss: None,
             })
         }
         Study::Boost {
@@ -754,6 +761,18 @@ fn analytic(project: &Project, components: &Library) -> Result<ProjectResult, Io
             low_side,
             ..
         } => boost::analytic(project, components, op, high_side, low_side),
+        Study::Flyback {
+            operating_point: op,
+            switch,
+            rectifier,
+            ..
+        } => crate::isolated::analytic_flyback(project, components, op, switch, rectifier),
+        Study::PushPull {
+            operating_point: op,
+            switches,
+            rectifier,
+            ..
+        } => crate::isolated::analytic_push_pull(project, components, op, switches, rectifier),
         Study::Circuit { .. } => Err(circuit_unsupported()),
         study => Err(template_unsupported(study, false)),
     }
@@ -832,7 +851,7 @@ pub(crate) fn library_mosfet(
 }
 
 /// Library IGBT record of an `igbt` or `diode` placement.
-fn library_igbt(
+pub(crate) fn library_igbt(
     project: &Project,
     components: &Library,
     role: &str,
@@ -1077,6 +1096,17 @@ fn per_device_r_th_ja(
     Ok(path.r_th_ja())
 }
 
+/// R_th,ja in K/W of every resolved device (per-device thermal setup).
+fn per_device_paths(
+    project: &Project,
+    placed: &[crate::isolated::Placed],
+) -> Result<Vec<f64>, IoError> {
+    placed
+        .iter()
+        .map(|p| per_device_r_th_ja(project, "study", &p.id, &p.z_th_jc))
+        .collect()
+}
+
 /// A required simulation parameter of the template mapping.
 fn required(x: Option<f64>, name: &str, unit: &str, study: &str) -> Result<f64, IoError> {
     x.ok_or_else(|| {
@@ -1219,6 +1249,40 @@ fn template_setup(
             low_side,
             ..
         } => boost::template_setup(project, components, sim, op, high_side, low_side, t_ambient)?,
+        Study::Flyback {
+            operating_point: op,
+            switch,
+            rectifier,
+            ..
+        } => {
+            let (s, r, placed) =
+                crate::isolated::flyback_parts(project, components, switch, rectifier)?;
+            let r_th_ja = per_device_paths(project, &placed)?;
+            let c_out = required(sim.c_out, "c_out", "F", "flyback")?;
+            let t = FlybackTemplate::from_operating_point(op, c_out, &s, &r).map_err(calc)?;
+            TemplateSetup {
+                template: PeriodicTemplate::Flyback(t),
+                r_th_ja,
+                t_ambient,
+                f_sw: op.f_sw,
+                p_out: op.p_out(),
+                ids: placed.into_iter().map(|p| (p.id, p.is_diode)).collect(),
+                inductor: None,
+            }
+        }
+        Study::PushPull {
+            operating_point: op,
+            ..
+        } => {
+            // The core has no circuit template for the push-pull yet (Error::Unsupported).
+            let e = PushPullTemplate::from_operating_point(op, Vec::new())
+                .err()
+                .unwrap_or_else(|| jouleon_core::Error::Unsupported("push-pull template".into()));
+            return Err(match e {
+                jouleon_core::Error::Unsupported(m) => IoError::Unsupported(m),
+                e => IoError::Calculation(e),
+            });
+        }
         Study::Circuit { .. } => return Err(circuit_unsupported()),
         study => return Err(template_unsupported(study, true)),
     })
@@ -1345,7 +1409,16 @@ fn periodic(
         Some(l) => Some(periodic_inductor_result(&r, l, setup.t_ambient)?),
         None => None,
     };
-    let total = loss_total(r.losses.total(), &inductor, Vec::new())?;
+    // Flyback: the clamp loss is the average power the clamp source V_cl absorbs.
+    let clamp_loss = match &setup.template {
+        PeriodicTemplate::Flyback(_) => r.power("V_cl"),
+        _ => None,
+    };
+    let total = loss_total(
+        r.losses.total() + clamp_loss.unwrap_or(0.0),
+        &inductor,
+        Vec::new(),
+    )?;
     let result = ProjectResult {
         devices,
         total_loss: total.total,
@@ -1362,6 +1435,7 @@ fn periodic(
         }),
         inductor,
         warnings: total.warnings,
+        clamp_loss,
     };
     Ok(Evaluation {
         result,

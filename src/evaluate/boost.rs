@@ -123,6 +123,7 @@ pub(super) fn analytic(
         periodic: None,
         inductor: None,
         warnings: total.warnings,
+        clamp_loss: None,
     })
 }
 

@@ -476,8 +476,8 @@ static TEMPLATES: [TemplateInfo; 10] = [
         group: TemplateGroup::Isolated,
         label_key: "template.flyback.name",
         default_name: "Flyback 48→12 V, 2 A",
-        implemented: false,
-        task: Some("V23-CORE-05"),
+        implemented: true,
+        task: None,
         modes: ALL_MODES,
         parameters: &[
             param!("flyback", "v_in", "V_in", "V", POSITIVE, 48.0, Some(P::InputVoltage)),
@@ -500,9 +500,10 @@ static TEMPLATES: [TemplateInfo; 10] = [
         group: TemplateGroup::Isolated,
         label_key: "template.push_pull.name",
         default_name: "Push-pull 24→12 V, 10 A",
-        implemented: false,
-        task: Some("V23-CORE-05"),
-        modes: ALL_MODES,
+        implemented: true,
+        task: None,
+        // Mode 1 only: the circuit template needs an engine extension (PushPullTemplate).
+        modes: &[Analytic],
         parameters: &[
             param!("push_pull", "v_in", "V_in", "V", POSITIVE, 24.0, Some(P::InputVoltage)),
             param!("push_pull", "v_out", "V_out", "V", POSITIVE, 12.0, Some(P::OutputVoltage)),
@@ -893,30 +894,6 @@ pub(crate) fn template_unsupported(study: &Study, periodic: bool) -> Option<IoEr
             },
             true,
         ) => ct::FullBridgeTemplate::from_operating_point(o, Vec::new()).map(drop),
-        (
-            Study::Flyback {
-                operating_point: o, ..
-            },
-            false,
-        ) => tp::flyback_losses(o).map(drop),
-        (
-            Study::Flyback {
-                operating_point: o, ..
-            },
-            true,
-        ) => ct::FlybackTemplate::from_operating_point(o, Vec::new()).map(drop),
-        (
-            Study::PushPull {
-                operating_point: o, ..
-            },
-            false,
-        ) => tp::push_pull_losses(o).map(drop),
-        (
-            Study::PushPull {
-                operating_point: o, ..
-            },
-            true,
-        ) => ct::PushPullTemplate::from_operating_point(o, Vec::new()).map(drop),
         (
             Study::Cllc {
                 operating_point: o, ..
