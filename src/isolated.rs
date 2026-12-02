@@ -148,12 +148,12 @@ pub(crate) fn network(
 
 /// Coupled mode-1 evaluation: `loss_at(t_j)` returns the per-device losses (study order) at
 /// the junction temperatures; solved by the core's `solve_network_coupled`. Returns the
-/// device results, T_j and the heat-sink temperature.
+/// device results (with T_j) and the heat-sink temperature.
 fn coupled(
     project: &Project,
     devices: &[Placed],
     mut loss_at: impl FnMut(&[f64]) -> jouleon_core::Result<Vec<Losses>>,
-) -> Result<(Vec<DeviceResult>, Vec<Losses>, Option<f64>), IoError> {
+) -> Result<(Vec<DeviceResult>, Option<f64>), IoError> {
     let (net, t_a, sink) = network(project, devices)?;
     let nodes: Vec<usize> = (0..devices.len()).collect();
     let r = jouleon_core::coupling::solve_network_coupled(
@@ -178,7 +178,7 @@ fn coupled(
             t_j: t,
         })
         .collect();
-    Ok((results, losses, sink.map(|s| r.node_temperatures[s])))
+    Ok((results, sink.map(|s| r.node_temperatures[s])))
 }
 
 fn result(
@@ -223,7 +223,7 @@ pub(crate) fn analytic_flyback(
     rectifier_id: &str,
 ) -> Result<ProjectResult, IoError> {
     let (s, r, placed) = flyback_parts(project, components, switch_id, rectifier_id)?;
-    let (devices, _, t_sink) = coupled(project, &placed, |t| {
+    let (devices, t_sink) = coupled(project, &placed, |t| {
         let l = op.losses(&s, &r, (t[0], t[1]))?;
         Ok(vec![l.switch, l.rectifier])
     })?;
@@ -236,12 +236,15 @@ pub(crate) fn analytic_flyback(
 
 /// Resolved parts of a push-pull study: switches a, b, rectifiers a, b and the placements in
 /// that order.
+pub(crate) type PushPullParts = ([MosfetParams; 2], [DiodeParams; 2], Vec<Placed>);
+
+/// The resolved parts ([`PushPullParts`]) of a push-pull study.
 pub(crate) fn push_pull_parts(
     project: &Project,
     components: &Library,
     switches: &[String; 2],
     rectifiers: &[String; 2],
-) -> Result<([MosfetParams; 2], [DiodeParams; 2], Vec<Placed>), IoError> {
+) -> Result<PushPullParts, IoError> {
     let (s0, p0) = switch(project, components, "study.switches[0]", &switches[0])?;
     let (s1, p1) = switch(project, components, "study.switches[1]", &switches[1])?;
     let (r0, p2) = rectifier(project, components, "study.rectifier[0]", &rectifiers[0])?;
@@ -258,7 +261,7 @@ pub(crate) fn analytic_push_pull(
     rectifiers: &[String; 2],
 ) -> Result<ProjectResult, IoError> {
     let (s, r, placed) = push_pull_parts(project, components, switches, rectifiers)?;
-    let (devices, _, t_sink) = coupled(project, &placed, |t| {
+    let (devices, t_sink) = coupled(project, &placed, |t| {
         let l = op.losses([&s[0], &s[1]], [&r[0], &r[1]], [t[0], t[1], t[2], t[3]])?;
         Ok(vec![
             l.switches[0],
