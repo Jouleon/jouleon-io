@@ -18,12 +18,12 @@ use crate::{
 /// are not implemented yet give their [`IoError::Unsupported`].
 ///
 /// Buck, half bridge and B6 take the simulation inputs and the library values of `ctx`. The
-/// boost, DAB, full-bridge, flyback, CLLC and bidirectional-CLL layouts draw ideal devices
-/// that name their parts (a circuit run takes the datasheet models from the parts) with their
-/// own drawing values; with a project the boost rectifier is drawn as a diode for a diode
-/// placement ([`boost::schematic_for_project`]); the resonant layouts follow the power
+/// boost, DAB, full-bridge, flyback, push-pull, CLLC and bidirectional-CLL layouts draw ideal
+/// devices that name their parts (a circuit run takes the datasheet models from the parts)
+/// with their own drawing values; with a project the boost rectifier is drawn as a diode for
+/// a diode placement ([`boost::schematic_for_project`]); the resonant layouts follow the power
 /// direction of the operating point (the receiving bridge as ideal diodes without parts).
-/// Their period is 1/f_sw. Push-pull has no layout yet.
+/// Their period is 1/f_sw.
 pub(super) fn lay_out(study: &Study, ctx: &Context<'_>) -> Result<Laid, IoError> {
     let switched = |schematic: Schematic, f_sw: f64| Laid {
         schematic,
@@ -56,7 +56,10 @@ pub(super) fn lay_out(study: &Study, ctx: &Context<'_>) -> Result<Laid, IoError>
             operating_point: op,
             ..
         } => Ok(switched(flyback::schematic(study)?, op.f_sw)),
-        Study::PushPull { .. } => not_laid_out(push_pull::schematic(study)),
+        Study::PushPull {
+            operating_point: op,
+            ..
+        } => Ok(switched(push_pull::schematic(study)?, op.f_sw)),
         Study::Cllc {
             operating_point: op,
             ..
@@ -69,14 +72,6 @@ pub(super) fn lay_out(study: &Study, ctx: &Context<'_>) -> Result<Laid, IoError>
             "an own-circuit study has no template schematic; its schematic is the study".into(),
         )),
     }
-}
-
-/// The error of a layout stub (its own [`IoError::Unsupported`] message).
-fn not_laid_out(stub: Result<Schematic, IoError>) -> Result<Laid, IoError> {
-    Err(match stub {
-        Err(e) => e,
-        Ok(_) => IoError::Unsupported("the schematic of this template has no period yet".into()),
-    })
 }
 
 fn laid(project: &Project, components: &Library) -> Result<Laid, IoError> {

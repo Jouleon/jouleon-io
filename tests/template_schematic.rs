@@ -294,13 +294,15 @@ fn symbols_carry_the_library_values_at_25_degrees() {
     assert_eq!(hs.part.as_deref(), Some("high_side"));
 }
 
+/// Every template is laid out (push-pull, CLLC and bidirectional CLL were the last stubs that
+/// gave [`IoError::Unsupported`]).
 #[test]
-fn unimplemented_templates_still_say_so() {
-    let p = template_default_project(TemplateTopology::PushPull);
-    assert!(matches!(
-        project_template_schematic(&p, &Library::default()),
-        Err(IoError::Unsupported(_))
-    ));
+fn every_template_is_laid_out() {
+    for t in TemplateTopology::ALL {
+        let p = template_default_project(t);
+        let s = project_template_schematic(&p, &Library::default());
+        assert!(s.is_ok(), "{t}: {s:?}");
+    }
 }
 
 /// The example projects are format-11 files whose stored schematic is the current layout of
@@ -343,7 +345,8 @@ fn example_projects_carry_a_current_schematic() {
     assert_eq!(n, 7);
 }
 
-/// The topology layouts (boost, DAB, full bridge, flyback, CLLC, bidirectional CLL) go through the project-level
+/// The topology layouts (boost, DAB, full bridge, flyback, push-pull, CLLC, bidirectional
+/// CLL) go through the project-level
 /// dispatcher too: the stored schematic is the layout of the study, and "edit as my own
 /// circuit" gives a valid circuit project over one switching period.
 #[test]
@@ -354,6 +357,7 @@ fn topology_layouts_are_stored_and_become_circuit_projects() {
         TemplateTopology::Dab,
         TemplateTopology::FullBridge,
         TemplateTopology::Flyback,
+        TemplateTopology::PushPull,
         TemplateTopology::Cllc,
         TemplateTopology::BidirectionalCll,
     ] {
@@ -373,6 +377,9 @@ fn topology_layouts_are_stored_and_become_circuit_projects() {
                 operating_point, ..
             } => operating_point.f_sw,
             Study::Flyback {
+                operating_point, ..
+            } => operating_point.f_sw,
+            Study::PushPull {
                 operating_point, ..
             } => operating_point.f_sw,
             Study::Cllc {
@@ -404,12 +411,6 @@ fn topology_layouts_are_stored_and_become_circuit_projects() {
             }
         }
     }
-    // Push-pull has no layout yet.
-    let p = template_default_project(TemplateTopology::PushPull);
-    assert!(matches!(
-        p.to_circuit_project(&lib),
-        Err(IoError::Unsupported(_))
-    ));
 }
 
 /// With a project, the boost rectifier of a diode placement is drawn as a diode.

@@ -11,10 +11,11 @@ const GATE: [&str; 4] = ["f_sw", "duty", "phase", "t_dead"];
 const SINE: [&str; 3] = ["sine_amplitude", "sine_f_m", "sine_angle"];
 /// Keys of transformer winding k (1-based): `w{k}_turns`, `w{k}_r` (Ω), `w{k}_l_leak` (H),
 /// `w{k}_i0` (A).
-const WINDING: [[&str; 4]; 3] = [
+const WINDING: [[&str; 4]; 4] = [
     ["w1_turns", "w1_r", "w1_l_leak", "w1_i0"],
     ["w2_turns", "w2_r", "w2_l_leak", "w2_i0"],
     ["w3_turns", "w3_r", "w3_l_leak", "w3_i0"],
+    ["w4_turns", "w4_r", "w4_l_leak", "w4_i0"],
 ];
 
 fn waveform_keys(w: &Waveform) -> Vec<&'static str> {

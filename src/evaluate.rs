@@ -1473,16 +1473,35 @@ fn template_setup(
         }
         Study::PushPull {
             operating_point: op,
+            switches,
+            rectifier,
             ..
         } => {
-            // The core has no circuit template for the push-pull yet (Error::Unsupported).
-            let e = PushPullTemplate::from_operating_point(op, Vec::new())
-                .err()
-                .unwrap_or_else(|| jouleon_core::Error::Unsupported("push-pull template".into()));
-            return Err(match e {
-                jouleon_core::Error::Unsupported(m) => IoError::Unsupported(m),
-                e => IoError::Calculation(e),
-            });
+            let (s, r, placed) =
+                crate::isolated::push_pull_parts(project, components, switches, rectifier)?;
+            let r_th_ja = per_device_paths(project, &placed)?;
+            let c_out = match sim.c_out {
+                Some(c) => c,
+                None => PushPullTemplate::nominal_c_out(op).map_err(calc)?,
+            };
+            let devices = s
+                .iter()
+                .map(|m| TemplateDevice::Mosfet {
+                    params: m.clone(),
+                    body_diode: None,
+                })
+                .chain(r.iter().cloned().map(TemplateDevice::Diode))
+                .collect();
+            let t = PushPullTemplate::from_operating_point(op, c_out, devices).map_err(calc)?;
+            TemplateSetup {
+                template: PeriodicTemplate::PushPull(t),
+                r_th_ja,
+                t_ambient,
+                f_sw: op.f_sw,
+                p_out: op.p_out(),
+                ids: placed.into_iter().map(|p| (p.id, p.is_diode)).collect(),
+                inductor: None,
+            }
         }
         Study::FullBridge {
             operating_point: op,
@@ -1599,10 +1618,13 @@ fn periodic_setup(
     if let Some(x) = sim.rel_tol {
         opts.rel_tol = x;
     }
-    if matches!(project.study, Study::FullBridge { .. }) {
-        // The four ideal rectifier diodes leave a period-to-period noise of about 1e-9 of the
-        // state (`FullBridgeTemplate` docs): the core defaults 1e-9 / 1e-6 are not reached
-        // reliably, these are.
+    if matches!(
+        project.study,
+        Study::FullBridge { .. } | Study::PushPull { .. }
+    ) {
+        // The ideal rectifier diodes leave a period-to-period noise of about 1e-9 of the
+        // state (`FullBridgeTemplate` docs, same for the push-pull's centre-tapped
+        // rectifier): the core defaults 1e-9 / 1e-6 are not reached reliably, these are.
         opts.ss_tol = 1e-7;
         opts.loss_tol = 1e-5;
     }
@@ -1611,6 +1633,14 @@ fn periodic_setup(
         PeriodicTemplate::Cllc(_) | PeriodicTemplate::BidirectionalCll(_)
     ) {
         opts.ss_tol = jouleon_core::circuit::templates::RESONANT_SS_TOL;
+    }
+    if matches!(project.study, Study::PushPull { .. }) {
+        // The rectifier snubber's ring (`PUSH_PULL_SNUBBER_RING`·f_sw) is integrated to the
+        // LTE tolerance only: its loss differs by a few 1e-4 between the first and the second
+        // period of the convergence check (different step sequences after the start), i.e. up
+        // to ≈ 1e-5 of the dissipated power with synchronous rectifiers, while the state
+        // residual is ≈ 1e-9 (`PushPullTemplate` docs).
+        opts.loss_tol = 1e-4;
     }
     if let Some(x) = sim.ss_tol {
         opts.ss_tol = x;
@@ -1684,9 +1714,10 @@ fn periodic(
         Some(l) => Some(periodic_inductor_result(&r, l, setup.t_ambient)?),
         None => None,
     };
-    // Flyback: the clamp loss is the average power the clamp source V_cl absorbs.
+    // Flyback and push-pull: the clamp loss is the average power the clamp source V_cl
+    // absorbs (the leakage energy; the template docs).
     let clamp_loss = match &setup.template {
-        PeriodicTemplate::Flyback(_) => r.power("V_cl"),
+        PeriodicTemplate::Flyback(_) | PeriodicTemplate::PushPull(_) => r.power("V_cl"),
         _ => None,
     };
     let total = loss_total(
