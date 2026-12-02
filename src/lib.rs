@@ -367,8 +367,9 @@ pub enum Study {
         schematic: Option<Schematic>,
     },
     /// Synchronous or asynchronous boost converter (non-isolated step-up) (since format
-    /// version 11). Not calculated yet: evaluating it returns [`IoError::Unsupported`]
-    /// until V23-CORE-02 implements the model.
+    /// version 11): a MOSFET or diode rectifier and a MOSFET low-side switch; CCM and, with a
+    /// diode, DCM (`jouleon_core::topology::BoostOperatingPoint`). Modes 1, 2/3 (needs
+    /// `simulation.c_out`) and 4.
     Boost {
         /// Operating point (SI units, see `jouleon_core::topology::BoostOperatingPoint`).
         operating_point: BoostOperatingPoint,
@@ -563,7 +564,7 @@ pub struct Simulation {
     /// of the switching period, 1/(100·f_sw) with f_sw of the study's operating point.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub h_max: Option<f64>,
-    /// `switching` / `shooting`, buck and half bridge: output capacitance of the template
+    /// `switching` / `shooting`, buck, half bridge and boost: output capacitance of the template
     /// circuit in F (> 0). The analytic operating point does not define it, so it is
     /// required for these studies (no default).
     #[serde(default, skip_serializing_if = "Option::is_none")]

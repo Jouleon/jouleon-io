@@ -38,6 +38,8 @@ use crate::{
     ThermalSetup,
 };
 
+pub(crate) mod boost;
+
 /// Result of [`evaluate`] for one placed device.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeviceResult {
@@ -746,6 +748,12 @@ fn analytic(project: &Project, components: &Library) -> Result<ProjectResult, Io
                 warnings: Vec::new(),
             })
         }
+        Study::Boost {
+            operating_point: op,
+            high_side,
+            low_side,
+            ..
+        } => boost::analytic(project, components, op, high_side, low_side),
         Study::Circuit { .. } => Err(circuit_unsupported()),
         study => Err(template_unsupported(study, false)),
     }
@@ -878,6 +886,18 @@ pub(crate) fn mosfet_pair(
     }
     let hs = library_mosfet(project, components, "study.high_side", high_side)?;
     let ls = library_mosfet(project, components, "study.low_side", low_side)?;
+    let (thermal, t_ambient) =
+        two_device_thermal(project, (high_side, &hs.z_th_jc), (low_side, &ls.z_th_jc))?;
+    Ok((hs, ls, thermal, t_ambient))
+}
+
+/// Thermal setup of the two devices of a buck / half bridge / boost, `(placement id, library
+/// Z_th,jc)` of the high side and the low side (device 0 and 1), and T_a in °C.
+pub(crate) fn two_device_thermal(
+    project: &Project,
+    (high_side, z_hs): (&str, &Foster),
+    (low_side, z_ls): (&str, &Foster),
+) -> Result<(MosfetThermal, f64), IoError> {
     let (t_ambient, devices) = match &project.thermal {
         ThermalSetup::PerDevice { t_ambient, devices } => (t_ambient, devices),
         ThermalSetup::SharedHeatsink {
@@ -887,8 +907,8 @@ pub(crate) fn mosfet_pair(
         } => {
             if mounts.len() != 2 {
                 return Err(IoError::Unsupported(format!(
-                    "buck / half bridge heat sink with {} devices: jouleon-core needs exactly \
-                     the two switches of the study on it",
+                    "buck / half bridge / boost heat sink with {} devices: jouleon-core needs \
+                     exactly the two devices of the study on it",
                     mounts.len()
                 )));
             }
@@ -903,12 +923,12 @@ pub(crate) fn mosfet_pair(
             };
             let sink = SharedHeatsink {
                 devices: vec![
-                    mount("study.high_side", high_side, &hs.z_th_jc)?,
-                    mount("study.low_side", low_side, &ls.z_th_jc)?,
+                    mount("study.high_side", high_side, z_hs)?,
+                    mount("study.low_side", low_side, z_ls)?,
                 ],
                 r_sink_ambient: *r_sink_ambient,
             };
-            return Ok((hs, ls, MosfetThermal::Shared(sink), *t_ambient));
+            return Ok((MosfetThermal::Shared(sink), *t_ambient));
         }
     };
     let r_th_ja = |role: &str, id: &str, lib: &Foster| -> Result<f64, IoError> {
@@ -924,10 +944,10 @@ pub(crate) fn mosfet_pair(
         Ok(path.r_th_ja())
     };
     let r = (
-        r_th_ja("study.high_side", high_side, &hs.z_th_jc)?,
-        r_th_ja("study.low_side", low_side, &ls.z_th_jc)?,
+        r_th_ja("study.high_side", high_side, z_hs)?,
+        r_th_ja("study.low_side", low_side, z_ls)?,
     );
-    Ok((hs, ls, MosfetThermal::PerDevice(r), *t_ambient))
+    Ok((MosfetThermal::PerDevice(r), *t_ambient))
 }
 
 pub(crate) type B6Setup = (IgbtParams, DiodeParams, SharedHeatsink, f64);
@@ -1193,6 +1213,12 @@ fn template_setup(
                 inductor: None,
             }
         }
+        Study::Boost {
+            operating_point: op,
+            high_side,
+            low_side,
+            ..
+        } => boost::template_setup(project, components, sim, op, high_side, low_side, t_ambient)?,
         Study::Circuit { .. } => return Err(circuit_unsupported()),
         study => return Err(template_unsupported(study, true)),
     })

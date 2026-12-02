@@ -410,8 +410,8 @@ static TEMPLATES: [TemplateInfo; 10] = [
         group: TemplateGroup::NonIsolated,
         label_key: "template.boost.name",
         default_name: "Boost 12→48 V, 5 A",
-        implemented: false,
-        task: Some("V23-CORE-02"),
+        implemented: true,
+        task: None,
         modes: ALL_MODES,
         parameters: &[
             param!("boost", "v_in", "V_in", "V", POSITIVE, 12.0, Some(P::InputVoltage)),
@@ -869,18 +869,6 @@ pub(crate) fn template_unsupported(study: &Study, periodic: bool) -> Option<IoEr
     use jouleon_core::circuit::templates as ct;
     use jouleon_core::topology as tp;
     let r = match (study, periodic) {
-        (
-            Study::Boost {
-                operating_point: o, ..
-            },
-            false,
-        ) => tp::boost_losses(o).map(drop),
-        (
-            Study::Boost {
-                operating_point: o, ..
-            },
-            true,
-        ) => ct::BoostTemplate::from_operating_point(o, Vec::new()).map(drop),
         (
             Study::Dab {
                 operating_point: o, ..

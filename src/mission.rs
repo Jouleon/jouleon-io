@@ -21,9 +21,11 @@ use jouleon_core::mission::{
     MissionProgress, MissionResult,
 };
 use jouleon_core::thermal::{Foster, ThermalNetwork, ThermalScheme, ThermalTransient};
+use jouleon_core::topology::BoostRectifier;
 use serde::{Deserialize, Serialize};
 
-use crate::evaluate::{b6_setup, junction_case, mosfet_pair, MosfetThermal};
+use crate::evaluate::boost::parts as boost_parts;
+use crate::evaluate::{b6_setup, junction_case, mosfet_pair, two_device_thermal, MosfetThermal};
 use crate::{
     set_parameter, IoError, Project, ProjectDocument, ProjectParameter, Study, ThermalSetup,
 };
@@ -335,7 +337,7 @@ pub fn load_profile_csv(profile: &ProjectLoadProfile) -> String {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MissionEvaluation {
     /// [`crate::PartRef::id`] of each heat source of the result, in study order (buck / half
-    /// bridge: high side, low side; B6: six IGBTs, then six diodes).
+    /// bridge and boost: high side, low side; B6: six IGBTs, then six diodes).
     pub devices: Vec<String>,
     /// The core's mission result (junction temperatures in °C, losses in W, energies in J,
     /// rainflow cycles; series indexed like `devices`).
@@ -345,6 +347,7 @@ pub struct MissionEvaluation {
 /// Device parameters of the loss function.
 enum Devices {
     Mosfets(MosfetParams, MosfetParams),
+    Boost(BoostRectifier, MosfetParams),
     B6(IgbtParams, DiodeParams),
 }
 
@@ -428,6 +431,33 @@ pub fn evaluate_mission_observed(
                 model,
             )
         }
+        Study::Boost {
+            high_side,
+            low_side,
+            ..
+        } => {
+            let p = boost_parts(project, &doc.components, high_side, low_side)?;
+            let (setup, _) = two_device_thermal(
+                project,
+                (high_side, &p.z_rectifier),
+                (low_side, &p.z_low_side),
+            )?;
+            let model = match setup {
+                MosfetThermal::Shared(sink) => {
+                    ThermalTransient::shared_heatsink(&sink, c_sink, ThermalScheme::Exponential)
+                        .map_err(calc)?
+                }
+                MosfetThermal::PerDevice(_) => per_device_model(
+                    project,
+                    &[(high_side, &p.z_rectifier), (low_side, &p.z_low_side)],
+                )?,
+            };
+            (
+                Devices::Boost(p.rectifier, p.low_side),
+                vec![high_side.clone(), low_side.clone()],
+                model,
+            )
+        }
         Study::B6 { igbts, diodes, .. } => {
             let (igbt, diode, sink, _) = b6_setup(project, &doc.components, igbts, diodes)?;
             let model =
@@ -490,6 +520,17 @@ fn step_losses(project: &Project, devices: &Devices, t_j: &[f64]) -> Result<Vec<
                 .losses(hs, ls, (t_j[0], t_j[1]))
                 .map_err(calc)?;
             Ok(vec![l.high_side.losses.total(), l.low_side.losses.total()])
+        }
+        (
+            Study::Boost {
+                operating_point, ..
+            },
+            Devices::Boost(rectifier, low_side),
+        ) => {
+            let l = operating_point
+                .losses(rectifier, low_side, (t_j[0], t_j[1]))
+                .map_err(calc)?;
+            Ok(vec![l.high_side.total(), l.low_side.total()])
         }
         (
             Study::B6 {
