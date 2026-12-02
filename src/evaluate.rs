@@ -15,18 +15,20 @@
 //! own `total()` values, and a buck total is the core's `LossTotal`.
 
 use jouleon_core::circuit::templates::{
-    simulate_periodic_observed, B6Template, BuckTemplate, JunctionTemperature, PeriodicResult,
-    PeriodicTemplate, TemplateThermal,
+    simulate_periodic_observed, B6Template, BuckTemplate, FullBridgeTemplate, JunctionTemperature,
+    PeriodicResult, PeriodicTemplate, TemplateDevice, TemplateThermal,
 };
 use jouleon_core::circuit::{Control, PeriodicMode, PeriodicOptions, Progress};
 use jouleon_core::coupling::FixedPointOptions;
 use jouleon_core::losses::{
     AcFactorTable, AcResistanceFactor, DiodeParams, FitQuantity, IgbtParams, InductorLosses,
-    InductorParams, LossTotal, LossWarning, Losses, SteinmetzFitRange, WindingResistance,
-    COPPER_TC,
+    InductorParams, LossTotal, LossWarning, Losses, MosfetParams, SteinmetzFitRange,
+    WindingResistance, COPPER_TC,
 };
 use jouleon_core::thermal::{Foster, HeatsinkDevice, SharedHeatsink, ThermalPath};
-use jouleon_core::topology::BuckOperatingPoint;
+use jouleon_core::topology::{
+    synchronous_rectifier, BuckOperatingPoint, FULL_BRIDGE_DEVICES, FULL_BRIDGE_POSITIONS,
+};
 use jouleon_library::datasheet::LibraryRecord;
 use jouleon_library::{IgbtRecord, Library, Switch};
 use serde::{Deserialize, Serialize};
@@ -746,8 +748,191 @@ fn analytic(project: &Project, components: &Library) -> Result<ProjectResult, Io
                 warnings: Vec::new(),
             })
         }
+        Study::FullBridge {
+            operating_point: op,
+            primary,
+            rectifier,
+            ..
+        } => {
+            let parts = full_bridge_parts(project, components, primary, rectifier)?;
+            let (thermal, t_a) = full_bridge_thermal(project, &parts)?;
+            let (losses, t_j, t_sink) = match thermal {
+                FullBridgeThermal::PerDevice(r_th_ja) => {
+                    let r = op
+                        .losses_coupled(&parts.primary, &parts.rectifier, &r_th_ja, t_a, &options())
+                        .map_err(IoError::Calculation)?;
+                    (r.losses, r.t_j, None)
+                }
+                FullBridgeThermal::Shared(sink) => {
+                    let r = op
+                        .losses_coupled_shared_heatsink(
+                            &parts.primary,
+                            &parts.rectifier,
+                            &sink,
+                            t_a,
+                            &options(),
+                        )
+                        .map_err(IoError::Calculation)?;
+                    let t = r.temperatures;
+                    (r.losses, t.t_j, Some(t.t_sink))
+                }
+            };
+            let devices = parts
+                .ids
+                .iter()
+                .zip(losses.devices().iter().zip(&t_j))
+                .map(|((id, is_diode), (l, &t_j))| device_result(id, *is_diode, l, t_j))
+                .collect();
+            Ok(ProjectResult {
+                devices,
+                total_loss: losses.total(),
+                efficiency: eta(op.p_out(), losses.total())?,
+                t_sink,
+                mode: SimulationMode::Analytic,
+                periodic: None,
+                inductor: None,
+                warnings: Vec::new(),
+            })
+        }
         Study::Circuit { .. } => Err(circuit_unsupported()),
         study => Err(template_unsupported(study, false)),
+    }
+}
+
+/// Result of a template device: a switch with its switching loss, or a diode whose
+/// recovery loss the core reports as `switching`.
+fn device_result(id: &str, is_diode: bool, l: &Losses, t_j: f64) -> DeviceResult {
+    if is_diode {
+        DeviceResult {
+            part: id.into(),
+            conduction: l.conduction,
+            switching: 0.0,
+            reverse_recovery: l.switching,
+            t_j,
+        }
+    } else {
+        switch_result(id, l, t_j)
+    }
+}
+
+/// Core parameters of the eight devices of a full-bridge study.
+pub(crate) struct FullBridgeParts {
+    /// Primary MOSFETs (leg a upper, a lower, b upper, b lower).
+    pub(crate) primary: [MosfetParams; FULL_BRIDGE_POSITIONS],
+    /// Rectifiers in the same order: a `diode` placement's diode, or a `mosfet` placement as
+    /// the core's `synchronous_rectifier`.
+    pub(crate) rectifier: [DiodeParams; FULL_BRIDGE_POSITIONS],
+    /// Library Z_th,jc of the eight devices (primary, then rectifiers).
+    pub(crate) z_th_jc: Vec<Foster>,
+    /// Placement ids of the eight devices and whether each is a `diode` placement.
+    pub(crate) ids: Vec<(String, bool)>,
+}
+
+/// The parts of a full-bridge study: four `mosfet` placements on the primary, four `diode`
+/// or `mosfet` placements in the rectifier, all eight distinct (each has its own thermal
+/// entry).
+pub(crate) fn full_bridge_parts(
+    project: &Project,
+    components: &Library,
+    primary: &[String; FULL_BRIDGE_POSITIONS],
+    rectifier: &[String; FULL_BRIDGE_POSITIONS],
+) -> Result<FullBridgeParts, IoError> {
+    let all: Vec<&String> = primary.iter().chain(rectifier).collect();
+    for (k, id) in all.iter().enumerate() {
+        if all[..k].contains(id) {
+            return Err(invalid(format!(
+                "full bridge: part \"{id}\" is placed twice; each of the eight positions needs \
+                 its own placement"
+            )));
+        }
+    }
+    let lib = |e: jouleon_library::LibraryError| invalid(format!("library: {e}"));
+    let mut z_th_jc = Vec::with_capacity(FULL_BRIDGE_DEVICES);
+    let mut ids = Vec::with_capacity(FULL_BRIDGE_DEVICES);
+    let mut p = Vec::with_capacity(FULL_BRIDGE_POSITIONS);
+    for (k, id) in primary.iter().enumerate() {
+        let s = library_mosfet(project, components, &format!("study.primary[{k}]"), id)?;
+        p.push(s.electrical);
+        z_th_jc.push(s.z_th_jc);
+        ids.push((id.clone(), false));
+    }
+    let mut r = Vec::with_capacity(FULL_BRIDGE_POSITIONS);
+    for (k, id) in rectifier.iter().enumerate() {
+        let role = format!("study.rectifier[{k}]");
+        let kind = project
+            .part(id)
+            .ok_or_else(|| invalid(format!("{role} refers to unknown part \"{id}\"")))?
+            .kind;
+        if kind == PartKind::Diode {
+            let rec = library_igbt(project, components, &role, id, PartKind::Diode)?;
+            r.push(rec.diode_params().map_err(lib)?);
+            z_th_jc.push(rec.diode.z_th_jc);
+            ids.push((id.clone(), true));
+        } else {
+            let s = library_mosfet(project, components, &role, id)?;
+            r.push(synchronous_rectifier(&s.electrical));
+            z_th_jc.push(s.z_th_jc);
+            ids.push((id.clone(), false));
+        }
+    }
+    let arr = |what: &str| invalid(format!("full bridge: four {what} expected"));
+    Ok(FullBridgeParts {
+        primary: p.try_into().map_err(|_| arr("primary switches"))?,
+        rectifier: r.try_into().map_err(|_| arr("rectifiers"))?,
+        z_th_jc,
+        ids,
+    })
+}
+
+/// Thermal setup of a full bridge (mode 1).
+pub(crate) enum FullBridgeThermal {
+    /// R_th,ja in K/W per device (primary, then rectifiers).
+    PerDevice([f64; FULL_BRIDGE_DEVICES]),
+    /// All eight devices on one heat sink, in the same order.
+    Shared(SharedHeatsink),
+}
+
+/// The thermal setup of a full-bridge study with T_a in °C.
+pub(crate) fn full_bridge_thermal(
+    project: &Project,
+    parts: &FullBridgeParts,
+) -> Result<(FullBridgeThermal, f64), IoError> {
+    match &project.thermal {
+        ThermalSetup::PerDevice { t_ambient, .. } => {
+            let mut r = [0.0; FULL_BRIDGE_DEVICES];
+            for (k, ((id, _), z)) in parts.ids.iter().zip(&parts.z_th_jc).enumerate() {
+                r[k] = per_device_r_th_ja(project, &format!("full bridge part {k}"), id, z)?;
+            }
+            Ok((FullBridgeThermal::PerDevice(r), *t_ambient))
+        }
+        ThermalSetup::SharedHeatsink {
+            t_ambient,
+            r_sink_ambient,
+            devices: mounts,
+        } => {
+            if mounts.len() != FULL_BRIDGE_DEVICES {
+                return Err(IoError::Unsupported(format!(
+                    "full-bridge heat sink with {} devices: jouleon-core needs exactly the \
+                     eight devices of the study on it",
+                    mounts.len()
+                )));
+            }
+            let mut devices = Vec::with_capacity(FULL_BRIDGE_DEVICES);
+            for ((id, _), z) in parts.ids.iter().zip(&parts.z_th_jc) {
+                let m = mounts.iter().find(|m| &m.part == id).ok_or_else(|| {
+                    invalid(format!("full bridge: part \"{id}\" has no thermal entry"))
+                })?;
+                devices.push(HeatsinkDevice {
+                    junction_case: junction_case(&m.junction_case, z)?,
+                    r_case_sink: m.r_case_sink,
+                });
+            }
+            let sink = SharedHeatsink {
+                devices,
+                r_sink_ambient: *r_sink_ambient,
+            };
+            Ok((FullBridgeThermal::Shared(sink), *t_ambient))
+        }
     }
 }
 
@@ -1193,6 +1378,46 @@ fn template_setup(
                 inductor: None,
             }
         }
+        Study::FullBridge {
+            operating_point: op,
+            primary,
+            rectifier,
+            ..
+        } => {
+            let parts = full_bridge_parts(project, components, primary, rectifier)?;
+            let r_th_ja = parts
+                .ids
+                .iter()
+                .zip(&parts.z_th_jc)
+                .enumerate()
+                .map(|(k, ((id, _), z))| {
+                    per_device_r_th_ja(project, &format!("full bridge part {k}"), id, z)
+                })
+                .collect::<Result<Vec<_>, IoError>>()?;
+            let c_out = match sim.c_out {
+                Some(c) => c,
+                None => FullBridgeTemplate::nominal_c_out(op).map_err(calc)?,
+            };
+            let devices = parts
+                .primary
+                .iter()
+                .map(|m| TemplateDevice::Mosfet {
+                    params: m.clone(),
+                    body_diode: None,
+                })
+                .chain(parts.rectifier.iter().cloned().map(TemplateDevice::Diode))
+                .collect();
+            let t = FullBridgeTemplate::from_operating_point(op, c_out, devices).map_err(calc)?;
+            TemplateSetup {
+                template: PeriodicTemplate::FullBridge(t),
+                r_th_ja,
+                t_ambient,
+                f_sw: op.f_sw,
+                p_out: op.p_out(),
+                ids: parts.ids,
+                inductor: None,
+            }
+        }
         Study::Circuit { .. } => return Err(circuit_unsupported()),
         study => return Err(template_unsupported(study, true)),
     })
@@ -1246,6 +1471,13 @@ fn periodic_setup(
     let mut opts = PeriodicOptions::new(mode, h_max);
     if let Some(x) = sim.rel_tol {
         opts.rel_tol = x;
+    }
+    if matches!(project.study, Study::FullBridge { .. }) {
+        // The four ideal rectifier diodes leave a period-to-period noise of about 1e-9 of the
+        // state (`FullBridgeTemplate` docs): the core defaults 1e-9 / 1e-6 are not reached
+        // reliably, these are.
+        opts.ss_tol = 1e-7;
+        opts.loss_tol = 1e-5;
     }
     if let Some(x) = sim.ss_tol {
         opts.ss_tol = x;
