@@ -823,6 +823,12 @@ fn analytic(project: &Project, components: &Library) -> Result<ProjectResult, Io
                 clamp_loss: None,
             })
         }
+        Study::Dab {
+            operating_point: op,
+            primary,
+            secondary,
+            ..
+        } => crate::dab::analytic(project, components, op, primary, secondary),
         Study::Circuit { .. } => Err(circuit_unsupported()),
         study => Err(template_unsupported(study, false)),
     }
@@ -966,19 +972,22 @@ pub(crate) fn full_bridge_thermal(
 }
 
 /// Fixed-point options of every coupled solve (the core defaults).
-fn options() -> FixedPointOptions {
+pub(crate) fn options() -> FixedPointOptions {
     FixedPointOptions::default()
 }
 
 /// Efficiency from the core's `p_out()` and total loss; `None` where the core leaves it
 /// undefined (`jouleon_core::topology::efficiency` returns an error only then, the inputs are
 /// already validated by the loss solve).
-fn eta(p_out: jouleon_core::Result<f64>, total_loss: f64) -> Result<Option<f64>, IoError> {
+pub(crate) fn eta(
+    p_out: jouleon_core::Result<f64>,
+    total_loss: f64,
+) -> Result<Option<f64>, IoError> {
     let p_out = p_out.map_err(IoError::Calculation)?;
     Ok(jouleon_core::topology::efficiency(p_out, total_loss).ok())
 }
 
-fn switch_result(id: &str, l: &Losses, t_j: f64) -> DeviceResult {
+pub(crate) fn switch_result(id: &str, l: &Losses, t_j: f64) -> DeviceResult {
     DeviceResult {
         part: id.into(),
         conduction: l.conduction,
@@ -1257,7 +1266,7 @@ pub(crate) fn b6_setup(
 
 /// Junction-to-ambient resistance R_th,jc + `r_case_ambient` in K/W of the per-device entry
 /// of `id` (`ThermalPath::r_th_ja` of the core).
-fn per_device_r_th_ja(
+pub(crate) fn per_device_r_th_ja(
     project: &Project,
     role: &str,
     id: &str,
@@ -1507,6 +1516,24 @@ fn template_setup(
                 f_sw: op.f_sw,
                 p_out: op.p_out(),
                 ids: parts.ids,
+                inductor: None,
+            }
+        }
+        Study::Dab {
+            operating_point: op,
+            primary,
+            secondary,
+            ..
+        } => {
+            let (template, r_th_ja, ids) =
+                crate::dab::template(project, components, op, primary, secondary)?;
+            TemplateSetup {
+                template,
+                r_th_ja,
+                t_ambient,
+                f_sw: op.f_sw,
+                p_out: op.p_out(),
+                ids: ids.into_iter().map(|id| (id, false)).collect(),
                 inductor: None,
             }
         }
