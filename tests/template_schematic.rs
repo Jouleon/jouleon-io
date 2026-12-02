@@ -340,7 +340,7 @@ fn example_projects_carry_a_current_schematic() {
         assert!(doc.project.study.template_schematic().is_some(), "{name:?}");
         n += 1;
     }
-    assert_eq!(n, 7);
+    assert_eq!(n, 11);
 }
 
 /// The topology layouts (boost, DAB, full bridge, flyback) go through the project-level
