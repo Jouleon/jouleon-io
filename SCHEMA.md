@@ -49,24 +49,35 @@ authoritative field set is the template registry (`src/registry.rs`).
 - `validate` checks the new studies through the registry: every required operating-point
   field is a finite number, every role has its number of ids, every id resolves, no id is used
   twice. A stored schematic's symbol `part` must resolve and be used once (as in version 10).
-- The stored schematic of buck, half bridge and B6 is laid out by
-  `schematic::templates` (V23-IO-01): fixed hand-placed layouts whose symbol values are those
+- The stored schematic of every template (buck, half bridge and B6 since V23-IO-01, the new
+  ones with their topology) is laid out by `schematic::templates`: fixed hand-placed layouts whose symbol values are those
   of the core's mode-3 template circuit at 25 °C; MOSFET / IGBT symbols reference the study's
   parts in `part`. It is derived data: `Project::refresh_template_schematic` rewrites it when
   the operating point, the parts or `simulation.c_out` / `f_out` change (the FFI creates it with
   a new project, the app calls the refresh after every edit), and `Project::to_circuit_project`
   makes the own-circuit project of "edit as own circuit". The example projects are written in
   version 11 with it.
-- `evaluate` of a new study is `IoError::Unsupported` naming the open task until
-  `jouleon-core` implements the topology (stubs `topology::<x>_losses`,
-  `circuit::templates::<X>Template` return `Error::Unsupported`).
+- `evaluate` calculates every new study in all three simulation modes (the registry has
+  `implemented: true` for all ten templates): mode 1 through `jouleon_core::topology::<x>_losses`
+  (the resonant studies as first-harmonic approximation), modes 2 and 3 through
+  `jouleon_core::circuit::templates::<X>Template`. `simulation.c_out` is required in modes 2/3
+  for boost and flyback and optional (nominal value of the core) for the full bridge and
+  push-pull; DAB, CLLC and the bidirectional CLL need none. Every new study takes a per-device or a
+  shared-heat-sink thermal setup in mode 1; the switching and shooting modes need `per_device` (the core couples each device through its own R_th,ja).
+- Operating-point fields beyond the registry table: `full_bridge.operating_point.c_oss` (F,
+  optional, default 0, written only when not 0; not a registry parameter, so the generic forms
+  do not show it) and `cllc` / `bidirectional_cll` `operating_point.direction` (`"forward"`
+  default, omitted when written, or `"reverse"`; an enum parameter of the registry,
+  `template_choice` / `set_template_choice`).
 - New `ProjectParameter`s: `phase_shift`, `turns_ratio`, `series_inductance`,
   `magnetizing_inductance`, `resonant_capacitance`; `set_parameter` maps them (and the
   existing ones) for the new studies through `TemplateParameter::parameter`.
 
 Test files: `tests/data/v11_dab.jouleon`, `tests/data/v11_buck_schematic.jouleon`
-(`tests/v11.rs`: byte-stable round trip, rejection in version 10, validation, evaluation
-errors, parameters).
+(`tests/v11.rs`: byte-stable round trip, rejection in version 10, validation, parameters);
+evaluation and schematics of the templates: `tests/boost.rs`, `dab.rs`, `full_bridge.rs`,
+`flyback_push_pull.rs`, `resonant.rs`, `template_schematic.rs`, `transformer.rs`. Example
+projects in format 11 with a stored schematic: `examples/projects/` (one per template).
 
 ### Migration v10 → v11
 
