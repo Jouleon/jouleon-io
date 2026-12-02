@@ -337,6 +337,8 @@ const B6_POSITIONS: &[&str] = &[
     "a_upper", "a_lower", "b_upper", "b_lower", "c_upper", "c_lower",
 ];
 
+// One line per parameter and role, so that each topology task edits only its own lines.
+#[rustfmt::skip]
 static TEMPLATES: [TemplateInfo; 10] = [
     TemplateInfo {
         topology: TemplateTopology::Buck,
@@ -348,59 +350,12 @@ static TEMPLATES: [TemplateInfo; 10] = [
         task: None,
         modes: ALL_MODES,
         parameters: &[
-            param!(
-                "buck",
-                "v_in",
-                "V_in",
-                "V",
-                POSITIVE,
-                48.0,
-                Some(P::InputVoltage)
-            ),
-            param!(
-                "buck",
-                "v_out",
-                "V_out",
-                "V",
-                POSITIVE,
-                12.0,
-                Some(P::OutputVoltage)
-            ),
-            param!(
-                "buck",
-                "i_out",
-                "I_out",
-                "A",
-                NON_NEGATIVE,
-                20.0,
-                Some(P::LoadCurrent)
-            ),
-            TemplateParameter {
-                optional: true,
-                ..param!(
-                    "buck",
-                    "i_ripple",
-                    "ΔI_L",
-                    "A",
-                    NON_NEGATIVE,
-                    4.0,
-                    Some(P::RippleCurrent)
-                )
-            },
-            TemplateParameter {
-                optional: true,
-                default: None,
-                ..param!("buck", "l", "L", "H", POSITIVE, 0.0, Some(P::Inductance))
-            },
-            param!(
-                "buck",
-                "f_sw",
-                "f_sw",
-                "Hz",
-                POSITIVE,
-                200e3,
-                Some(P::SwitchingFrequency)
-            ),
+            param!("buck", "v_in", "V_in", "V", POSITIVE, 48.0, Some(P::InputVoltage)),
+            param!("buck", "v_out", "V_out", "V", POSITIVE, 12.0, Some(P::OutputVoltage)),
+            param!("buck", "i_out", "I_out", "A", NON_NEGATIVE, 20.0, Some(P::LoadCurrent)),
+            TemplateParameter { optional: true, ..param!("buck", "i_ripple", "ΔI_L", "A", NON_NEGATIVE, 4.0, Some(P::RippleCurrent)) },
+            TemplateParameter { optional: true, default: None, ..param!("buck", "l", "L", "H", POSITIVE, 0.0, Some(P::Inductance)) },
+            param!("buck", "f_sw", "f_sw", "Hz", POSITIVE, 200e3, Some(P::SwitchingFrequency)),
         ],
         roles: &[
             role!("buck", "high_side", &[], MOSFET, "example-si-100v"),
@@ -417,51 +372,11 @@ static TEMPLATES: [TemplateInfo; 10] = [
         task: None,
         modes: ALL_MODES,
         parameters: &[
-            param!(
-                "half_bridge",
-                "v_dc",
-                "V_dc",
-                "V",
-                POSITIVE,
-                800.0,
-                Some(P::InputVoltage)
-            ),
-            param!(
-                "half_bridge",
-                "v_out",
-                "V_out",
-                "V",
-                POSITIVE,
-                400.0,
-                Some(P::OutputVoltage)
-            ),
-            param!(
-                "half_bridge",
-                "i_l_avg",
-                "I_L,avg",
-                "A",
-                ANY,
-                20.0,
-                Some(P::LoadCurrent)
-            ),
-            param!(
-                "half_bridge",
-                "i_ripple",
-                "ΔI_L",
-                "A",
-                NON_NEGATIVE,
-                8.0,
-                Some(P::RippleCurrent)
-            ),
-            param!(
-                "half_bridge",
-                "f_sw",
-                "f_sw",
-                "Hz",
-                POSITIVE,
-                50e3,
-                Some(P::SwitchingFrequency)
-            ),
+            param!("half_bridge", "v_dc", "V_dc", "V", POSITIVE, 800.0, Some(P::InputVoltage)),
+            param!("half_bridge", "v_out", "V_out", "V", POSITIVE, 400.0, Some(P::OutputVoltage)),
+            param!("half_bridge", "i_l_avg", "I_L,avg", "A", ANY, 20.0, Some(P::LoadCurrent)),
+            param!("half_bridge", "i_ripple", "ΔI_L", "A", NON_NEGATIVE, 8.0, Some(P::RippleCurrent)),
+            param!("half_bridge", "f_sw", "f_sw", "Hz", POSITIVE, 50e3, Some(P::SwitchingFrequency)),
         ],
         roles: &[
             role!("half_bridge", "high_side", &[], MOSFET, "example-sic-1200v"),
@@ -478,51 +393,11 @@ static TEMPLATES: [TemplateInfo; 10] = [
         task: None,
         modes: ALL_MODES,
         parameters: &[
-            param!(
-                "b6",
-                "v_dc",
-                "V_dc",
-                "V",
-                POSITIVE,
-                600.0,
-                Some(P::InputVoltage)
-            ),
-            param!(
-                "b6",
-                "i_peak",
-                "Î",
-                "A",
-                NON_NEGATIVE,
-                100.0,
-                Some(P::LoadCurrent)
-            ),
-            param!(
-                "b6",
-                "m",
-                "m",
-                "1",
-                UNIT_INTERVAL,
-                0.9,
-                Some(P::ModulationIndex)
-            ),
-            param!(
-                "b6",
-                "cos_phi",
-                "cos φ",
-                "1",
-                SIGNED_UNIT,
-                0.85,
-                Some(P::PowerFactor)
-            ),
-            param!(
-                "b6",
-                "f_sw",
-                "f_sw",
-                "Hz",
-                NON_NEGATIVE,
-                10e3,
-                Some(P::SwitchingFrequency)
-            ),
+            param!("b6", "v_dc", "V_dc", "V", POSITIVE, 600.0, Some(P::InputVoltage)),
+            param!("b6", "i_peak", "Î", "A", NON_NEGATIVE, 100.0, Some(P::LoadCurrent)),
+            param!("b6", "m", "m", "1", UNIT_INTERVAL, 0.9, Some(P::ModulationIndex)),
+            param!("b6", "cos_phi", "cos φ", "1", SIGNED_UNIT, 0.85, Some(P::PowerFactor)),
+            param!("b6", "f_sw", "f_sw", "Hz", NON_NEGATIVE, 10e3, Some(P::SwitchingFrequency)),
         ],
         roles: &[
             role!("b6", "igbts", B6_POSITIONS, &[Igbt], "example-igbt-1200v"),
@@ -539,51 +414,11 @@ static TEMPLATES: [TemplateInfo; 10] = [
         task: Some("V23-CORE-02"),
         modes: ALL_MODES,
         parameters: &[
-            param!(
-                "boost",
-                "v_in",
-                "V_in",
-                "V",
-                POSITIVE,
-                12.0,
-                Some(P::InputVoltage)
-            ),
-            param!(
-                "boost",
-                "v_out",
-                "V_out",
-                "V",
-                POSITIVE,
-                48.0,
-                Some(P::OutputVoltage)
-            ),
-            param!(
-                "boost",
-                "i_out",
-                "I_out",
-                "A",
-                NON_NEGATIVE,
-                5.0,
-                Some(P::LoadCurrent)
-            ),
-            param!(
-                "boost",
-                "i_ripple",
-                "ΔI_L",
-                "A",
-                NON_NEGATIVE,
-                4.0,
-                Some(P::RippleCurrent)
-            ),
-            param!(
-                "boost",
-                "f_sw",
-                "f_sw",
-                "Hz",
-                POSITIVE,
-                200e3,
-                Some(P::SwitchingFrequency)
-            ),
+            param!("boost", "v_in", "V_in", "V", POSITIVE, 12.0, Some(P::InputVoltage)),
+            param!("boost", "v_out", "V_out", "V", POSITIVE, 48.0, Some(P::OutputVoltage)),
+            param!("boost", "i_out", "I_out", "A", NON_NEGATIVE, 5.0, Some(P::LoadCurrent)),
+            param!("boost", "i_ripple", "ΔI_L", "A", NON_NEGATIVE, 4.0, Some(P::RippleCurrent)),
+            param!("boost", "f_sw", "f_sw", "Hz", POSITIVE, 200e3, Some(P::SwitchingFrequency)),
         ],
         roles: &[
             role!("boost", "high_side", &[], RECTIFIER, "example-si-100v"),
@@ -600,52 +435,12 @@ static TEMPLATES: [TemplateInfo; 10] = [
         task: Some("V23-CORE-03"),
         modes: ALL_MODES,
         parameters: &[
-            param!(
-                "dab",
-                "v_in",
-                "V_1",
-                "V",
-                POSITIVE,
-                800.0,
-                Some(P::InputVoltage)
-            ),
-            param!(
-                "dab",
-                "v_out",
-                "V_2",
-                "V",
-                POSITIVE,
-                400.0,
-                Some(P::OutputVoltage)
-            ),
+            param!("dab", "v_in", "V_1", "V", POSITIVE, 800.0, Some(P::InputVoltage)),
+            param!("dab", "v_out", "V_2", "V", POSITIVE, 400.0, Some(P::OutputVoltage)),
             param!("dab", "n", "n", "1", POSITIVE, 2.0, Some(P::TurnsRatio)),
-            param!(
-                "dab",
-                "l_s",
-                "L_s",
-                "H",
-                POSITIVE,
-                60e-6,
-                Some(P::SeriesInductance)
-            ),
-            param!(
-                "dab",
-                "phase_shift",
-                "φ",
-                "rad",
-                HALF_PI,
-                FRAC_PI_6,
-                Some(P::PhaseShift)
-            ),
-            param!(
-                "dab",
-                "f_sw",
-                "f_sw",
-                "Hz",
-                POSITIVE,
-                100e3,
-                Some(P::SwitchingFrequency)
-            ),
+            param!("dab", "l_s", "L_s", "H", POSITIVE, 60e-6, Some(P::SeriesInductance)),
+            param!("dab", "phase_shift", "φ", "rad", HALF_PI, FRAC_PI_6, Some(P::PhaseShift)),
+            param!("dab", "f_sw", "f_sw", "Hz", POSITIVE, 100e3, Some(P::SwitchingFrequency)),
         ],
         roles: &[
             role!("dab", "primary", BRIDGE, MOSFET, "example-sic-1200v"),
@@ -662,79 +457,17 @@ static TEMPLATES: [TemplateInfo; 10] = [
         task: Some("V23-CORE-04"),
         modes: ALL_MODES,
         parameters: &[
-            param!(
-                "full_bridge",
-                "v_in",
-                "V_in",
-                "V",
-                POSITIVE,
-                400.0,
-                Some(P::InputVoltage)
-            ),
-            param!(
-                "full_bridge",
-                "v_out",
-                "V_out",
-                "V",
-                POSITIVE,
-                48.0,
-                Some(P::OutputVoltage)
-            ),
-            param!(
-                "full_bridge",
-                "i_out",
-                "I_out",
-                "A",
-                NON_NEGATIVE,
-                20.0,
-                Some(P::LoadCurrent)
-            ),
-            param!(
-                "full_bridge",
-                "n",
-                "n",
-                "1",
-                POSITIVE,
-                4.0,
-                Some(P::TurnsRatio)
-            ),
-            param!(
-                "full_bridge",
-                "l_lk",
-                "L_lk",
-                "H",
-                NON_NEGATIVE,
-                5e-6,
-                Some(P::SeriesInductance)
-            ),
-            param!(
-                "full_bridge",
-                "i_ripple",
-                "ΔI_L",
-                "A",
-                NON_NEGATIVE,
-                4.0,
-                Some(P::RippleCurrent)
-            ),
-            param!(
-                "full_bridge",
-                "f_sw",
-                "f_sw",
-                "Hz",
-                POSITIVE,
-                100e3,
-                Some(P::SwitchingFrequency)
-            ),
+            param!("full_bridge", "v_in", "V_in", "V", POSITIVE, 400.0, Some(P::InputVoltage)),
+            param!("full_bridge", "v_out", "V_out", "V", POSITIVE, 48.0, Some(P::OutputVoltage)),
+            param!("full_bridge", "i_out", "I_out", "A", NON_NEGATIVE, 20.0, Some(P::LoadCurrent)),
+            param!("full_bridge", "n", "n", "1", POSITIVE, 4.0, Some(P::TurnsRatio)),
+            param!("full_bridge", "l_lk", "L_lk", "H", NON_NEGATIVE, 5e-6, Some(P::SeriesInductance)),
+            param!("full_bridge", "i_ripple", "ΔI_L", "A", NON_NEGATIVE, 4.0, Some(P::RippleCurrent)),
+            param!("full_bridge", "f_sw", "f_sw", "Hz", POSITIVE, 100e3, Some(P::SwitchingFrequency)),
         ],
         roles: &[
             role!("full_bridge", "primary", BRIDGE, MOSFET, "example-gan-650v"),
-            role!(
-                "full_bridge",
-                "rectifier",
-                BRIDGE,
-                RECTIFIER,
-                "example-si-100v"
-            ),
+            role!("full_bridge", "rectifier", BRIDGE, RECTIFIER, "example-si-100v"),
         ],
     },
     TemplateInfo {
@@ -747,62 +480,14 @@ static TEMPLATES: [TemplateInfo; 10] = [
         task: Some("V23-CORE-05"),
         modes: ALL_MODES,
         parameters: &[
-            param!(
-                "flyback",
-                "v_in",
-                "V_in",
-                "V",
-                POSITIVE,
-                48.0,
-                Some(P::InputVoltage)
-            ),
-            param!(
-                "flyback",
-                "v_out",
-                "V_out",
-                "V",
-                POSITIVE,
-                12.0,
-                Some(P::OutputVoltage)
-            ),
-            param!(
-                "flyback",
-                "i_out",
-                "I_out",
-                "A",
-                NON_NEGATIVE,
-                2.0,
-                Some(P::LoadCurrent)
-            ),
+            param!("flyback", "v_in", "V_in", "V", POSITIVE, 48.0, Some(P::InputVoltage)),
+            param!("flyback", "v_out", "V_out", "V", POSITIVE, 12.0, Some(P::OutputVoltage)),
+            param!("flyback", "i_out", "I_out", "A", NON_NEGATIVE, 2.0, Some(P::LoadCurrent)),
             param!("flyback", "n", "n", "1", POSITIVE, 2.0, Some(P::TurnsRatio)),
-            param!(
-                "flyback",
-                "l_m",
-                "L_m",
-                "H",
-                POSITIVE,
-                100e-6,
-                Some(P::MagnetizingInductance)
-            ),
-            param!(
-                "flyback",
-                "l_lk",
-                "L_lk",
-                "H",
-                NON_NEGATIVE,
-                1e-6,
-                Some(P::SeriesInductance)
-            ),
+            param!("flyback", "l_m", "L_m", "H", POSITIVE, 100e-6, Some(P::MagnetizingInductance)),
+            param!("flyback", "l_lk", "L_lk", "H", NON_NEGATIVE, 1e-6, Some(P::SeriesInductance)),
             param!("flyback", "v_clamp", "V_cl", "V", POSITIVE, 60.0, None),
-            param!(
-                "flyback",
-                "f_sw",
-                "f_sw",
-                "Hz",
-                POSITIVE,
-                100e3,
-                Some(P::SwitchingFrequency)
-            ),
+            param!("flyback", "f_sw", "f_sw", "Hz", POSITIVE, 100e3, Some(P::SwitchingFrequency)),
         ],
         roles: &[
             role!("flyback", "switch", &[], MOSFET, "example-si-100v"),
@@ -819,76 +504,16 @@ static TEMPLATES: [TemplateInfo; 10] = [
         task: Some("V23-CORE-05"),
         modes: ALL_MODES,
         parameters: &[
-            param!(
-                "push_pull",
-                "v_in",
-                "V_in",
-                "V",
-                POSITIVE,
-                24.0,
-                Some(P::InputVoltage)
-            ),
-            param!(
-                "push_pull",
-                "v_out",
-                "V_out",
-                "V",
-                POSITIVE,
-                12.0,
-                Some(P::OutputVoltage)
-            ),
-            param!(
-                "push_pull",
-                "i_out",
-                "I_out",
-                "A",
-                NON_NEGATIVE,
-                10.0,
-                Some(P::LoadCurrent)
-            ),
-            param!(
-                "push_pull",
-                "n",
-                "n",
-                "1",
-                POSITIVE,
-                1.5,
-                Some(P::TurnsRatio)
-            ),
-            param!(
-                "push_pull",
-                "i_ripple",
-                "ΔI_L",
-                "A",
-                NON_NEGATIVE,
-                2.0,
-                Some(P::RippleCurrent)
-            ),
-            param!(
-                "push_pull",
-                "f_sw",
-                "f_sw",
-                "Hz",
-                POSITIVE,
-                100e3,
-                Some(P::SwitchingFrequency)
-            ),
+            param!("push_pull", "v_in", "V_in", "V", POSITIVE, 24.0, Some(P::InputVoltage)),
+            param!("push_pull", "v_out", "V_out", "V", POSITIVE, 12.0, Some(P::OutputVoltage)),
+            param!("push_pull", "i_out", "I_out", "A", NON_NEGATIVE, 10.0, Some(P::LoadCurrent)),
+            param!("push_pull", "n", "n", "1", POSITIVE, 1.5, Some(P::TurnsRatio)),
+            param!("push_pull", "i_ripple", "ΔI_L", "A", NON_NEGATIVE, 2.0, Some(P::RippleCurrent)),
+            param!("push_pull", "f_sw", "f_sw", "Hz", POSITIVE, 100e3, Some(P::SwitchingFrequency)),
         ],
         roles: &[
-            role!(
-                "push_pull",
-                "switches",
-                &["a", "b"],
-                MOSFET,
-                "example-si-100v"
-            ),
-            role!(
-                "push_pull",
-                "rectifier",
-                &["a", "b"],
-                RECTIFIER,
-                "example-si-100v"
-            ),
+            role!("push_pull", "switches", &["a", "b"], MOSFET, "example-si-100v"),
+            role!("push_pull", "rectifier", &["a", "b"], RECTIFIER, "example-si-100v"),
         ],
     },
     TemplateInfo {
@@ -901,63 +526,15 @@ static TEMPLATES: [TemplateInfo; 10] = [
         task: Some("V23-CORE-06"),
         modes: ALL_MODES,
         parameters: &[
-            param!(
-                "cllc",
-                "v_in",
-                "V_1",
-                "V",
-                POSITIVE,
-                400.0,
-                Some(P::InputVoltage)
-            ),
-            param!(
-                "cllc",
-                "v_out",
-                "V_2",
-                "V",
-                POSITIVE,
-                400.0,
-                Some(P::OutputVoltage)
-            ),
+            param!("cllc", "v_in", "V_1", "V", POSITIVE, 400.0, Some(P::InputVoltage)),
+            param!("cllc", "v_out", "V_2", "V", POSITIVE, 400.0, Some(P::OutputVoltage)),
             param!("cllc", "n", "n", "1", POSITIVE, 1.0, Some(P::TurnsRatio)),
-            param!(
-                "cllc",
-                "l_r1",
-                "L_r1",
-                "H",
-                POSITIVE,
-                30e-6,
-                Some(P::SeriesInductance)
-            ),
-            param!(
-                "cllc",
-                "c_r1",
-                "C_r1",
-                "F",
-                POSITIVE,
-                37.5e-9,
-                Some(P::ResonantCapacitance)
-            ),
+            param!("cllc", "l_r1", "L_r1", "H", POSITIVE, 30e-6, Some(P::SeriesInductance)),
+            param!("cllc", "c_r1", "C_r1", "F", POSITIVE, 37.5e-9, Some(P::ResonantCapacitance)),
             param!("cllc", "l_r2", "L_r2", "H", POSITIVE, 30e-6, None),
             param!("cllc", "c_r2", "C_r2", "F", POSITIVE, 37.5e-9, None),
-            param!(
-                "cllc",
-                "l_m",
-                "L_m",
-                "H",
-                POSITIVE,
-                150e-6,
-                Some(P::MagnetizingInductance)
-            ),
-            param!(
-                "cllc",
-                "f_sw",
-                "f_sw",
-                "Hz",
-                POSITIVE,
-                150e3,
-                Some(P::SwitchingFrequency)
-            ),
+            param!("cllc", "l_m", "L_m", "H", POSITIVE, 150e-6, Some(P::MagnetizingInductance)),
+            param!("cllc", "f_sw", "f_sw", "Hz", POSITIVE, 150e3, Some(P::SwitchingFrequency)),
         ],
         roles: &[
             role!("cllc", "primary", BRIDGE, MOSFET, "example-gan-650v"),
@@ -977,85 +554,17 @@ static TEMPLATES: [TemplateInfo; 10] = [
         // (DOI 10.1109/EPEPEMC.2012.6397282): V_dc = 450 V, V_bat = 17–56 V, f_s = 140 kHz,
         // n = 12.5, L_s = L_p = 172 µH, C_s = 7.5 nF.
         parameters: &[
-            param!(
-                "bidirectional_cll",
-                "v_in",
-                "V_dc",
-                "V",
-                POSITIVE,
-                450.0,
-                Some(P::InputVoltage)
-            ),
-            param!(
-                "bidirectional_cll",
-                "v_out",
-                "V_bat",
-                "V",
-                POSITIVE,
-                36.0,
-                Some(P::OutputVoltage)
-            ),
-            param!(
-                "bidirectional_cll",
-                "n",
-                "n",
-                "1",
-                POSITIVE,
-                12.5,
-                Some(P::TurnsRatio)
-            ),
-            param!(
-                "bidirectional_cll",
-                "c_s",
-                "C_s",
-                "F",
-                POSITIVE,
-                7.5e-9,
-                Some(P::ResonantCapacitance)
-            ),
-            param!(
-                "bidirectional_cll",
-                "l_s",
-                "L_s",
-                "H",
-                POSITIVE,
-                172e-6,
-                Some(P::SeriesInductance)
-            ),
-            param!(
-                "bidirectional_cll",
-                "l_p",
-                "L_p",
-                "H",
-                POSITIVE,
-                172e-6,
-                Some(P::MagnetizingInductance)
-            ),
-            param!(
-                "bidirectional_cll",
-                "f_sw",
-                "f_sw",
-                "Hz",
-                POSITIVE,
-                140e3,
-                Some(P::SwitchingFrequency)
-            ),
+            param!("bidirectional_cll", "v_in", "V_dc", "V", POSITIVE, 450.0, Some(P::InputVoltage)),
+            param!("bidirectional_cll", "v_out", "V_bat", "V", POSITIVE, 36.0, Some(P::OutputVoltage)),
+            param!("bidirectional_cll", "n", "n", "1", POSITIVE, 12.5, Some(P::TurnsRatio)),
+            param!("bidirectional_cll", "c_s", "C_s", "F", POSITIVE, 7.5e-9, Some(P::ResonantCapacitance)),
+            param!("bidirectional_cll", "l_s", "L_s", "H", POSITIVE, 172e-6, Some(P::SeriesInductance)),
+            param!("bidirectional_cll", "l_p", "L_p", "H", POSITIVE, 172e-6, Some(P::MagnetizingInductance)),
+            param!("bidirectional_cll", "f_sw", "f_sw", "Hz", POSITIVE, 140e3, Some(P::SwitchingFrequency)),
         ],
         roles: &[
-            role!(
-                "bidirectional_cll",
-                "primary",
-                BRIDGE,
-                MOSFET,
-                "example-gan-650v"
-            ),
-            role!(
-                "bidirectional_cll",
-                "secondary",
-                BRIDGE,
-                MOSFET,
-                "example-si-100v"
-            ),
+            role!("bidirectional_cll", "primary", BRIDGE, MOSFET, "example-gan-650v"),
+            role!("bidirectional_cll", "secondary", BRIDGE, MOSFET, "example-si-100v"),
         ],
     },
 ];
