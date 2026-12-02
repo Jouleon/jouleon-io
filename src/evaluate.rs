@@ -372,8 +372,9 @@ pub fn evaluate_document_with_waveforms_observed(
 ///   the B6 it lists all 12 devices. `PeriodicOptions::new(mode, h_max)` with the optional
 ///   overrides of [`Simulation`]. Device results are the core's period-average losses per
 ///   template device (in the study order of [`ProjectResult::devices`]); `efficiency` uses
-///   the operating point's `p_out()` like the analytic mode; [`ProjectResult::periodic`]
-///   holds the solver statistics.
+///   the operating point's `p_out()` like the analytic mode (resonant converters: the
+///   simulated power of the receiving source); [`ProjectResult::periodic`] holds the solver
+///   statistics.
 /// - Buck inductor (if present, every mode except analytic): the core's analytic
 ///   operating-point inductor model at `t_ambient` (the simulated inductor current is not
 ///   used); a heat-sink thermal reference is not available in these modes.
@@ -829,8 +830,12 @@ fn analytic(project: &Project, components: &Library) -> Result<ProjectResult, Io
             secondary,
             ..
         } => crate::dab::analytic(project, components, op, primary, secondary),
+        Study::Cllc { .. } | Study::BidirectionalCll { .. } => {
+            let (op, ids) = crate::resonant::resonant_study(&project.study)
+                .ok_or_else(|| invalid("not a resonant study".into()))?;
+            crate::resonant::analytic(project, components, op, &ids)
+        }
         Study::Circuit { .. } => Err(circuit_unsupported()),
-        study => Err(template_unsupported(study, false)),
     }
 }
 
@@ -1537,19 +1542,22 @@ fn template_setup(
                 inductor: None,
             }
         }
+        Study::Cllc { .. } | Study::BidirectionalCll { .. } => {
+            let (op, ids) = crate::resonant::resonant_study(&project.study)
+                .ok_or_else(|| invalid("not a resonant study".into()))?;
+            let (template, r_th_ja, p_out) =
+                crate::resonant::template(project, components, op, &ids)?;
+            TemplateSetup {
+                template,
+                r_th_ja,
+                t_ambient,
+                f_sw: op.f_sw(),
+                p_out,
+                ids: ids.into_iter().map(|id| (id, false)).collect(),
+                inductor: None,
+            }
+        }
         Study::Circuit { .. } => return Err(circuit_unsupported()),
-        study => return Err(template_unsupported(study, true)),
-    })
-}
-
-/// Error of evaluating a v2.3.0 template study whose model is not implemented yet (the
-/// core's stubs, [`crate::registry`]); `periodic` selects the mode-2/3 template.
-pub(crate) fn template_unsupported(study: &Study, periodic: bool) -> IoError {
-    crate::registry::template_unsupported(study, periodic).unwrap_or_else(|| {
-        IoError::Unsupported(format!(
-            "the {} study has no evaluation in jouleon-io yet",
-            crate::TemplateTopology::of(study).map_or("circuit", |t| t.name())
-        ))
     })
 }
 
@@ -1597,6 +1605,12 @@ fn periodic_setup(
         // reliably, these are.
         opts.ss_tol = 1e-7;
         opts.loss_tol = 1e-5;
+    }
+    if matches!(
+        setup.template,
+        PeriodicTemplate::Cllc(_) | PeriodicTemplate::BidirectionalCll(_)
+    ) {
+        opts.ss_tol = jouleon_core::circuit::templates::RESONANT_SS_TOL;
     }
     if let Some(x) = sim.ss_tol {
         opts.ss_tol = x;
@@ -1680,10 +1694,20 @@ fn periodic(
         &inductor,
         Vec::new(),
     )?;
+    let p_out = match setup.template {
+        // Resonant converters: the simulated power the receiving source absorbs (W), not the
+        // first-harmonic approximation (which may have no operating point here).
+        PeriodicTemplate::Cllc(_) | PeriodicTemplate::BidirectionalCll(_) => Ok(r
+            .element_power
+            .iter()
+            .filter(|e| e.name == "V_1" || e.name == "V_2")
+            .fold(0.0_f64, |m, e| m.max(e.p))),
+        _ => setup.p_out,
+    };
     let result = ProjectResult {
         devices,
         total_loss: total.total,
-        efficiency: eta(setup.p_out, total.total)?,
+        efficiency: eta(p_out, total.total)?,
         t_sink: None,
         mode: sim.mode,
         periodic: Some(PeriodicStats {

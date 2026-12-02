@@ -296,7 +296,7 @@ fn symbols_carry_the_library_values_at_25_degrees() {
 
 #[test]
 fn unimplemented_templates_still_say_so() {
-    let p = template_default_project(TemplateTopology::Cllc);
+    let p = template_default_project(TemplateTopology::PushPull);
     assert!(matches!(
         project_template_schematic(&p, &Library::default()),
         Err(IoError::Unsupported(_))
@@ -343,7 +343,7 @@ fn example_projects_carry_a_current_schematic() {
     assert_eq!(n, 7);
 }
 
-/// The topology layouts (boost, DAB, full bridge, flyback) go through the project-level
+/// The topology layouts (boost, DAB, full bridge, flyback, CLLC, bidirectional CLL) go through the project-level
 /// dispatcher too: the stored schematic is the layout of the study, and "edit as my own
 /// circuit" gives a valid circuit project over one switching period.
 #[test]
@@ -354,6 +354,8 @@ fn topology_layouts_are_stored_and_become_circuit_projects() {
         TemplateTopology::Dab,
         TemplateTopology::FullBridge,
         TemplateTopology::Flyback,
+        TemplateTopology::Cllc,
+        TemplateTopology::BidirectionalCll,
     ] {
         let mut p = template_default_project(t);
         p.refresh_template_schematic(&lib).unwrap();
@@ -371,6 +373,12 @@ fn topology_layouts_are_stored_and_become_circuit_projects() {
                 operating_point, ..
             } => operating_point.f_sw,
             Study::Flyback {
+                operating_point, ..
+            } => operating_point.f_sw,
+            Study::Cllc {
+                operating_point, ..
+            } => operating_point.f_sw,
+            Study::BidirectionalCll {
                 operating_point, ..
             } => operating_point.f_sw,
             _ => unreachable!(),

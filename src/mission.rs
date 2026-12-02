@@ -360,6 +360,8 @@ enum Devices {
     FullBridge(Box<FullBridgeParts>),
     /// The eight DAB switches in core position order.
     Dab(Vec<MosfetParams>),
+    /// The eight resonant-converter switches in core position order.
+    Resonant(Vec<MosfetParams>),
 }
 
 /// [`evaluate_mission_observed`] without an observer.
@@ -540,8 +542,27 @@ pub fn evaluate_mission_observed(
             let params = switches.into_iter().map(|s| s.electrical).collect();
             (Devices::Dab(params), ids, model)
         }
+        Study::Cllc { .. } | Study::BidirectionalCll { .. } => {
+            let (_, ids) = crate::resonant::resonant_study(&project.study)
+                .ok_or_else(|| IoError::Invalid("not a resonant study".into()))?;
+            let switches = crate::resonant::resonant_switches(project, &doc.components, &ids)?;
+            let model = match crate::resonant::resonant_thermal(project, &ids, &switches)?.0 {
+                crate::resonant::ResonantThermal::Shared(sink) => {
+                    ThermalTransient::shared_heatsink(&sink, c_sink, ThermalScheme::Exponential)
+                        .map_err(calc)?
+                }
+                crate::resonant::ResonantThermal::PerDevice(_) => {
+                    let parts: Vec<(&String, &Foster)> = ids
+                        .iter()
+                        .zip(switches.iter().map(|s| &s.z_th_jc))
+                        .collect();
+                    per_device_model(project, &parts)?
+                }
+            };
+            let params = switches.into_iter().map(|s| s.electrical).collect();
+            (Devices::Resonant(params), ids, model)
+        }
         Study::Circuit { .. } => return Err(crate::evaluate::circuit_unsupported()),
-        study => return Err(crate::evaluate::template_unsupported(study, false)),
     };
     let channels = spec.channels.clone();
     let loss_fn = |_t: f64, op: &[f64], t_j: &[f64]| -> jouleon_core::Result<Vec<f64>> {
@@ -677,6 +698,11 @@ fn step_losses(project: &Project, devices: &Devices, t_j: &[f64]) -> Result<Vec<
             .losses(switches, t_j)
             .map_err(calc)?
             .switch_totals()),
+        (Study::Cllc { .. } | Study::BidirectionalCll { .. }, Devices::Resonant(switches)) => {
+            let (op, _) = crate::resonant::resonant_study(&project.study)
+                .ok_or_else(|| IoError::Invalid("not a resonant study".into()))?;
+            Ok(op.losses(switches, t_j).map_err(calc)?.switch_totals())
+        }
         _ => Err(IoError::Invalid(
             "the study changed its topology during the mission".into(),
         )),

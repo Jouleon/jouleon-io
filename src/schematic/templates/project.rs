@@ -18,10 +18,12 @@ use crate::{
 /// are not implemented yet give their [`IoError::Unsupported`].
 ///
 /// Buck, half bridge and B6 take the simulation inputs and the library values of `ctx`. The
-/// boost, DAB, full-bridge and flyback layouts draw ideal devices that name their parts (a
-/// circuit run takes the datasheet models from the parts) with their own drawing values; with
-/// a project the boost rectifier is drawn as a diode for a diode placement
-/// ([`boost::schematic_for_project`]). Their period is 1/f_sw.
+/// boost, DAB, full-bridge, flyback, CLLC and bidirectional-CLL layouts draw ideal devices
+/// that name their parts (a circuit run takes the datasheet models from the parts) with their
+/// own drawing values; with a project the boost rectifier is drawn as a diode for a diode
+/// placement ([`boost::schematic_for_project`]); the resonant layouts follow the power
+/// direction of the operating point (the receiving bridge as ideal diodes without parts).
+/// Their period is 1/f_sw. Push-pull has no layout yet.
 pub(super) fn lay_out(study: &Study, ctx: &Context<'_>) -> Result<Laid, IoError> {
     let switched = |schematic: Schematic, f_sw: f64| Laid {
         schematic,
@@ -55,8 +57,14 @@ pub(super) fn lay_out(study: &Study, ctx: &Context<'_>) -> Result<Laid, IoError>
             ..
         } => Ok(switched(flyback::schematic(study)?, op.f_sw)),
         Study::PushPull { .. } => not_laid_out(push_pull::schematic(study)),
-        Study::Cllc { .. } => not_laid_out(cllc::schematic(study)),
-        Study::BidirectionalCll { .. } => not_laid_out(bidirectional_cll::schematic(study)),
+        Study::Cllc {
+            operating_point: op,
+            ..
+        } => Ok(switched(cllc::schematic(study)?, op.f_sw)),
+        Study::BidirectionalCll {
+            operating_point: op,
+            ..
+        } => Ok(switched(bidirectional_cll::schematic(study)?, op.f_sw)),
         Study::Circuit { .. } => Err(IoError::Invalid(
             "an own-circuit study has no template schematic; its schematic is the study".into(),
         )),

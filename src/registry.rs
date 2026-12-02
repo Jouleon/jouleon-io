@@ -522,20 +522,23 @@ static TEMPLATES: [TemplateInfo; 10] = [
         key: "cllc",
         group: TemplateGroup::Resonant,
         label_key: "template.cllc.name",
-        default_name: "CLLC 400 V ↔ 400 V, 150 kHz",
-        implemented: false,
-        task: Some("V23-CORE-06"),
+        default_name: "CLLC 400 V ↔ 380 V, 140 kHz",
+        implemented: true,
+        task: None,
         modes: ALL_MODES,
+        // Defaults: symmetric 400 V tank (f_r = 150 kHz), 380 V at 140 kHz: about 6 kW (FHA)
+        // below resonance, where the power is insensitive to the tank ((f/P)·dP/df ≈ 12;
+        // 400 V ↔ 400 V at f_r has no defined power between two stiff voltages).
         parameters: &[
             param!("cllc", "v_in", "V_1", "V", POSITIVE, 400.0, Some(P::InputVoltage)),
-            param!("cllc", "v_out", "V_2", "V", POSITIVE, 400.0, Some(P::OutputVoltage)),
+            param!("cllc", "v_out", "V_2", "V", POSITIVE, 380.0, Some(P::OutputVoltage)),
             param!("cllc", "n", "n", "1", POSITIVE, 1.0, Some(P::TurnsRatio)),
             param!("cllc", "l_r1", "L_r1", "H", POSITIVE, 30e-6, Some(P::SeriesInductance)),
             param!("cllc", "c_r1", "C_r1", "F", POSITIVE, 37.5e-9, Some(P::ResonantCapacitance)),
             param!("cllc", "l_r2", "L_r2", "H", POSITIVE, 30e-6, None),
             param!("cllc", "c_r2", "C_r2", "F", POSITIVE, 37.5e-9, None),
             param!("cllc", "l_m", "L_m", "H", POSITIVE, 150e-6, Some(P::MagnetizingInductance)),
-            param!("cllc", "f_sw", "f_sw", "Hz", POSITIVE, 150e3, Some(P::SwitchingFrequency)),
+            param!("cllc", "f_sw", "f_sw", "Hz", POSITIVE, 140e3, Some(P::SwitchingFrequency)),
         ],
         roles: &[
             role!("cllc", "primary", BRIDGE, MOSFET, "example-gan-650v"),
@@ -547,13 +550,16 @@ static TEMPLATES: [TemplateInfo; 10] = [
         key: "bidirectional_cll",
         group: TemplateGroup::Resonant,
         label_key: "template.bidirectional_cll.name",
-        default_name: "Bidirectional CLL 450 V ↔ 36 V, 140 kHz",
-        implemented: false,
-        task: Some("V23-CORE-06"),
+        default_name: "Bidirectional CLL 450 V ↔ 36 V, 102 kHz",
+        implemented: true,
+        task: None,
         modes: ALL_MODES,
-        // Defaults: the operating point of Hillers, Christen, Biela, EPE-PEMC 2012
-        // (DOI 10.1109/EPEPEMC.2012.6397282): V_dc = 450 V, V_bat = 17–56 V, f_s = 140 kHz,
-        // n = 12.5, L_s = L_p = 172 µH, C_s = 7.5 nF.
+        // Defaults: the tank of Hillers, Christen, Biela, EPE-PEMC 2012
+        // (DOI 10.1109/EPEPEMC.2012.6397282): V_dc = 450 V, V_bat = 17–56 V (nominal 36 V),
+        // n = 12.5, L_s = L_p = 172 µH, C_s = 7.5 nF (f_r = 140 kHz). Between two stiff DC
+        // voltages the power at f_r with M = n·V_bat/V_dc = 1 is undefined, so f_sw =
+        // 102 kHz gives the paper's nominal 1.65 kW (FHA; mode 3 ≈ 1.6 kW) where the power is
+        // insensitive to the tank ((f/P)·dP/df ≈ 3).
         parameters: &[
             param!("bidirectional_cll", "v_in", "V_dc", "V", POSITIVE, 450.0, Some(P::InputVoltage)),
             param!("bidirectional_cll", "v_out", "V_bat", "V", POSITIVE, 36.0, Some(P::OutputVoltage)),
@@ -561,7 +567,7 @@ static TEMPLATES: [TemplateInfo; 10] = [
             param!("bidirectional_cll", "c_s", "C_s", "F", POSITIVE, 7.5e-9, Some(P::ResonantCapacitance)),
             param!("bidirectional_cll", "l_s", "L_s", "H", POSITIVE, 172e-6, Some(P::SeriesInductance)),
             param!("bidirectional_cll", "l_p", "L_p", "H", POSITIVE, 172e-6, Some(P::MagnetizingInductance)),
-            param!("bidirectional_cll", "f_sw", "f_sw", "Hz", POSITIVE, 140e3, Some(P::SwitchingFrequency)),
+            param!("bidirectional_cll", "f_sw", "f_sw", "Hz", POSITIVE, 102e3, Some(P::SwitchingFrequency)),
         ],
         roles: &[
             role!("bidirectional_cll", "primary", BRIDGE, MOSFET, "example-gan-650v"),
@@ -863,53 +869,6 @@ pub(crate) fn template_fields(study: &Study) -> Result<Vec<(String, String)>, Io
     Ok(ids)
 }
 
-/// The error of evaluating a v2.3.0 template study whose model is not implemented yet: the
-/// core's stub of the mode-1 loss function (`analytic`) or of the mode-2/3 template, mapped
-/// to [`IoError::Unsupported`]. `None` for buck, half bridge, B6, boost, DAB, full bridge,
-/// flyback, push-pull and own circuits.
-pub(crate) fn template_unsupported(study: &Study, periodic: bool) -> Option<IoError> {
-    use jouleon_core::circuit::templates as ct;
-    use jouleon_core::topology as tp;
-    let r = match (study, periodic) {
-        (
-            Study::Cllc {
-                operating_point: o, ..
-            },
-            false,
-        ) => tp::cllc_losses(o).map(drop),
-        (
-            Study::Cllc {
-                operating_point: o, ..
-            },
-            true,
-        ) => ct::CllcTemplate::from_operating_point(o, Vec::new()).map(drop),
-        (
-            Study::BidirectionalCll {
-                operating_point: o, ..
-            },
-            false,
-        ) => tp::bidirectional_cll_losses(o).map(drop),
-        (
-            Study::BidirectionalCll {
-                operating_point: o, ..
-            },
-            true,
-        ) => ct::BidirectionalCllTemplate::from_operating_point(o, Vec::new()).map(drop),
-        _ => return None,
-    };
-    let t = TemplateTopology::of(study)?;
-    Some(match r {
-        Err(jouleon_core::Error::Unsupported(m)) => IoError::Unsupported(format!(
-            "the {t} study cannot be evaluated yet; missing: {m}"
-        )),
-        Err(e) => IoError::Calculation(e),
-        Ok(()) => IoError::Unsupported(format!(
-            "the {t} study cannot be evaluated yet: its result mapping in jouleon-io is not \
-             implemented"
-        )),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1047,17 +1006,11 @@ mod tests {
     }
 
     #[test]
-    fn new_studies_are_unsupported_until_implemented() {
+    fn every_template_is_implemented() {
+        // v2.3.0 is complete (V23-CORE-02 … 06): no template study is a stub any more.
         for t in TemplateTopology::ALL {
-            let s = template_default_study(t);
-            for periodic in [false, true] {
-                let e = template_unsupported(&s, periodic);
-                assert_eq!(e.is_some(), !t.info().implemented, "{t}");
-                if let Some(e) = e {
-                    assert!(matches!(e, IoError::Unsupported(_)), "{t}: {e}");
-                    assert!(e.to_string().contains(t.info().task.unwrap()), "{e}");
-                }
-            }
+            assert!(t.info().implemented, "{t}");
+            assert_eq!(t.info().task, None, "{t}");
         }
     }
 }
