@@ -1,6 +1,6 @@
 # `.jouleon` project file schema
 
-The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study and version 10 its library parts, thermal coupling and sweep, below), every field with units and the compatibility promise:
+The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, and version 11 the v2.3.0 converter templates with a stored schematic, below), every field with units and the compatibility promise:
 [`docs/project-format.md`](../../docs/project-format.md). This file is the development
 history of each version.
 
@@ -23,7 +23,50 @@ Rules for every version:
   `jouleon-library`; since version 7 a project may embed further component records (with
   their provenance) in `components`.
 
-## Version 10 (current, Jouleon 2.2)
+## Version 11 (current, Jouleon 2.3)
+
+Version 11 is version 10 plus seven template studies and an optional stored schematic on
+every template study (V23-INT-01). Field list and conventions:
+[`docs/project-format.md`](../../docs/project-format.md#version-11-additions-jouleon-23); the
+authoritative field set is the template registry (`src/registry.rs`).
+
+```jsonc
+"study": {
+  "type": "dab",                  // or boost, full_bridge, flyback, push_pull, cllc,
+                                  // bidirectional_cll
+  "operating_point": {            // jouleon_core::topology::DabOperatingPoint, SI units
+    "v_in": 800.0, "v_out": 400.0, "n": 2.0, "l_s": 6e-5,
+    "phase_shift": 0.5235987755982989, "f_sw": 100000.0
+  },
+  "primary": ["primary_a_upper", …],    // part roles: ids of `parts`, registry order
+  "secondary": ["secondary_a_upper", …],
+  "schematic": { "symbols": [ … ], "wires": [ … ], "junctions": [ … ] }
+                                  // optional on every template study (buck, half_bridge
+                                  // and b6 too): the stored schematic, data only
+}
+```
+
+- `validate` checks the new studies through the registry: every required operating-point
+  field is a finite number, every role has its number of ids, every id resolves, no id is used
+  twice. A stored schematic's symbol `part` must resolve and be used once (as in version 10).
+- `evaluate` of a new study is `IoError::Unsupported` naming the open task until
+  `jouleon-core` implements the topology (stubs `topology::<x>_losses`,
+  `circuit::templates::<X>Template` return `Error::Unsupported`).
+- New `ProjectParameter`s: `phase_shift`, `turns_ratio`, `series_inductance`,
+  `magnetizing_inductance`, `resonant_capacitance`; `set_parameter` maps them (and the
+  existing ones) for the new studies through `TemplateParameter::parameter`.
+
+Test files: `tests/data/v11_dab.jouleon`, `tests/data/v11_buck_schematic.jouleon`
+(`tests/v11.rs`: byte-stable round trip, rejection in version 10, validation, evaluation
+errors, parameters).
+
+### Migration v10 → v11
+
+Nothing but the version. A file of version 1 to 10 with a new study type or a
+`study.schematic` on a template study is `IoError::Invalid` ("… added in version 11; set
+format_version to 11 to keep it").
+
+## Version 10 (Jouleon 2.2)
 
 Version 10 is version 9 plus library parts, a thermal model and a sweep for the `circuit`
 study. Every addition is optional; a version-9 circuit file means the same in version 10.

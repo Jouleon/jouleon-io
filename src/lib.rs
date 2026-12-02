@@ -5,9 +5,11 @@
 //! older versions are migrated on load, newer ones are rejected with a clear error.
 //!
 //! The schema of the 1.x format (version 7) is specified in `docs/project-format.md`; the
-//! current version ([`FORMAT_VERSION`] = 9) adds optional sections (8) and the own-circuit
-//! study (9, [`Study::Circuit`], run by [`simulate_schematic`]), and the migration history
-//! is in `crates/jouleon-io/SCHEMA.md`. This crate only stores data: it holds no
+//! current version ([`FORMAT_VERSION`] = 11) adds optional sections (8), the own-circuit
+//! study (9, [`Study::Circuit`], run by [`simulate_schematic`]), library parts in the
+//! schematic (10) and the v2.3.0 converter templates with a stored schematic on every
+//! template study (11, [`registry`]), and the migration history is in
+//! `crates/jouleon-io/SCHEMA.md`. This crate only stores data: it holds no
 //! physics and checks only structure (finite numbers, unique and resolvable ids), never
 //! physical validity, which `jouleon-core` checks when it calculates.
 //!
@@ -30,6 +32,11 @@
 //! ([`optimize`], [`sweep`]) and magnetics design inputs on the buck inductor
 //! ([`evaluate_magnetics_design`]); [`set_parameter`] is the shared parameter → field mapping.
 //!
+//! Since format version 11 the [`registry`] describes every converter template (parameters
+//! with SI unit, range, default and translation key; part roles; simulation modes), so that
+//! the app builds its forms from Rust data; [`schematic::templates`] gives the stored
+//! schematic of a template study.
+//!
 //! [`spice`] imports a SPICE netlist subset into a `jouleon_core::circuit::Circuit`.
 //! [`schematic`] is the schematic editor's file format (`*.jsch.json`): symbols on a grid,
 //! wires and net labels, net extraction to a `Circuit`, automatic placement of a netlist and
@@ -44,6 +51,7 @@ mod magnetics;
 mod mission;
 mod optimizer;
 mod params;
+pub mod registry;
 pub mod schematic;
 pub mod spice;
 mod v1;
@@ -90,21 +98,30 @@ pub use optimizer::{
     DEFAULT_MAX_EVALUATIONS, DEFAULT_X_TOL,
 };
 pub use params::{set_parameter, with_parameter, ProjectParameter};
+pub use registry::{
+    set_template_parts, set_template_value, template_default_project, template_default_study,
+    template_info, template_parts, template_value, template_values, templates, TemplateGroup,
+    TemplateInfo, TemplateParameter, TemplateRole, TemplateTopology,
+};
 
 use jouleon_core::thermal::{Cauer, Foster};
-use jouleon_core::topology::{B6OperatingPoint, BuckOperatingPoint, HalfBridgeOperatingPoint};
+use jouleon_core::topology::{
+    B6OperatingPoint, BidirectionalCllOperatingPoint, BoostOperatingPoint, BuckOperatingPoint,
+    CllcOperatingPoint, DabOperatingPoint, FlybackOperatingPoint, FullBridgeOperatingPoint,
+    HalfBridgeOperatingPoint, PushPullOperatingPoint,
+};
 use jouleon_library::Library;
 use schematic::Schematic;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Current project format version, written by [`ProjectFile::to_json`] and [`Project::to_json`].
-pub const FORMAT_VERSION: u32 = 10;
+pub const FORMAT_VERSION: u32 = 11;
 
 /// Oldest project format version that [`Project::from_json`] can still open (and migrate).
 pub const OLDEST_SUPPORTED_VERSION: u32 = 1;
 
-/// A Jouleon project (format version 9): parts, thermal setup, study, simulation settings and
+/// A Jouleon project (format version 11): parts, thermal setup, study, simulation settings and
 /// the optional load profile and optimizer settings.
 ///
 /// The format version is not a field: it is written by [`Project::to_json`] and checked by
@@ -312,6 +329,10 @@ pub enum Study {
         /// version 5); `None`: the inductor is ideal and not part of the loss balance.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         inductor: Option<Inductor>,
+        /// Schematic stored with the template project (since format version 11); `None`:
+        /// none stored. Data only: the study is calculated from the operating point.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schematic: Option<Schematic>,
     },
     /// Synchronous DC-DC half bridge (MOSFET leg), simulation mode 1. Since format version 3.
     HalfBridge {
@@ -321,6 +342,10 @@ pub enum Study {
         high_side: String,
         /// [`PartRef::id`] of the low-side switch (kind `mosfet`).
         low_side: String,
+        /// Schematic stored with the template project (since format version 11); `None`:
+        /// none stored. Data only: the study is calculated from the operating point.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schematic: Option<Schematic>,
     },
     /// Three-phase B6 inverter with sine PWM (IGBT + antiparallel diode per position),
     /// simulation mode 1. Since format version 3.
@@ -336,6 +361,130 @@ pub enum Study {
         igbts: [String; 6],
         /// [`PartRef::id`]s of the six antiparallel diodes (kind `diode`), in position order.
         diodes: [String; 6],
+        /// Schematic stored with the template project (since format version 11); `None`:
+        /// none stored. Data only: the study is calculated from the operating point.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schematic: Option<Schematic>,
+    },
+    /// Synchronous or asynchronous boost converter (non-isolated step-up) (since format
+    /// version 11). Not calculated yet: evaluating it returns [`IoError::Unsupported`]
+    /// until V23-CORE-02 implements the model.
+    Boost {
+        /// Operating point (SI units, see `jouleon_core::topology::BoostOperatingPoint`).
+        operating_point: BoostOperatingPoint,
+        /// [`PartRef::id`] of the high-side rectifier: a synchronous MOSFET (kind
+        /// `mosfet`) or a boost diode (kind `diode`).
+        high_side: String,
+        /// [`PartRef::id`] of the low-side (main) switch (kind `mosfet`).
+        low_side: String,
+        /// Schematic stored with the template project (since format version 11); `None`:
+        /// none stored. Data only: the study is calculated from the operating point.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schematic: Option<Schematic>,
+    },
+    /// Dual active bridge (two full bridges, series inductance, transformer; single
+    /// phase shift) (since format version 11). Not calculated yet: evaluating it
+    /// returns [`IoError::Unsupported`] until V23-CORE-03 implements the model.
+    Dab {
+        /// Operating point (SI units, see `jouleon_core::topology::DabOperatingPoint`).
+        operating_point: DabOperatingPoint,
+        /// [`PartRef::id`]s of the primary full bridge (kind `mosfet`): leg a
+        /// upper, a lower, b upper, b lower.
+        primary: [String; 4],
+        /// [`PartRef::id`]s of the secondary full bridge (kind `mosfet`), same
+        /// order.
+        secondary: [String; 4],
+        /// Schematic stored with the template project (since format version 11); `None`:
+        /// none stored. Data only: the study is calculated from the operating point.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schematic: Option<Schematic>,
+    },
+    /// Isolated phase-shifted full-bridge DC-DC converter (PSFB) (since format version
+    /// 11). Not calculated yet: evaluating it returns [`IoError::Unsupported`] until
+    /// V23-CORE-04 implements the model.
+    FullBridge {
+        /// Operating point (SI units, see `jouleon_core::topology::FullBridgeOperatingPoint`).
+        operating_point: FullBridgeOperatingPoint,
+        /// [`PartRef::id`]s of the primary full bridge (kind `mosfet`): leg a
+        /// upper, a lower, b upper, b lower.
+        primary: [String; 4],
+        /// [`PartRef::id`]s of the secondary rectifier bridge (kind `diode`, or
+        /// `mosfet` for synchronous rectification), same order.
+        rectifier: [String; 4],
+        /// Schematic stored with the template project (since format version 11); `None`:
+        /// none stored. Data only: the study is calculated from the operating point.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schematic: Option<Schematic>,
+    },
+    /// Flyback converter (coupled inductor, RCD clamp) (since format version 11). Not
+    /// calculated yet: evaluating it returns [`IoError::Unsupported`] until V23-CORE-05
+    /// implements the model.
+    Flyback {
+        /// Operating point (SI units, see `jouleon_core::topology::FlybackOperatingPoint`).
+        operating_point: FlybackOperatingPoint,
+        /// [`PartRef::id`] of the primary switch (kind `mosfet`).
+        switch: String,
+        /// [`PartRef::id`] of the output rectifier (kind `diode`, or `mosfet` for
+        /// synchronous rectification).
+        rectifier: String,
+        /// Schematic stored with the template project (since format version 11); `None`:
+        /// none stored. Data only: the study is calculated from the operating point.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schematic: Option<Schematic>,
+    },
+    /// Push-pull converter (centre-tapped primary and secondary) (since format version
+    /// 11). Not calculated yet: evaluating it returns [`IoError::Unsupported`] until
+    /// V23-CORE-05 implements the model.
+    PushPull {
+        /// Operating point (SI units, see `jouleon_core::topology::PushPullOperatingPoint`).
+        operating_point: PushPullOperatingPoint,
+        /// [`PartRef::id`]s of the two primary switches (kind `mosfet`), half
+        /// winding a then b.
+        switches: [String; 2],
+        /// [`PartRef::id`]s of the two secondary rectifiers (kind `diode` or
+        /// `mosfet`), half winding a then b.
+        rectifier: [String; 2],
+        /// Schematic stored with the template project (since format version 11); `None`:
+        /// none stored. Data only: the study is calculated from the operating point.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schematic: Option<Schematic>,
+    },
+    /// Symmetric bidirectional CLLC resonant converter (since format version 11). Not
+    /// calculated yet: evaluating it returns [`IoError::Unsupported`] until V23-CORE-06
+    /// implements the model.
+    Cllc {
+        /// Operating point (SI units, see `jouleon_core::topology::CllcOperatingPoint`).
+        operating_point: CllcOperatingPoint,
+        /// [`PartRef::id`]s of the primary full bridge (kind `mosfet`): leg a
+        /// upper, a lower, b upper, b lower.
+        primary: [String; 4],
+        /// [`PartRef::id`]s of the secondary full bridge (kind `mosfet`), same
+        /// order.
+        secondary: [String; 4],
+        /// Schematic stored with the template project (since format version 11); `None`:
+        /// none stored. Data only: the study is calculated from the operating point.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schematic: Option<Schematic>,
+    },
+    /// Bidirectional CLL resonant converter (LLC tank C_s–L_s in series, L_p as
+    /// magnetizing inductance; A. Hillers, D. Christen, J. Biela, "Design of a Highly
+    /// Efficient Bidirectional Isolated LLC Resonant Converter", EPE-PEMC 2012, DOI
+    /// 10.1109/EPEPEMC.2012.6397282) (since format version 11). Not calculated yet:
+    /// evaluating it returns [`IoError::Unsupported`] until V23-CORE-06 implements the
+    /// model.
+    BidirectionalCll {
+        /// Operating point (SI units, see `jouleon_core::topology::BidirectionalCllOperatingPoint`).
+        operating_point: BidirectionalCllOperatingPoint,
+        /// [`PartRef::id`]s of the primary full bridge (kind `mosfet`): leg a
+        /// upper, a lower, b upper, b lower.
+        primary: [String; 4],
+        /// [`PartRef::id`]s of the secondary full bridge (kind `mosfet`,
+        /// synchronous rectification), same order.
+        secondary: [String; 4],
+        /// Schematic stored with the template project (since format version 11); `None`:
+        /// none stored. Data only: the study is calculated from the operating point.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schematic: Option<Schematic>,
     },
     /// Own circuit drawn in the schematic editor, simulated as drawn (since format version
     /// 9). The study holds the schematic (the data of a `*.jsch.json` file of schematic
@@ -618,6 +767,21 @@ pub(crate) fn write_json(
     })?)
 }
 
+/// The first version-11 feature the project uses, for messages; `None` if it uses none.
+fn v11_feature(p: &Project) -> Option<String> {
+    let t = TemplateTopology::of(&p.study)?;
+    if !matches!(
+        t,
+        TemplateTopology::Buck | TemplateTopology::HalfBridge | TemplateTopology::B6
+    ) {
+        Some(format!("\"{t}\" study"))
+    } else if p.study.template_schematic().is_some() {
+        Some("study.schematic".into())
+    } else {
+        None
+    }
+}
+
 /// The first version-10 key the project uses, for messages; `None` if it uses none.
 fn v10_feature(p: &Project) -> Option<&'static str> {
     let Study::Circuit {
@@ -740,9 +904,19 @@ pub(crate) fn read_document(s: &str) -> Result<(Project, Library), IoError> {
         // Version 9 adds the `circuit` study (migration v8 → v9: nothing but the version).
         // Version 10 adds the circuit study's symbol `part`, `junction_temperature` and
         // `sweep` (migration v9 → v10: nothing but the version).
-        9 | 10 => serde_json::from_value::<Project>(value)?,
+        // Version 11 adds the v2.3.0 template studies and `study.schematic` on every
+        // template study (migration v10 → v11: nothing but the version).
+        9..=11 => serde_json::from_value::<Project>(value)?,
         v => return Err(IoError::UnsupportedVersion(v)),
     };
+    if version < 11 {
+        if let Some(what) = v11_feature(&project) {
+            return Err(IoError::Invalid(format!(
+                "format version {version} has no {what} (added in version 11); set \
+                 format_version to 11 to keep it"
+            )));
+        }
+    }
     if version < 10 {
         if let Some(what) = v10_feature(&project) {
             return Err(IoError::Invalid(format!(
@@ -893,7 +1067,7 @@ impl Project {
 
         // (field name, value) of every operating-point number and (field path, part id) of
         // every part reference of the study.
-        type StudyFields<'a> = (Vec<(&'static str, f64)>, Vec<(String, &'a String)>);
+        type StudyFields = (Vec<(&'static str, f64)>, Vec<(String, String)>);
         let (numbers, ids): StudyFields = match &self.study {
             Study::Buck {
                 operating_point: op,
@@ -913,14 +1087,15 @@ impl Project {
                 .filter_map(|(k, x)| x.map(|x| (k, x)))
                 .collect(),
                 vec![
-                    ("study.high_side".into(), high_side),
-                    ("study.low_side".into(), low_side),
+                    ("study.high_side".into(), high_side.clone()),
+                    ("study.low_side".into(), low_side.clone()),
                 ],
             ),
             Study::HalfBridge {
                 operating_point: op,
                 high_side,
                 low_side,
+                ..
             } => (
                 vec![
                     ("v_dc", op.v_dc),
@@ -930,24 +1105,25 @@ impl Project {
                     ("f_sw", op.f_sw),
                 ],
                 vec![
-                    ("study.high_side".into(), high_side),
-                    ("study.low_side".into(), low_side),
+                    ("study.high_side".into(), high_side.clone()),
+                    ("study.low_side".into(), low_side.clone()),
                 ],
             ),
             Study::B6 {
                 operating_point: op,
                 igbts,
                 diodes,
+                ..
             } => {
-                let ids: Vec<(String, &String)> = igbts
+                let ids: Vec<(String, String)> = igbts
                     .iter()
                     .enumerate()
-                    .map(|(k, id)| (format!("study.igbts[{k}]"), id))
+                    .map(|(k, id)| (format!("study.igbts[{k}]"), id.clone()))
                     .chain(
                         diodes
                             .iter()
                             .enumerate()
-                            .map(|(k, id)| (format!("study.diodes[{k}]"), id)),
+                            .map(|(k, id)| (format!("study.diodes[{k}]"), id.clone())),
                     )
                     .collect();
                 // Each of the 12 positions is its own device on the heat sink.
@@ -983,29 +1159,53 @@ impl Project {
                     sw.validate()
                         .map_err(|m| IoError::Invalid(format!("study.{m}")))?;
                 }
-                let mut ids = Vec::new();
-                for (k, sym) in schematic.symbols.iter().enumerate() {
-                    let Some(id) = &sym.part else { continue };
-                    let field = format!("study.schematic.symbols[{k}].part");
-                    if schematic.symbols[..k]
-                        .iter()
-                        .any(|o| o.part.as_deref() == Some(id))
-                    {
+                (Vec::new(), schematic_parts(schematic)?)
+            }
+            // The v2.3.0 templates: generic over the registry (numbers are checked there).
+            _ => {
+                let ids = registry::template_fields(&self.study)?;
+                // Each position is its own device in the thermal setup.
+                for (k, (field, id)) in ids.iter().enumerate() {
+                    if ids[..k].iter().any(|(_, other)| other == id) {
                         return invalid(format!("{field}: part \"{id}\" is used twice"));
                     }
-                    ids.push((field, id));
                 }
                 (Vec::new(), ids)
             }
+        };
+        // The stored schematic of a template study (v11) may name parts like an own circuit.
+        let ids = match self.study.template_schematic() {
+            Some(s) => ids.into_iter().chain(schematic_parts(s)?).collect(),
+            None => ids,
         };
         for (name, x) in numbers {
             finite(&format!("study.operating_point.{name}"), x)?;
         }
         for (field, id) in ids {
-            resolve(&field, id)?;
+            resolve(&field, &id)?;
         }
         Ok(())
     }
+}
+
+/// (field path, part id) of every schematic symbol with a library part (`study.schematic`,
+/// format v10 for an own circuit, v11 for a template study); a part may be used once.
+fn schematic_parts(schematic: &Schematic) -> Result<Vec<(String, String)>, IoError> {
+    let mut ids = Vec::new();
+    for (k, sym) in schematic.symbols.iter().enumerate() {
+        let Some(id) = &sym.part else { continue };
+        let field = format!("study.schematic.symbols[{k}].part");
+        if schematic.symbols[..k]
+            .iter()
+            .any(|o| o.part.as_deref() == Some(id))
+        {
+            return Err(IoError::Invalid(format!(
+                "{field}: part \"{id}\" is used twice"
+            )));
+        }
+        ids.push((field, id.clone()));
+    }
+    Ok(ids)
 }
 
 /// Checks that every number of a stored junction-to-case model is finite.
@@ -1100,6 +1300,7 @@ mod tests {
                 high_side: "hs".into(),
                 low_side: "ls".into(),
                 inductor: None,
+                schematic: None,
             },
             simulation: Simulation::default(),
             load_profile: None,
@@ -1111,7 +1312,7 @@ mod tests {
     fn round_trip_is_lossless() {
         let p = full_project();
         let s = p.to_json().unwrap();
-        assert!(s.trim_start().starts_with("{\n  \"format_version\": 10,"));
+        assert!(s.trim_start().starts_with("{\n  \"format_version\": 11,"));
         let q = Project::from_json(&s).unwrap();
         assert_eq!(q, p);
         // Writing again gives the identical text.
@@ -1146,9 +1347,9 @@ mod tests {
 
     #[test]
     fn newer_version_is_rejected_with_clear_message() {
-        let s = edit(|v| v["format_version"] = 11.into());
+        let s = edit(|v| v["format_version"] = 12.into());
         let e = Project::from_json(&s).unwrap_err();
-        assert!(matches!(e, IoError::UnsupportedVersion(11)));
+        assert!(matches!(e, IoError::UnsupportedVersion(12)));
         assert!(e.is_newer_version());
         assert!(e.to_string().contains("newer"), "{e}");
         assert!(e.to_string().contains("update Jouleon"), "{e}");

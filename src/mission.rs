@@ -437,6 +437,7 @@ pub fn evaluate_mission_observed(
             (Devices::B6(igbt, diode), ids, model)
         }
         Study::Circuit { .. } => return Err(crate::evaluate::circuit_unsupported()),
+        study => return Err(crate::evaluate::template_unsupported(study, false)),
     };
     let channels = spec.channels.clone();
     let loss_fn = |_t: f64, op: &[f64], t_j: &[f64]| -> jouleon_core::Result<Vec<f64>> {

@@ -69,6 +69,7 @@ mod netlist;
 mod params;
 mod place;
 mod spice_out;
+pub mod templates;
 
 use jouleon_core::circuit::{Circuit, Element, ElementKind, NodeId, Pwm, Waveform};
 use serde::{Deserialize, Serialize};

@@ -1,0 +1,111 @@
+{
+  "format_version": 11,
+  "name": "DAB 800→400 V, 100 kHz",
+  "units": "si",
+  "parts": [
+    {
+      "id": "primary_a_upper",
+      "library_id": "example-sic-1200v",
+      "kind": "mosfet"
+    },
+    {
+      "id": "primary_a_lower",
+      "library_id": "example-sic-1200v",
+      "kind": "mosfet"
+    },
+    {
+      "id": "primary_b_upper",
+      "library_id": "example-sic-1200v",
+      "kind": "mosfet"
+    },
+    {
+      "id": "primary_b_lower",
+      "library_id": "example-sic-1200v",
+      "kind": "mosfet"
+    },
+    {
+      "id": "secondary_a_upper",
+      "library_id": "example-gan-650v",
+      "kind": "mosfet"
+    },
+    {
+      "id": "secondary_a_lower",
+      "library_id": "example-gan-650v",
+      "kind": "mosfet"
+    },
+    {
+      "id": "secondary_b_upper",
+      "library_id": "example-gan-650v",
+      "kind": "mosfet"
+    },
+    {
+      "id": "secondary_b_lower",
+      "library_id": "example-gan-650v",
+      "kind": "mosfet"
+    }
+  ],
+  "thermal": {
+    "type": "per_device",
+    "t_ambient": 40.0,
+    "devices": [
+      {
+        "part": "primary_a_upper",
+        "r_case_ambient": 2.0
+      },
+      {
+        "part": "primary_a_lower",
+        "r_case_ambient": 2.0
+      },
+      {
+        "part": "primary_b_upper",
+        "r_case_ambient": 2.0
+      },
+      {
+        "part": "primary_b_lower",
+        "r_case_ambient": 2.0
+      },
+      {
+        "part": "secondary_a_upper",
+        "r_case_ambient": 2.0
+      },
+      {
+        "part": "secondary_a_lower",
+        "r_case_ambient": 2.0
+      },
+      {
+        "part": "secondary_b_upper",
+        "r_case_ambient": 2.0
+      },
+      {
+        "part": "secondary_b_lower",
+        "r_case_ambient": 2.0
+      }
+    ]
+  },
+  "study": {
+    "type": "dab",
+    "operating_point": {
+      "v_in": 800.0,
+      "v_out": 400.0,
+      "n": 2.0,
+      "l_s": 0.00006,
+      "phase_shift": 0.5235987755982989,
+      "f_sw": 100000.0
+    },
+    "primary": [
+      "primary_a_upper",
+      "primary_a_lower",
+      "primary_b_upper",
+      "primary_b_lower"
+    ],
+    "secondary": [
+      "secondary_a_upper",
+      "secondary_a_lower",
+      "secondary_b_upper",
+      "secondary_b_lower"
+    ]
+  },
+  "simulation": {
+    "mode": "analytic"
+  }
+}

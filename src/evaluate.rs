@@ -626,6 +626,7 @@ fn analytic(project: &Project, components: &Library) -> Result<ProjectResult, Io
             high_side,
             low_side,
             inductor,
+            ..
         } => {
             let op = op.operating_point()?;
             let (hs, ls, thermal, t_a) = mosfet_pair(project, components, high_side, low_side)?;
@@ -672,6 +673,7 @@ fn analytic(project: &Project, components: &Library) -> Result<ProjectResult, Io
             operating_point: op,
             high_side,
             low_side,
+            ..
         } => {
             let (hs, ls, thermal, t_a) = mosfet_pair(project, components, high_side, low_side)?;
             let (hs, ls) = (&hs.electrical, &ls.electrical);
@@ -708,6 +710,7 @@ fn analytic(project: &Project, components: &Library) -> Result<ProjectResult, Io
             operating_point: op,
             igbts,
             diodes,
+            ..
         } => {
             let (igbt, diode, sink, t_a) = b6_setup(project, components, igbts, diodes)?;
             let r = op
@@ -744,6 +747,7 @@ fn analytic(project: &Project, components: &Library) -> Result<ProjectResult, Io
             })
         }
         Study::Circuit { .. } => Err(circuit_unsupported()),
+        study => Err(template_unsupported(study, false)),
     }
 }
 
@@ -1108,6 +1112,7 @@ fn template_setup(
             high_side,
             low_side,
             inductor,
+            ..
         } => {
             let op = &op.operating_point()?;
             let (hs, ls, r_th_ja) = pair(high_side, low_side)?;
@@ -1128,6 +1133,7 @@ fn template_setup(
             operating_point: op,
             high_side,
             low_side,
+            ..
         } => {
             let (hs, ls, r_th_ja) = pair(high_side, low_side)?;
             let c_out = required(sim.c_out, "c_out", "F", "half bridge")?;
@@ -1152,6 +1158,7 @@ fn template_setup(
             operating_point: op,
             igbts,
             diodes,
+            ..
         } => {
             if let ThermalSetup::PerDevice { devices, .. } = &project.thermal {
                 if devices.len() != 12 {
@@ -1187,6 +1194,18 @@ fn template_setup(
             }
         }
         Study::Circuit { .. } => return Err(circuit_unsupported()),
+        study => return Err(template_unsupported(study, true)),
+    })
+}
+
+/// Error of evaluating a v2.3.0 template study whose model is not implemented yet (the
+/// core's stubs, [`crate::registry`]); `periodic` selects the mode-2/3 template.
+pub(crate) fn template_unsupported(study: &Study, periodic: bool) -> IoError {
+    crate::registry::template_unsupported(study, periodic).unwrap_or_else(|| {
+        IoError::Unsupported(format!(
+            "the {} study has no evaluation in jouleon-io yet",
+            crate::TemplateTopology::of(study).map_or("circuit", |t| t.name())
+        ))
     })
 }
 
