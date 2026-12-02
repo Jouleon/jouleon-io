@@ -502,8 +502,7 @@ static TEMPLATES: [TemplateInfo; 10] = [
         default_name: "Push-pull 24→12 V, 10 A",
         implemented: true,
         task: None,
-        // Mode 1 only: the circuit template needs an engine extension (PushPullTemplate).
-        modes: &[Analytic],
+        modes: ALL_MODES,
         parameters: &[
             param!("push_pull", "v_in", "V_in", "V", POSITIVE, 24.0, Some(P::InputVoltage)),
             param!("push_pull", "v_out", "V_out", "V", POSITIVE, 12.0, Some(P::OutputVoltage)),

@@ -6,8 +6,9 @@
 //! and the study's parts). The stored schematic is data: the study is still calculated from
 //! its operating point by the converter templates of `jouleon-core`.
 //!
-//! The layouts are stubs so far ([`IoError::Unsupported`]) except the boost's (V23-CORE-02);
-//! V23-IO-01 fills buck, half bridge and B6, the topology tasks V23-CORE-03 … 06 the others.
+//! Boost, DAB, full bridge, flyback and push-pull are laid out (V23-CORE-02 … 07); buck,
+//! half bridge and B6 (V23-IO-01) and the resonant templates are stubs so far
+//! ([`IoError::Unsupported`]).
 
 mod b6;
 mod bidirectional_cll;

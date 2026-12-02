@@ -1,10 +1,10 @@
-//! Flyback and push-pull studies (V23-CORE-05): mode-1 evaluation of the default projects,
-//! the flyback shooting evaluation, the push-pull circuit limits and the flyback schematic.
+//! Flyback and push-pull studies (V23-CORE-05, V23-CORE-07): mode-1 evaluation of the default
+//! projects, the shooting evaluations and the hand-placed schematics.
 //!
 //! Expected values: the io mapping must reproduce the core (`FlybackOperatingPoint::losses`,
 //! `PushPullOperatingPoint::losses`, `simulate_periodic`) bit for bit at the same junction
-//! temperatures, and the stored flyback schematic, drawn by hand, must produce the same circuit
-//! as the core's `FlybackTemplate` (same elements, same connectivity, so the same mode-3
+//! temperatures, and the stored schematics, drawn by hand, must produce the same circuits as
+//! the core's `FlybackTemplate` and `PushPullTemplate` (same elements, same connectivity, so the same mode-3
 //! losses). The physics of the core models is verified independently in
 //! `crates/jouleon-core/tests/flyback_push_pull.rs`.
 
@@ -17,8 +17,8 @@ use jouleon_core::losses::DiodeParams;
 use jouleon_core::topology::{FlybackOperatingPoint, PushPullOperatingPoint};
 use jouleon_io::schematic::templates::template_schematic;
 use jouleon_io::{
-    evaluate, evaluate_with, periodic_inputs, template_default_project, IoError, Simulation,
-    SimulationMode, Study, TemplateTopology,
+    evaluate, evaluate_with, periodic_inputs, template_default_project, Simulation, SimulationMode,
+    Study, TemplateTopology,
 };
 
 fn flyback_op(study: &Study) -> FlybackOperatingPoint {
@@ -86,21 +86,6 @@ fn push_pull_default_project_mode1_matches_the_core() {
     );
 }
 
-#[test]
-fn push_pull_has_no_circuit_modes_yet() {
-    let p = template_default_project(TemplateTopology::PushPull);
-    for mode in [SimulationMode::Switching, SimulationMode::Shooting] {
-        let sim = Simulation {
-            mode,
-            ..Default::default()
-        };
-        let e = evaluate_with(&p, &sim).unwrap_err();
-        assert!(matches!(e, IoError::Unsupported(_)), "{mode:?}: {e}");
-    }
-    let e = template_schematic(&p.study).unwrap_err();
-    assert!(matches!(e, IoError::Unsupported(_)), "{e}");
-}
-
 fn shooting() -> Simulation {
     Simulation {
         mode: SimulationMode::Shooting,
@@ -137,13 +122,19 @@ fn flyback_shooting_is_the_core_simulation_plus_the_clamp() {
     );
 }
 
-#[test]
-fn flyback_schematic_builds_the_template_circuit() {
-    let p = template_default_project(TemplateTopology::Flyback);
+/// The stored schematic of the default project of `topology` builds the circuit of the core
+/// template at junction temperatures `t_j` (°C): same elements in the same order, same
+/// connectivity, same element values except the parts and the drawn output capacitor
+/// (`replaced`), so the same mode-3 losses.
+fn assert_schematic_builds_the_template(
+    topology: TemplateTopology,
+    t_j: &[f64],
+    replaced: &[&str],
+) {
+    let p = template_default_project(topology);
     let sim = shooting();
     let (template, _, opts) = periodic_inputs(&p, &sim, PeriodicMode::Shooting).unwrap();
-    let t_j = [60.0, 50.0];
-    let tc = template.build(&t_j).unwrap();
+    let tc = template.build(t_j).unwrap();
     let schematic = template_schematic(&p.study).unwrap();
     let mut net = schematic.to_circuit().unwrap().circuit;
     // Same elements in the same order (the state vector x0 of the template applies).
@@ -175,7 +166,7 @@ fn flyback_schematic_builds_the_template_circuit() {
     for (t, s) in tc.circuit.elements.iter().zip(net.elements.iter_mut()) {
         if t.kind != s.kind {
             assert!(
-                ["S", "D", "C"].contains(&t.name.as_str()),
+                replaced.contains(&t.name.as_str()),
                 "{}: {:?} vs {:?}",
                 t.name,
                 t.kind,
@@ -187,7 +178,7 @@ fn flyback_schematic_builds_the_template_circuit() {
     // Equal mode-3 losses.
     let window = |c: &jouleon_core::circuit::Circuit| {
         let sol = periodic_steady_state(c, tc.period, Some(&tc.x0), &opts).unwrap();
-        circuit_losses(c, &sol.waveforms, (0.0, tc.period), &tc.devices, &t_j)
+        circuit_losses(c, &sol.waveforms, (0.0, tc.period), &tc.devices, t_j)
             .unwrap()
             .devices
             .iter()
@@ -199,4 +190,65 @@ fn flyback_schematic_builds_the_template_circuit() {
     for (x, y) in a.iter().zip(&b) {
         assert!((x - y).abs() <= 1e-9 * x.abs().max(1e-12), "{a:?} vs {b:?}");
     }
+}
+
+#[test]
+fn flyback_schematic_builds_the_template_circuit() {
+    assert_schematic_builds_the_template(
+        TemplateTopology::Flyback,
+        &[60.0, 50.0],
+        &["S", "D", "C"],
+    );
+}
+
+/// The push-pull default project in mode 3 (V23-CORE-07): the io result is the core
+/// simulation of the template plus the clamp loss (power into V_cl); conduction as in mode 1
+/// (the core test `push_pull_mode1_matches_mode3` bounds the differences: no recovery and a
+/// zero-current turn-on in mode 3, the leakage energy in the clamp).
+#[test]
+fn push_pull_shooting_is_the_core_simulation_plus_the_clamp() {
+    let p = template_default_project(TemplateTopology::PushPull);
+    let sim = shooting();
+    let r = evaluate_with(&p, &sim).unwrap();
+    assert_eq!(r.devices.len(), 4);
+    let (template, t_j, opts) = periodic_inputs(&p, &sim, PeriodicMode::Shooting).unwrap();
+    assert!(matches!(template, PeriodicTemplate::PushPull(_)));
+    // The push-pull tolerances of evaluate.rs (ideal rectifier noise, snubber ring).
+    assert_eq!((opts.ss_tol, opts.loss_tol), (1e-7, 1e-4));
+    let core = simulate_periodic(&template, &t_j, &opts).unwrap();
+    let clamp = core.power("V_cl").unwrap();
+    assert!(clamp > 0.0);
+    assert_eq!(r.clamp_loss, Some(clamp));
+    let semis = core.losses.total();
+    assert!(
+        (r.total_loss - (semis + clamp)).abs() <= 1e-12 * r.total_loss,
+        "{} vs {}",
+        r.total_loss,
+        semis + clamp
+    );
+    for (d, c) in r.devices.iter().zip(&core.losses.devices) {
+        assert_eq!(d.conduction, c.losses.conduction);
+    }
+    // Against mode 1 per device: conduction within 3 % (magnetizing current, commutation
+    // intervals and slightly different junction temperatures); switching loss positive but
+    // below mode 1's, because the leakage makes the turn-on zero-current in mode 3 (only
+    // E_off remains; the core test checks it against E_off at the turn-off current).
+    let a = evaluate(&p).unwrap();
+    for (m3, m1) in r.devices.iter().zip(&a.devices) {
+        assert!(
+            (m3.conduction - m1.conduction).abs() <= 0.03 * m1.conduction,
+            "{m3:?} vs {m1:?}"
+        );
+        assert!(m3.switching <= m1.switching, "{m3:?} vs {m1:?}");
+        assert_eq!(m3.switching > 0.0, m1.switching > 0.0, "{m3:?} vs {m1:?}");
+    }
+}
+
+#[test]
+fn push_pull_schematic_builds_the_template_circuit() {
+    assert_schematic_builds_the_template(
+        TemplateTopology::PushPull,
+        &[60.0, 60.0, 50.0, 50.0],
+        &["S_a", "S_b", "D_a", "D_b", "C_out"],
+    );
 }
