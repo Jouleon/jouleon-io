@@ -18,7 +18,7 @@ use crate::{
 /// are not implemented yet give their [`IoError::Unsupported`].
 ///
 /// Buck, half bridge and B6 take the simulation inputs and the library values of `ctx`. The
-/// boost, DAB, full-bridge and flyback layouts draw ideal devices that name their parts (a
+/// boost, DAB, full-bridge, flyback and push-pull layouts draw ideal devices that name their parts (a
 /// circuit run takes the datasheet models from the parts) with their own drawing values; with
 /// a project the boost rectifier is drawn as a diode for a diode placement
 /// ([`boost::schematic_for_project`]). Their period is 1/f_sw.
@@ -54,7 +54,10 @@ pub(super) fn lay_out(study: &Study, ctx: &Context<'_>) -> Result<Laid, IoError>
             operating_point: op,
             ..
         } => Ok(switched(flyback::schematic(study)?, op.f_sw)),
-        Study::PushPull { .. } => not_laid_out(push_pull::schematic(study)),
+        Study::PushPull {
+            operating_point: op,
+            ..
+        } => Ok(switched(push_pull::schematic(study)?, op.f_sw)),
         Study::Cllc { .. } => not_laid_out(cllc::schematic(study)),
         Study::BidirectionalCll { .. } => not_laid_out(bidirectional_cll::schematic(study)),
         Study::Circuit { .. } => Err(IoError::Invalid(

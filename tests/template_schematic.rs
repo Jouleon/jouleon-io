@@ -343,7 +343,7 @@ fn example_projects_carry_a_current_schematic() {
     assert_eq!(n, 7);
 }
 
-/// The topology layouts (boost, DAB, full bridge, flyback) go through the project-level
+/// The topology layouts (boost, DAB, full bridge, flyback, push-pull) go through the project-level
 /// dispatcher too: the stored schematic is the layout of the study, and "edit as my own
 /// circuit" gives a valid circuit project over one switching period.
 #[test]
@@ -354,6 +354,7 @@ fn topology_layouts_are_stored_and_become_circuit_projects() {
         TemplateTopology::Dab,
         TemplateTopology::FullBridge,
         TemplateTopology::Flyback,
+        TemplateTopology::PushPull,
     ] {
         let mut p = template_default_project(t);
         p.refresh_template_schematic(&lib).unwrap();
@@ -371,6 +372,9 @@ fn topology_layouts_are_stored_and_become_circuit_projects() {
                 operating_point, ..
             } => operating_point.f_sw,
             Study::Flyback {
+                operating_point, ..
+            } => operating_point.f_sw,
+            Study::PushPull {
                 operating_point, ..
             } => operating_point.f_sw,
             _ => unreachable!(),
@@ -396,12 +400,6 @@ fn topology_layouts_are_stored_and_become_circuit_projects() {
             }
         }
     }
-    // Push-pull has no layout yet.
-    let p = template_default_project(TemplateTopology::PushPull);
-    assert!(matches!(
-        p.to_circuit_project(&lib),
-        Err(IoError::Unsupported(_))
-    ));
 }
 
 /// With a project, the boost rectifier of a diode placement is drawn as a diode.

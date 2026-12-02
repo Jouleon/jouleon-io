@@ -384,14 +384,14 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
         let local: Vec<NodeId> = (1..=n_pins).map(NodeId).collect();
         let generated = y.data.elements_at(&y.name, &local);
         if let SymbolData::Transformer { windings, .. } = &y.data {
-            if !(2..=3).contains(&windings.len()) {
+            if !(2..=4).contains(&windings.len()) {
                 sym_diag(
                     &mut diags,
                     Severity::Error,
                     k,
                     None,
                     format!(
-                        "{label}: a transformer symbol has 2 or 3 windings, not {}",
+                        "{label}: a transformer symbol has 2, 3 or 4 windings, not {}",
                         windings.len()
                     ),
                 );

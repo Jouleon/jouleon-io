@@ -110,7 +110,7 @@ pub(super) fn next_symbol(els: &[Element]) -> Result<(SymbolData, usize), Schema
             i0,
             core,
         } => {
-            // The windings `{name}.2`, `{name}.3` right after it (as `Circuit::transformer`).
+            // The windings `{name}.2` … `{name}.4` right after it (as `Circuit::transformer`).
             let mut windings = vec![SymbolWinding {
                 turns: *turns,
                 r: *r,
@@ -140,9 +140,9 @@ pub(super) fn next_symbol(els: &[Element]) -> Result<(SymbolData, usize), Schema
             let others = els[n..].iter().any(|w| {
                 matches!(&w.kind, ElementKind::Winding { transformer, .. } if transformer == &e.name)
             });
-            if !(2..=3).contains(&n) || others {
+            if !(2..=4).contains(&n) || others {
                 return Err(SchematicError::Unsupported(format!(
-                    "{}: a transformer symbol needs 2 or 3 windings named \"{0}.2\", \"{0}.3\" \
+                    "{}: a transformer symbol needs 2 to 4 windings named \"{0}.2\" … \"{0}.4\" \
                      right after the transformer element",
                     e.name
                 )));
@@ -171,6 +171,32 @@ pub(super) fn next_symbol(els: &[Element]) -> Result<(SymbolData, usize), Schema
 fn transformer_routes(x: i32, windings: usize) -> Vec<(Vec<GridPoint>, i32)> {
     let p = GridPoint::new;
     let below = |px: i32, py: i32| (vec![p(px, py), p(px, py + 1), p(px + 1, py + 1)], px + 1);
+    if windings == 4 {
+        // Left: a1 straight up, b1 one column right; a2 and b2 below the symbol to the
+        // columns right of the secondary routes (a2's band above b2's, no crossings).
+        // Right: as the three-winding secondary.
+        return vec![
+            (vec![p(x, ROW - 4)], x),
+            (vec![p(x, ROW - 2), p(x + 1, ROW - 2)], x + 1),
+            (
+                vec![
+                    p(x, ROW + 2),
+                    p(x + 1, ROW + 2),
+                    p(x + 1, ROW + 6),
+                    p(x + 12, ROW + 6),
+                ],
+                x + 12,
+            ),
+            (
+                vec![p(x, ROW + 4), p(x, ROW + 7), p(x + 13, ROW + 7)],
+                x + 13,
+            ),
+            (vec![p(x + 4, ROW - 4)], x + 4),
+            (vec![p(x + 4, ROW - 2), p(x + 5, ROW - 2)], x + 5),
+            (vec![p(x + 4, ROW + 2), p(x + 8, ROW + 2)], x + 8),
+            (vec![p(x + 4, ROW + 4), p(x + 9, ROW + 4)], x + 9),
+        ];
+    }
     let mut r = vec![(vec![p(x, ROW - 2)], x), below(x, ROW + 2)];
     if windings == 3 {
         r.push((vec![p(x + 4, ROW - 4)], x + 4));

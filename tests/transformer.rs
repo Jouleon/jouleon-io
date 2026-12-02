@@ -1,5 +1,5 @@
-//! Transformer symbol, netlist, auto-placement and SPICE mapping (V23-CORE-01): data mapping
-//! only; the expected circuits are written out by hand.
+//! Transformer symbol, netlist, auto-placement and SPICE mapping (V23-CORE-01; four windings
+//! V23-CORE-07): data mapping only; the expected circuits are written out by hand.
 
 use jouleon_core::circuit::{Circuit, ElementKind, NodeId, TransformerWinding, Waveform};
 use jouleon_io::schematic::write_spice;
@@ -102,6 +102,44 @@ fn centre_tap_circuit() -> Circuit {
     c
 }
 
+/// A push-pull transformer with centre-tapped primary (tap `in`) and secondary (tap `m`,
+/// grounded through RG), 4 windings in the order of `PushPullTemplate`.
+fn push_pull_circuit() -> Circuit {
+    let mut c = Circuit::new();
+    let (inp, da, db, sb, m, sa) = (
+        c.add_node("in"),
+        c.add_node("da"),
+        c.add_node("db"),
+        c.add_node("sb"),
+        c.add_node("m"),
+        c.add_node("sa"),
+    );
+    c.voltage_source("V1", inp, G, Waveform::Dc { value: 1.0 })
+        .transformer(
+            "TP",
+            1e-3,
+            &[
+                TransformerWinding::new(da, inp, 3.0, 0.01, 1e-7),
+                TransformerWinding::new(inp, db, 3.0, 0.02, 2e-7),
+                TransformerWinding {
+                    i0: -0.5,
+                    ..TransformerWinding::new(sb, m, 2.0, 0.03, 3e-8)
+                },
+                TransformerWinding {
+                    i0: 0.5,
+                    ..TransformerWinding::new(m, sa, 2.0, 0.04, 4e-8)
+                },
+            ],
+            None,
+        )
+        .resistor("RDA", da, G, 10.0)
+        .resistor("RDB", db, G, 20.0)
+        .resistor("RSA", sa, m, 1.0)
+        .resistor("RSB", sb, m, 2.0)
+        .resistor("RG", m, G, 1e3);
+    c
+}
+
 #[test]
 fn pin_tables() {
     let names = |t: &[jouleon_io::schematic::PinDef]| {
@@ -120,6 +158,19 @@ fn pin_tables() {
             ("b2", 2, -2),
             ("a3", 2, 2),
             ("b3", 2, 4)
+        ]
+    );
+    assert_eq!(
+        names(transformer_pin_offsets(4)),
+        [
+            ("a1", -2, -4),
+            ("b1", -2, -2),
+            ("a2", -2, 2),
+            ("b2", -2, 4),
+            ("a3", 2, -4),
+            ("b3", 2, -2),
+            ("a4", 2, 2),
+            ("b4", 2, 4)
         ]
     );
 }
@@ -182,23 +233,23 @@ fn schematic_to_circuit_and_json() {
     assert_eq!(t["kind"], "transformer");
     assert_eq!(t["params"]["l_m"], 1e-3);
     assert_eq!(t["params"]["windings"][1]["turns"], 5.0);
-    // Shorted winding and a 4-winding symbol are errors.
+    // Shorted winding and a 5-winding symbol are errors.
     let mut bad = s.clone();
     bad.wires.push(wire(p(2, -2), p(2, 2)));
     assert!(bad
         .validate()
         .iter()
         .any(|d| d.severity == Severity::Error && d.message.contains("winding 2 is shorted")));
-    let mut four = s;
-    four.symbols[1].data = SymbolData::Transformer {
+    let mut five = s;
+    five.symbols[1].data = SymbolData::Transformer {
         l_m: 1e-3,
-        windings: vec![sw(1.0, 0.0, 1e-6); 4],
+        windings: vec![sw(1.0, 0.0, 1e-6); 5],
         core: None,
     };
-    assert!(four
+    assert!(five
         .validate()
         .iter()
-        .any(|d| d.severity == Severity::Error && d.message.contains("2 or 3 windings")));
+        .any(|d| d.severity == Severity::Error && d.message.contains("2, 3 or 4 windings")));
 }
 
 #[test]
@@ -223,12 +274,35 @@ fn sweep_parameters() {
     };
     assert_eq!((*l_m, windings[2].l_leak), (2e-3, 5e-7));
     assert!(set_symbol_parameter(&mut s, "w4_turns", 1.0).is_err());
+    // Four windings: keys w1_* … w4_*.
+    let mut s4 = sym(
+        "T4",
+        SymbolData::Transformer {
+            l_m: 1e-3,
+            windings: vec![sw(10.0, 0.1, 1e-6); 4],
+            core: None,
+        },
+        0,
+        0,
+    );
+    assert_eq!(symbol_parameters(&s4).len(), 1 + 4 * 4);
+    set_symbol_parameter(&mut s4, "w4_i0", 0.5).unwrap();
+    let SymbolData::Transformer { windings, .. } = &s4.data else {
+        unreachable!()
+    };
+    assert_eq!(windings[3].i0, 0.5);
+    assert!(set_symbol_parameter(&mut s4, "w5_turns", 1.0).is_err());
 }
 
-/// Auto-placement gives the same circuit back (2 and 3 windings, grounded pins, centre tap).
+/// Auto-placement gives the same circuit back (2, 3 and 4 windings, grounded pins, centre
+/// taps).
 #[test]
 fn placement_round_trip() {
-    for c in [two_winding_circuit(), centre_tap_circuit()] {
+    for c in [
+        two_winding_circuit(),
+        centre_tap_circuit(),
+        push_pull_circuit(),
+    ] {
         let s = Schematic::from_circuit(&c, "t").unwrap();
         let errors: Vec<_> = s
             .validate()
@@ -270,6 +344,18 @@ fn spice_round_trip() {
     // And through the schematic.
     let s = Schematic::from_spice(&text).unwrap();
     assert_eq!(s.to_circuit().unwrap().circuit, c3);
+
+    // Four windings: one coupling card per pair (6), and back.
+    let c4 = push_pull_circuit();
+    let text = write_spice(&c4, "pp", None).unwrap();
+    for k in [
+        "K_TP.12", "K_TP.13", "K_TP.14", "K_TP.23", "K_TP.24", "K_TP.34",
+    ] {
+        assert!(text.contains(k), "{text}");
+    }
+    assert_eq!(parse(&text).unwrap().circuit, c4);
+    let s = Schematic::from_spice(&text).unwrap();
+    assert_eq!(s.to_circuit().unwrap().circuit, c4);
 }
 
 /// A usual coupled-inductor pair with k < 1 (L_1 = 1 mH, L_2 = 4 mH, k = 0.99): n = √(L_2/L_1)
