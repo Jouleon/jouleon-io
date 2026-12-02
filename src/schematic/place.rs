@@ -20,7 +20,7 @@ fn bus_y(k: usize) -> i32 {
 }
 
 /// The next element as a symbol, and how many elements it takes (2 with a merged diode).
-fn next_symbol(els: &[Element]) -> Result<(SymbolData, usize), SchematicError> {
+pub(super) fn next_symbol(els: &[Element]) -> Result<(SymbolData, usize), SchematicError> {
     let e = &els[0];
     // A diode right after `e` with the given name, anode = e.b, cathode = e.a, same r_off.
     let anti = |suffix: &str, r_off: f64| -> Option<AntiparallelDiode> {
