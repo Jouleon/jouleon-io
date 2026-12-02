@@ -175,9 +175,32 @@ pub struct TemplateParameter {
     /// The [`ProjectParameter`] that sweeps, the optimizer and load profiles use for this
     /// field, `None` if it has none.
     pub parameter: Option<ProjectParameter>,
+    /// The allowed values of an enum parameter (e.g. the power `direction`); empty for a
+    /// numeric parameter. An enum parameter is a string in `study.operating_point`, has no
+    /// unit or range ([`Self::unit`] is empty, [`Self::default`] is `None`), is
+    /// [`Self::optional`] when its default is omitted from the file, and is read and written
+    /// by [`template_choice`] / [`set_template_choice`].
+    pub choices: &'static [TemplateChoice],
+    /// Default of an enum parameter: the key of one of [`Self::choices`]; `None` for a numeric
+    /// parameter.
+    pub default_choice: Option<&'static str>,
+}
+
+/// One allowed value of an enum parameter of a template ([`TemplateParameter::choices`]).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct TemplateChoice {
+    /// The value in `study.operating_point` (e.g. `"reverse"`).
+    pub key: &'static str,
+    /// Translation key `template.<topology>.<parameter>.<key>`.
+    pub label_key: &'static str,
 }
 
 impl TemplateParameter {
+    /// `true` if this is an enum parameter ([`Self::choices`] is not empty).
+    pub fn is_choice(&self) -> bool {
+        !self.choices.is_empty()
+    }
+
     /// `true` if `x` (in [`Self::unit`]) is finite and inside the stated range.
     pub fn in_range(&self, x: f64) -> bool {
         let above = if self.min_inclusive {
@@ -309,6 +332,33 @@ macro_rules! param {
             optional: false,
             label_key: concat!("template.", $t, ".", $key),
             parameter: $param,
+            choices: &[],
+            default_choice: None,
+        }
+    };
+}
+
+/// An enum parameter whose default is omitted from the file: `$choices` are the keys in form
+/// order, the first is the default.
+macro_rules! choice_param {
+    ($t:literal, $key:literal, $sym:literal, [$first:literal $(, $more:literal)*]) => {
+        TemplateParameter {
+            key: $key,
+            symbol: $sym,
+            unit: "",
+            min: -INF,
+            min_inclusive: false,
+            max: INF,
+            max_inclusive: false,
+            default: None,
+            optional: true,
+            label_key: concat!("template.", $t, ".", $key),
+            parameter: None,
+            choices: &[
+                TemplateChoice { key: $first, label_key: concat!("template.", $t, ".", $key, ".", $first) },
+                $(TemplateChoice { key: $more, label_key: concat!("template.", $t, ".", $key, ".", $more) },)*
+            ],
+            default_choice: Some($first),
         }
     };
 }
@@ -529,6 +579,7 @@ static TEMPLATES: [TemplateInfo; 10] = [
             param!("cllc", "v_in", "V_1", "V", POSITIVE, 400.0, Some(P::InputVoltage)),
             param!("cllc", "v_out", "V_2", "V", POSITIVE, 400.0, Some(P::OutputVoltage)),
             param!("cllc", "n", "n", "1", POSITIVE, 1.0, Some(P::TurnsRatio)),
+            choice_param!("cllc", "direction", "→", ["forward", "reverse"]),
             param!("cllc", "l_r1", "L_r1", "H", POSITIVE, 30e-6, Some(P::SeriesInductance)),
             param!("cllc", "c_r1", "C_r1", "F", POSITIVE, 37.5e-9, Some(P::ResonantCapacitance)),
             param!("cllc", "l_r2", "L_r2", "H", POSITIVE, 30e-6, None),
@@ -557,6 +608,7 @@ static TEMPLATES: [TemplateInfo; 10] = [
             param!("bidirectional_cll", "v_in", "V_dc", "V", POSITIVE, 450.0, Some(P::InputVoltage)),
             param!("bidirectional_cll", "v_out", "V_bat", "V", POSITIVE, 36.0, Some(P::OutputVoltage)),
             param!("bidirectional_cll", "n", "n", "1", POSITIVE, 12.5, Some(P::TurnsRatio)),
+            choice_param!("bidirectional_cll", "direction", "→", ["forward", "reverse"]),
             param!("bidirectional_cll", "c_s", "C_s", "F", POSITIVE, 7.5e-9, Some(P::ResonantCapacitance)),
             param!("bidirectional_cll", "l_s", "L_s", "H", POSITIVE, 172e-6, Some(P::SeriesInductance)),
             param!("bidirectional_cll", "l_p", "L_p", "H", POSITIVE, 172e-6, Some(P::MagnetizingInductance)),
@@ -599,8 +651,9 @@ pub fn template_value(study: &Study, key: &str) -> Option<f64> {
     obj.get("operating_point")?.get(key).and_then(number)
 }
 
-/// Every operating-point parameter of a template study in registry order, with its value
-/// (`None` for an absent optional field); empty for an own-circuit study.
+/// Every numeric operating-point parameter of a template study in registry order, with its
+/// value (`None` for an absent optional field); enum parameters are left out
+/// ([`template_choices`]); empty for an own-circuit study.
 pub fn template_values(study: &Study) -> Vec<(&'static str, Option<f64>)> {
     let Some(t) = TemplateTopology::of(study) else {
         return Vec::new();
@@ -611,6 +664,7 @@ pub fn template_values(study: &Study) -> Vec<(&'static str, Option<f64>)> {
     t.info()
         .parameters
         .iter()
+        .filter(|p| !p.is_choice())
         .map(|p| {
             (
                 p.key,
@@ -618,6 +672,80 @@ pub fn template_values(study: &Study) -> Vec<(&'static str, Option<f64>)> {
             )
         })
         .collect()
+}
+
+/// The enum operating-point field `key` of a template study: the key of the chosen
+/// [`TemplateChoice`], the parameter's default while the field is absent. `None` if the study
+/// is an own circuit, has no such enum parameter, or the stored value is not one of its
+/// choices.
+pub fn template_choice(study: &Study, key: &str) -> Option<&'static str> {
+    let p = TemplateTopology::of(study)?.info().parameter(key)?;
+    if !p.is_choice() {
+        return None;
+    }
+    let obj = study_object(study).ok()?;
+    match obj.get("operating_point")?.get(key) {
+        None => p.default_choice,
+        Some(Value::String(s)) => p.choices.iter().find(|c| c.key == s).map(|c| c.key),
+        Some(_) => None,
+    }
+}
+
+/// Every enum operating-point parameter of a template study in registry order with its
+/// chosen value ([`template_choice`]); empty for an own-circuit study or a template without
+/// enum parameters.
+pub fn template_choices(study: &Study) -> Vec<(&'static str, &'static str)> {
+    let Some(t) = TemplateTopology::of(study) else {
+        return Vec::new();
+    };
+    t.info()
+        .parameters
+        .iter()
+        .filter(|p| p.is_choice())
+        .filter_map(|p| template_choice(study, p.key).map(|c| (p.key, c)))
+        .collect()
+}
+
+/// Sets the enum operating-point field `key` of a template study to the choice `choice`.
+///
+/// # Errors
+///
+/// [`IoError::Invalid`] for an own-circuit study, an unknown key, a numeric parameter, a
+/// value that is not one of the parameter's choices, or a study variant that does not store
+/// the field. On error `study` is unchanged.
+pub fn set_template_choice(study: &mut Study, key: &str, choice: &str) -> Result<(), IoError> {
+    let t = TemplateTopology::of(study).ok_or_else(not_a_template)?;
+    let p = t
+        .info()
+        .parameter(key)
+        .filter(|p| p.is_choice())
+        .ok_or_else(|| {
+            IoError::Invalid(format!(
+                "the {t} study has no enum operating-point field \"{key}\""
+            ))
+        })?;
+    let c = p.choices.iter().find(|c| c.key == choice).ok_or_else(|| {
+        let allowed: Vec<&str> = p.choices.iter().map(|c| c.key).collect();
+        IoError::Invalid(format!(
+            "study.operating_point.{key} = \"{choice}\" is not one of {}",
+            allowed.join(", ")
+        ))
+    })?;
+    let mut obj = study_object(study)?;
+    let op = obj
+        .get_mut("operating_point")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| IoError::Invalid(format!("the {t} study has no operating point")))?;
+    op.insert(key.into(), Value::from(c.key));
+    let new: Study = serde_json::from_value(Value::Object(obj))?;
+    // A variant that does not know the field would drop it silently.
+    if template_choice(&new, key) != Some(c.key) {
+        return Err(IoError::Invalid(format!(
+            "the {t} study does not store study.operating_point.{key} = \"{choice}\""
+        )));
+    }
+    *study = new;
+    Ok(())
 }
 
 /// Sets the operating-point field `key` of a template study to `value` (registry unit);
@@ -828,6 +956,24 @@ pub(crate) fn template_fields(study: &Study) -> Result<Vec<(String, String)>, Io
     let obj = study_object(study)?;
     let op = obj.get("operating_point");
     for p in t.info().parameters {
+        if p.is_choice() {
+            match op.and_then(|o| o.get(p.key)) {
+                None => {}
+                Some(Value::String(s)) if p.choices.iter().any(|c| c.key == s) => {}
+                Some(x) => {
+                    return Err(IoError::Invalid(format!(
+                        "study.operating_point.{} = {x} is not one of {}",
+                        p.key,
+                        p.choices
+                            .iter()
+                            .map(|c| c.key)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )))
+                }
+            }
+            continue;
+        }
         match op.and_then(|o| o.get(p.key)) {
             Some(x) if number(x).is_some() => {}
             None if p.optional => {}
@@ -942,6 +1088,30 @@ mod tests {
                     p.key
                 );
                 assert!(p.min < p.max, "{t}.{}", p.key);
+                if p.is_choice() {
+                    // An enum parameter: no number, its default is one of the choices and is
+                    // omitted from the file (absent = default).
+                    assert_eq!(
+                        (p.default, p.unit, p.optional),
+                        (None, "", true),
+                        "{t}.{}",
+                        p.key
+                    );
+                    let d = p
+                        .default_choice
+                        .unwrap_or_else(|| panic!("{t}.{} default", p.key));
+                    assert_eq!(
+                        p.choices[0].key, d,
+                        "{t}.{}: first choice is the default",
+                        p.key
+                    );
+                    for (j, c) in p.choices.iter().enumerate() {
+                        assert_eq!(c.label_key, format!("{}.{}", p.label_key, c.key));
+                        assert!(p.choices[..j].iter().all(|q| q.key != c.key));
+                    }
+                    continue;
+                }
+                assert_eq!(p.default_choice, None, "{t}.{}", p.key);
                 match p.default {
                     Some(x) => assert!(p.in_range(x), "{t}.{} default {x}", p.key),
                     None => assert!(p.optional, "{t}.{} needs a default", p.key),
@@ -1043,6 +1213,62 @@ mod tests {
         };
         assert!(template_values(&c).is_empty());
         assert!(set_template_value(&mut c, "v_in", Some(1.0)).is_err());
+    }
+
+    /// An enum parameter (`direction` of the resonant templates): absent means the default,
+    /// a choice is stored as its key, anything else is rejected and leaves the study as it was.
+    #[test]
+    fn enum_parameters_are_read_and_written_by_key() {
+        let mut found = 0;
+        for t in TemplateTopology::ALL {
+            let study = template_default_study(t);
+            assert_eq!(
+                template_choices(&study).len(),
+                t.info().parameters.iter().filter(|p| p.is_choice()).count()
+            );
+            for p in t.info().parameters.iter().filter(|p| p.is_choice()) {
+                found += 1;
+                let mut s = study.clone();
+                assert_eq!(template_choice(&s, p.key), p.default_choice);
+                // The numeric accessors do not see an enum parameter.
+                assert_eq!(template_value(&s, p.key), None);
+                assert!(template_values(&s).iter().all(|(k, _)| *k != p.key));
+                for c in p.choices {
+                    set_template_choice(&mut s, p.key, c.key).unwrap();
+                    assert_eq!(template_choice(&s, p.key), Some(c.key), "{t}.{}", p.key);
+                    // Stored as a string in the study's file shape; the project stays valid.
+                    let json = serde_json::to_value(&s).unwrap();
+                    let stored = &json["operating_point"][p.key];
+                    assert!(
+                        stored.is_null() && Some(c.key) == p.default_choice
+                            || stored == &Value::from(c.key),
+                        "{t}.{}: {stored}",
+                        p.key
+                    );
+                    let mut project = template_default_project(t);
+                    project.study = s.clone();
+                    project.validate().unwrap();
+                    assert_eq!(
+                        Project::from_json(&project.to_json().unwrap()).unwrap(),
+                        project
+                    );
+                }
+                let before = s.clone();
+                for bad in [
+                    set_template_choice(&mut s, p.key, "sideways"),
+                    set_template_choice(&mut s, "v_in", "forward"),
+                    set_template_choice(&mut s, "nope", "forward"),
+                ] {
+                    assert!(matches!(bad, Err(IoError::Invalid(_))), "{t}.{}", p.key);
+                }
+                assert_eq!(s, before);
+            }
+        }
+        // The resonant templates have the power direction.
+        assert_eq!(found, 2);
+        let mut num = template_default_study(TemplateTopology::Buck);
+        assert!(set_template_choice(&mut num, "v_in", "x").is_err());
+        assert_eq!(template_choice(&num, "v_in"), None);
     }
 
     #[test]
