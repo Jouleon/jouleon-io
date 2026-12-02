@@ -15,7 +15,7 @@
 //! network (its thermal path is one-way in mode 1 as well) and is not evaluated here.
 
 use jouleon_core::circuit::Control;
-use jouleon_core::losses::{DiodeParams, IgbtParams, MosfetParams};
+use jouleon_core::losses::{DiodeParams, IgbtParams, Losses, MosfetParams};
 use jouleon_core::mission::{
     simulate_mission_observed, Ambient, Interpolation, LoadProfile, MissionOptions,
     MissionProgress, MissionResult,
@@ -25,7 +25,10 @@ use jouleon_core::topology::BoostRectifier;
 use serde::{Deserialize, Serialize};
 
 use crate::evaluate::boost::parts as boost_parts;
-use crate::evaluate::{b6_setup, junction_case, mosfet_pair, two_device_thermal, MosfetThermal};
+use crate::evaluate::{
+    b6_setup, full_bridge_parts, full_bridge_thermal, junction_case, mosfet_pair,
+    two_device_thermal, FullBridgeParts, FullBridgeThermal, MosfetThermal,
+};
 use crate::{
     set_parameter, IoError, Project, ProjectDocument, ProjectParameter, Study, ThermalSetup,
 };
@@ -353,6 +356,8 @@ enum Devices {
     Flyback(MosfetParams, DiodeParams),
     /// Push-pull switches a, b and rectifiers a, b.
     PushPull([MosfetParams; 2], [DiodeParams; 2]),
+    /// Full bridge: primary switches and rectifiers (`evaluate::full_bridge_parts`).
+    FullBridge(Box<FullBridgeParts>),
 }
 
 /// [`evaluate_mission_observed`] without an observer.
@@ -490,6 +495,28 @@ pub fn evaluate_mission_observed(
             let ids = placed.iter().map(|p| p.id.clone()).collect();
             (Devices::PushPull(s, r), ids, model)
         }
+        Study::FullBridge {
+            primary, rectifier, ..
+        } => {
+            let parts = full_bridge_parts(project, &doc.components, primary, rectifier)?;
+            let model = match full_bridge_thermal(project, &parts)?.0 {
+                FullBridgeThermal::Shared(sink) => {
+                    ThermalTransient::shared_heatsink(&sink, c_sink, ThermalScheme::Exponential)
+                        .map_err(calc)?
+                }
+                FullBridgeThermal::PerDevice(_) => {
+                    let list: Vec<(&String, &Foster)> = parts
+                        .ids
+                        .iter()
+                        .map(|(id, _)| id)
+                        .zip(&parts.z_th_jc)
+                        .collect();
+                    per_device_model(project, &list)?
+                }
+            };
+            let ids = parts.ids.iter().map(|(id, _)| id.clone()).collect();
+            (Devices::FullBridge(Box::new(parts)), ids, model)
+        }
         Study::Circuit { .. } => return Err(crate::evaluate::circuit_unsupported()),
         study => return Err(crate::evaluate::template_unsupported(study, false)),
     };
@@ -603,6 +630,20 @@ fn step_losses(project: &Project, devices: &Devices, t_j: &[f64]) -> Result<Vec<
                 .chain(&l.rectifiers)
                 .map(|x| x.total())
                 .collect())
+        }
+        (
+            Study::FullBridge {
+                operating_point, ..
+            },
+            Devices::FullBridge(p),
+        ) => {
+            let t: [f64; 8] = t_j.try_into().map_err(|_| {
+                IoError::Invalid("full bridge: eight junction temperatures expected".into())
+            })?;
+            let l = operating_point
+                .losses(&p.primary, &p.rectifier, &t)
+                .map_err(calc)?;
+            Ok(l.devices().iter().map(Losses::total).collect())
         }
         _ => Err(IoError::Invalid(
             "the study changed its topology during the mission".into(),
