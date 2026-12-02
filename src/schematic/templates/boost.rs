@@ -20,8 +20,9 @@
 //! the study's placement ids in [`Symbol::part`], and a project run
 //! ([`crate::simulate_circuit_project`]) replaces the ideal values by the datasheet model of
 //! those parts. The initial state, the duty, L and the load are the core template's
-//! ([`BoostTemplate::from_operating_point`]); the output capacitance is sized for 1 % output
-//! ripple (a drawing value: the study's own `c_out` is `simulation.c_out`).
+//! ([`BoostTemplate::from_operating_point`]); the output capacitance is the core's
+//! [`BoostTemplate::nominal_c_out`] rounded up to two significant digits (a drawing value: the
+//! study's own `c_out` is `simulation.c_out`).
 //!
 //! The rectifier `HS` is a MOSFET symbol (synchronous boost) or, for a placement of kind
 //! `diode`, a diode symbol (asynchronous boost). The study alone does not know the kind of
@@ -157,10 +158,10 @@ fn layout(study: &Study, rect: Rect) -> Result<Schematic, IoError> {
             e_scaling: EnergyScaling::linear(1.0, 1.0, 25.0),
         }),
     };
-    let w = op
-        .waveform(rect == Rect::Mosfet)
-        .map_err(IoError::Calculation)?;
-    let c_out = round_up_2(w.i_peak * w.duty / (op.f_sw * 0.01 * op.v_out));
+    // The core's nominal output capacitor, rounded up to a readable drawing value.
+    let c_out = round_up_2(
+        BoostTemplate::nominal_c_out(op, rect == Rect::Mosfet).map_err(IoError::Calculation)?,
+    );
     let t = BoostTemplate::from_operating_point(op, c_out, &rectifier, &ideal_fet).map_err(calc)?;
     let tc = PeriodicTemplate::Boost(t.clone())
         .build(&[25.0, 25.0])

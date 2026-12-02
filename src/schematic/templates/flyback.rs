@@ -3,15 +3,16 @@
 //! The drawing is the circuit of `jouleon_core::circuit::templates::FlybackTemplate`, element
 //! by element and in the same order (names `V_in`, `T`, `S`, `D_cl`, `V_cl`, `D`, `C`,
 //! `I_load`; nets labelled `in`, `d`, `cl`, `s`, `out`): the two-winding transformer symbol
-//! with L_m and the leakage split of the template (`FLYBACK_SECONDARY_LEAKAGE_SHARE`), the
-//! primary MOSFET with the template's gate (duty of the mode-1 model) and the clamp as diode
+//! with L_m and the windings of the template (`FlybackTemplate::windings`: leakage split and
+//! start currents), the primary MOSFET with the template's gate (`FlybackTemplate::gate`,
+//! duty of the mode-1 model) and the clamp as diode
 //! plus constant clamp voltage. The switch and the rectifier name the study's parts; their
 //! own on-state values are ideal (r_on = 0 Ω, V_F0 = 0 V) and replaced by the part model in a
 //! project run. The output capacitor is drawn with [`C_OUT_DRAWN`] (the template takes
 //! `simulation.c_out`).
 
-use jouleon_core::circuit::templates::{FLYBACK_SECONDARY_LEAKAGE_SHARE, TEMPLATE_R_OFF};
-use jouleon_core::circuit::{Pwm, Waveform};
+use jouleon_core::circuit::templates::{FlybackTemplate, TemplateWinding, TEMPLATE_R_OFF};
+use jouleon_core::circuit::Waveform;
 
 use super::super::{GridPoint, Rotation, Schematic, Symbol, SymbolData, SymbolWinding};
 use crate::{IoError, Study};
@@ -49,7 +50,7 @@ fn ground(x: i32, y: i32) -> Symbol {
 /// # Errors
 ///
 /// [`IoError::Invalid`] for another study, [`IoError::Calculation`] for an operating point
-/// the core rejects (`FlybackOperatingPoint::waveforms`).
+/// the core rejects (`FlybackTemplate::windings`).
 pub(super) fn schematic(study: &Study) -> Result<Schematic, IoError> {
     let Study::Flyback {
         operating_point: op,
@@ -60,10 +61,14 @@ pub(super) fn schematic(study: &Study) -> Result<Schematic, IoError> {
     else {
         return Err(IoError::Invalid("not a flyback study".into()));
     };
-    let w = op.waveforms().map_err(IoError::Calculation)?;
-    let eps = FLYBACK_SECONDARY_LEAKAGE_SHARE;
-    let n = op.n;
-    let gate = Pwm::new(op.f_sw, w.duty);
+    let windings = FlybackTemplate::windings(op).map_err(IoError::Calculation)?;
+    let gate = FlybackTemplate::gate(op).map_err(IoError::Calculation)?;
+    let winding = |w: &TemplateWinding| SymbolWinding {
+        turns: w.turns,
+        r: 0.0,
+        l_leak: w.l_leak,
+        i0: w.i0,
+    };
     let dc = |value: f64| Waveform::Dc { value };
     let ideal_diode = || SymbolData::Diode {
         r_on: 0.0,
@@ -101,20 +106,7 @@ pub(super) fn schematic(study: &Study) -> Result<Schematic, IoError> {
             "T",
             SymbolData::Transformer {
                 l_m: op.l_m,
-                windings: vec![
-                    SymbolWinding {
-                        turns: n,
-                        r: 0.0,
-                        l_leak: (1.0 - eps) * op.l_lk,
-                        i0: 0.0,
-                    },
-                    SymbolWinding {
-                        turns: 1.0,
-                        r: 0.0,
-                        l_leak: eps * op.l_lk / (n * n),
-                        i0: n * w.i_valley,
-                    },
-                ],
+                windings: windings.iter().map(winding).collect(),
                 core: None,
             },
             8,
