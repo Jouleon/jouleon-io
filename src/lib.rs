@@ -54,6 +54,7 @@ mod mission;
 mod optimizer;
 mod params;
 pub mod registry;
+mod resonant;
 pub mod schematic;
 pub mod spice;
 mod v1;
@@ -455,9 +456,12 @@ pub enum Study {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         schematic: Option<Schematic>,
     },
-    /// Symmetric bidirectional CLLC resonant converter (since format version 11). Not
-    /// calculated yet: evaluating it returns [`IoError::Unsupported`] until V23-CORE-06
-    /// implements the model.
+    /// Symmetric bidirectional CLLC resonant converter (since format version 11), power
+    /// direction `operating_point.direction` (`forward` default, omitted; `reverse`).
+    /// Analytic mode: `jouleon_core::topology::CllcOperatingPoint` (first-harmonic
+    /// approximation); switching / shooting modes: `jouleon_core::circuit::templates::
+    /// CllcTemplate` between two ideal DC sources (no simulation parameters needed;
+    /// `simulation.ss_tol` defaults to `RESONANT_SS_TOL` there).
     Cllc {
         /// Operating point (SI units, see `jouleon_core::topology::CllcOperatingPoint`).
         operating_point: CllcOperatingPoint,
@@ -475,9 +479,11 @@ pub enum Study {
     /// Bidirectional CLL resonant converter (LLC tank C_s–L_s in series, L_p as
     /// magnetizing inductance; A. Hillers, D. Christen, J. Biela, "Design of a Highly
     /// Efficient Bidirectional Isolated LLC Resonant Converter", EPE-PEMC 2012, DOI
-    /// 10.1109/EPEPEMC.2012.6397282) (since format version 11). Not calculated yet:
-    /// evaluating it returns [`IoError::Unsupported`] until V23-CORE-06 implements the
-    /// model.
+    /// 10.1109/EPEPEMC.2012.6397282) (since format version 11), power direction
+    /// `operating_point.direction` (`forward` default, omitted; `reverse`). Analytic mode:
+    /// `jouleon_core::topology::BidirectionalCllOperatingPoint` (first-harmonic
+    /// approximation); switching / shooting modes: `jouleon_core::circuit::templates::
+    /// BidirectionalCllTemplate` like the CLLC.
     BidirectionalCll {
         /// Operating point (SI units, see `jouleon_core::topology::BidirectionalCllOperatingPoint`).
         operating_point: BidirectionalCllOperatingPoint,
@@ -562,7 +568,8 @@ pub struct Simulation {
     pub max_periods: Option<u64>,
     /// `switching` / `shooting`: steady-state tolerance on the scaled residual
     /// max |x(T) − x₀| / max(|x₀|, 1) (dimensionless, > 0). Default: the core default of
-    /// `PeriodicOptions::new` (1e-9).
+    /// `PeriodicOptions::new` (1e-9); for the resonant templates (CLLC, bidirectional CLL)
+    /// `jouleon_core::circuit::templates::RESONANT_SS_TOL` (1e-7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ss_tol: Option<f64>,
     /// `switching` / `shooting`: largest integration step in s (> 0). Default: one hundredth

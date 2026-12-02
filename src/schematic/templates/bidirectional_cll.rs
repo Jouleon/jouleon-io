@@ -1,20 +1,20 @@
-//! Hand-placed schematic of the bidirectional CLL resonant converter template study.
-//!
-//! **Stub** (V23-INT-01): returns [`IoError::Unsupported`] until V23-CORE-06 lays out the
-//! schematic (fixed, readable placement with the operating-point values and the study's
-//! parts).
+//! Hand-placed schematic of the bidirectional CLL resonant converter template study: the
+//! layout of the CLLC ([`super::cllc`], module docs there) without C_r2, with the series
+//! capacitor C_s and winding 2 connected straight to leg d.
 
 use super::Schematic;
 use crate::{IoError, Study};
 
-/// The schematic of the bidirectional CLL resonant converter `study` (a [`Study::BidirectionalCll`]).
+/// The schematic of the bidirectional CLL resonant converter `study` (a
+/// [`Study::BidirectionalCll`]).
 ///
 /// # Errors
 ///
-/// [`IoError::Unsupported`] until V23-CORE-06 implements it.
+/// [`IoError::Invalid`] for another study, [`IoError::Calculation`] for an operating point
+/// the core rejects.
 pub(super) fn schematic(study: &Study) -> Result<Schematic, IoError> {
-    debug_assert!(matches!(study, Study::BidirectionalCll { .. }));
-    Err(IoError::Unsupported(
-        "the schematic of the bidirectional CLL resonant converter template is not laid out yet (V23-CORE-06)".into(),
-    ))
+    if !matches!(study, Study::BidirectionalCll { .. }) {
+        return Err(IoError::Invalid("not a bidirectional CLL study".into()));
+    }
+    super::cllc::resonant_schematic(study, "Bidirectional CLL resonant converter")
 }

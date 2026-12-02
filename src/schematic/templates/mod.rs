@@ -6,9 +6,8 @@
 //! and the study's parts). The stored schematic is data: the study is still calculated from
 //! its operating point by the converter templates of `jouleon-core`.
 //!
-//! Buck, half bridge and B6 are laid out (V23-IO-01), boost, DAB, full bridge, flyback and
-//! push-pull by their topology tasks (V23-CORE-02 … 05, 07); CLLC and bidirectional CLL are
-//! stubs so far ([`IoError::Unsupported`]).
+//! Buck, half bridge and B6 are laid out (V23-IO-01), boost, DAB, full bridge, flyback,
+//! push-pull, CLLC and bidirectional CLL by their topology tasks (V23-CORE-02 … 07).
 //!
 //! The symbol values come from the circuit that `jouleon-core` builds for the template
 //! (`from_operating_point`, junction temperature [`SCHEMATIC_T_J`]), so the stored schematic
