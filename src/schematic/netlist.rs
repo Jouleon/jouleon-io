@@ -321,8 +321,12 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
     let mut names: BTreeMap<String, usize> = BTreeMap::new();
     let mut probe_names: BTreeMap<&str, usize> = BTreeMap::new();
     let mut any_element = false;
-    // Per element symbol: (a, b) if both pins have nodes and differ.
+    // Per element symbol (per winding of a transformer): (a, b) if both pins have nodes and
+    // differ.
     let mut edges: Vec<(usize, usize, usize)> = Vec::new();
+    // Magnetic links between the windings of a transformer (node of winding 1, node of
+    // winding k): an isolated winding circuit is referenced through them.
+    let mut links: Vec<(usize, usize)> = Vec::new();
     for (k, y) in s.symbols.iter().enumerate() {
         let label = y.label();
         match &y.data {
@@ -374,8 +378,25 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
             _ => {}
         }
         any_element = true;
-        // Names: the symbol name and the generated diode names, unique over the schematic.
-        let generated = y.data.elements(&y.name, NodeId(1), NodeId(2));
+        // Names: the symbol name and the generated diode and winding names, unique over the
+        // schematic.
+        let n_pins = pins[k].len();
+        let local: Vec<NodeId> = (1..=n_pins).map(NodeId).collect();
+        let generated = y.data.elements_at(&y.name, &local);
+        if let SymbolData::Transformer { windings, .. } = &y.data {
+            if !(2..=3).contains(&windings.len()) {
+                sym_diag(
+                    &mut diags,
+                    Severity::Error,
+                    k,
+                    None,
+                    format!(
+                        "{label}: a transformer symbol has 2 or 3 windings, not {}",
+                        windings.len()
+                    ),
+                );
+            }
+        }
         if y.name.is_empty() {
             sym_diag(
                 &mut diags,
@@ -404,7 +425,7 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
             }
             // Parameters: the core check of these elements alone.
             let one = Circuit {
-                nodes: vec!["a".into(), "b".into()],
+                nodes: (1..=n_pins).map(|j| format!("p{j}")).collect(),
                 elements: generated,
             };
             if let Err(e) = one.validate() {
@@ -421,24 +442,41 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
                 );
             }
         }
-        // Topology.
-        let roots = [uf.find(pin_item[k]), uf.find(pin_item[k] + 1)];
-        let pin_names = super::pin_offsets(y.kind());
-        if roots[0] == roots[1] {
-            sym_diag(
-                &mut diags,
-                Severity::Error,
-                k,
-                None,
-                format!(
-                    "{label}: both pins are on the same net (the {} is shorted)",
-                    kind_name(&y.data)
-                ),
-            );
+        // Topology, per pin pair (one pair per winding of a transformer).
+        let pin_names = y.data.pin_offsets();
+        let roots: Vec<usize> = (0..n_pins).map(|j| uf.find(pin_item[k] + j)).collect();
+        let pairs: Vec<(usize, usize)> = (0..n_pins / 2).map(|w| (2 * w, 2 * w + 1)).collect();
+
+        let mut shorted = false;
+        for (w, &(p, q)) in pairs.iter().enumerate() {
+            if roots[p] == roots[q] {
+                shorted = true;
+                sym_diag(
+                    &mut diags,
+                    Severity::Error,
+                    k,
+                    None,
+                    match &y.data {
+                        SymbolData::Transformer { .. } => format!(
+                            "{label}: pins {} and {} are on the same net (winding {} is \
+                             shorted)",
+                            pin_names[p].name,
+                            pin_names[q].name,
+                            w + 1
+                        ),
+                        d => format!(
+                            "{label}: both pins are on the same net (the {} is shorted)",
+                            kind_name(d)
+                        ),
+                    },
+                );
+            }
+        }
+        if shorted {
             continue;
         }
         let mut floating = false;
-        for j in 0..2 {
+        for j in 0..n_pins {
             if Some(roots[j]) != ground_root && el_pins.get(&roots[j]).copied() == Some(1) {
                 let source = matches!(y.data, SymbolData::VoltageSource { .. });
                 floating |= !source;
@@ -463,9 +501,16 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
                 );
             }
         }
-        if let (Some(a), Some(b)) = (pin_node[k][0], pin_node[k][1]) {
-            if !floating {
-                edges.push((k, a.0, b.0));
+        if !floating {
+            for (w, &(p, q)) in pairs.iter().enumerate() {
+                if let (Some(a), Some(b)) = (pin_node[k][p], pin_node[k][q]) {
+                    edges.push((k, a.0, b.0));
+                    if w > 0 {
+                        if let Some(a1) = pin_node[k][0] {
+                            links.push((a1.0, a.0));
+                        }
+                    }
+                }
             }
         }
     }
@@ -512,6 +557,9 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
     if ground_root.is_some() {
         let mut conn = UnionFind::new(nodes.len() + 1);
         for &(_, a, b) in &edges {
+            conn.union(a, b);
+        }
+        for &(a, b) in &links {
             conn.union(a, b);
         }
         let mut reported = BTreeSet::new();

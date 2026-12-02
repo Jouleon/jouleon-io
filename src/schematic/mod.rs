@@ -62,7 +62,10 @@
 //! Symbols become elements in symbol order, with the symbol name as element name. A MOSFET
 //! adds its body diode `"{name}.body"` and an IGBT its diode `"{name}.diode"` right after it
 //! (as `Circuit::mosfet` / `Circuit::igbt`, the diode's off-state resistance is the switch's
-//! `r_off`).
+//! `r_off`). A transformer symbol `T1` becomes the winding elements `T1`, `T1.2` (, `T1.3`)
+//! (`Circuit::transformer`). A winding circuit that is connected to the rest only through a
+//! transformer (an isolated secondary) needs no ground of its own: the core references it
+//! (module `jouleon_core::circuit::transformer`).
 
 mod geometry;
 mod netlist;
@@ -71,11 +74,13 @@ mod place;
 mod spice_out;
 pub mod templates;
 
-use jouleon_core::circuit::{Circuit, Element, ElementKind, NodeId, Pwm, Waveform};
+use jouleon_core::circuit::{
+    Circuit, Element, ElementKind, NodeId, Pwm, TransformerCore, TransformerWinding, Waveform,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use geometry::{pin_offsets, transform, PinDef, Rotation, SymbolKind};
+pub use geometry::{pin_offsets, transform, transformer_pin_offsets, PinDef, Rotation, SymbolKind};
 pub use params::{set_symbol_parameter, symbol_parameters};
 pub use spice_out::write_spice;
 
@@ -123,6 +128,21 @@ pub struct AntiparallelDiode {
     pub r_on: f64,
     /// Forward threshold voltage in V (finite, ≥ 0).
     pub v_f0: f64,
+}
+
+/// One winding of a transformer symbol ([`SymbolData::Transformer`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SymbolWinding {
+    /// Turns N_k (finite, > 0).
+    pub turns: f64,
+    /// Winding resistance in Ω (finite, ≥ 0; default 0).
+    #[serde(default)]
+    pub r: f64,
+    /// Leakage inductance in H (finite, > 0).
+    pub l_leak: f64,
+    /// Initial winding current (A, from the dotted pin `a_k` into the winding; default 0).
+    #[serde(default)]
+    pub i0: f64,
 }
 
 /// Kind and SI parameters of a symbol. Serialised as `"kind": "<snake_case>"` plus
@@ -208,6 +228,28 @@ pub enum SymbolData {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         diode: Option<AntiparallelDiode>,
     },
+    /// Transformer with 2 or 3 `windings` (pins `a_k`, `b_k` per winding, `a_k` dotted) and
+    /// magnetizing inductance `l_m` in H referred to winding 1; optional `core` data for the
+    /// core loss. Becomes `Circuit::transformer`: the element `name` (winding 1) and
+    /// `"{name}.2"`, `"{name}.3"`.
+    ///
+    /// ```json
+    /// { "name": "T1", "kind": "transformer",
+    ///   "params": { "l_m": 1e-3,
+    ///               "windings": [ { "turns": 20, "r": 0.05, "l_leak": 2e-6 },
+    ///                             { "turns": 5, "r": 0.01, "l_leak": 1e-7, "i0": 0 } ] },
+    ///   "position": { "x": 0, "y": 0 } }
+    /// ```
+    Transformer {
+        /// Magnetizing inductance L_m in H (finite, > 0), referred to winding 1.
+        l_m: f64,
+        /// Windings in order (2 or 3).
+        windings: Vec<SymbolWinding>,
+        /// Core data (Steinmetz parameters, A_e in m², V_e in m³), `None` (or absent) for
+        /// none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        core: Option<TransformerCore>,
+    },
     /// Ground (node 0).
     Ground,
     /// Net label naming the net under its pin.
@@ -232,14 +274,56 @@ impl SymbolData {
             SymbolData::Diode { .. } => SymbolKind::Diode,
             SymbolData::Mosfet { .. } => SymbolKind::Mosfet,
             SymbolData::Igbt { .. } => SymbolKind::Igbt,
+            SymbolData::Transformer { .. } => SymbolKind::Transformer,
             SymbolData::Ground => SymbolKind::Ground,
             SymbolData::NetLabel { .. } => SymbolKind::NetLabel,
             SymbolData::Probe => SymbolKind::Probe,
         }
     }
 
-    /// The core elements of a symbol `name` between `a` and `b` (empty for ground, net label
-    /// and probe).
+    /// Pins of this symbol at rotation 0 without mirror ([`pin_offsets`], for a transformer
+    /// [`transformer_pin_offsets`] of its winding count).
+    pub fn pin_offsets(&self) -> &'static [PinDef] {
+        match self {
+            SymbolData::Transformer { windings, .. } => transformer_pin_offsets(windings.len()),
+            d => pin_offsets(d.kind()),
+        }
+    }
+
+    /// The core elements of a symbol `name` with the node of each pin in `nodes` (in
+    /// [`Self::pin_offsets`] order; missing pins are ground). Empty for ground, net label and
+    /// probe.
+    pub fn elements_at(&self, name: &str, nodes: &[NodeId]) -> Vec<Element> {
+        let node = |j: usize| nodes.get(j).copied().unwrap_or(NodeId::GROUND);
+        match self {
+            SymbolData::Transformer {
+                l_m,
+                windings,
+                core,
+            } => {
+                let ws: Vec<TransformerWinding> = windings
+                    .iter()
+                    .enumerate()
+                    .map(|(k, w)| TransformerWinding {
+                        a: node(2 * k),
+                        b: node(2 * k + 1),
+                        turns: w.turns,
+                        r: w.r,
+                        l_leak: w.l_leak,
+                        i0: w.i0,
+                    })
+                    .collect();
+                let mut c = Circuit::new();
+                c.transformer(name, *l_m, &ws, core.clone());
+                c.elements
+            }
+            d => d.elements(name, node(0), node(1)),
+        }
+    }
+
+    /// The core elements of a two-pin symbol `name` between `a` and `b` (empty for ground,
+    /// net label and probe). A transformer gets `a`, `b` for winding 1 and ground for the
+    /// other pins; use [`Self::elements_at`] for it.
     pub fn elements(&self, name: &str, a: NodeId, b: NodeId) -> Vec<Element> {
         let el = |name: &str, a, b, kind| Element {
             name: name.to_string(),
@@ -310,6 +394,7 @@ impl SymbolData {
                 v.extend(diode.iter().map(|d| anti("diode", *r_off, d)));
                 v
             }
+            SymbolData::Transformer { .. } => self.elements_at(name, &[a, b]),
             SymbolData::Ground | SymbolData::NetLabel { .. } | SymbolData::Probe => Vec::new(),
         }
     }
@@ -350,9 +435,10 @@ impl Symbol {
         self.data.kind()
     }
 
-    /// Absolute pin positions in grid units, in the order of [`pin_offsets`].
+    /// Absolute pin positions in grid units, in the order of [`SymbolData::pin_offsets`].
     pub fn pins(&self) -> Vec<GridPoint> {
-        pin_offsets(self.kind())
+        self.data
+            .pin_offsets()
             .iter()
             .map(|p| {
                 self.position.add(transform(
@@ -590,10 +676,10 @@ impl Schematic {
                     }
                 }
                 _ if s.kind().is_element() => {
-                    let (Some(na), Some(nb)) = (pins[0], pins[1]) else {
+                    let Some(nodes) = pins.iter().copied().collect::<Option<Vec<NodeId>>>() else {
                         continue;
                     };
-                    circuit.elements.extend(s.data.elements(&s.name, na, nb));
+                    circuit.elements.extend(s.data.elements_at(&s.name, &nodes));
                 }
                 _ => {}
             }
