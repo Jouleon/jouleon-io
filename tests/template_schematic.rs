@@ -342,3 +342,90 @@ fn example_projects_carry_a_current_schematic() {
     }
     assert_eq!(n, 7);
 }
+
+/// The topology layouts (boost, DAB, full bridge, flyback) go through the project-level
+/// dispatcher too: the stored schematic is the layout of the study, and "edit as my own
+/// circuit" gives a valid circuit project over one switching period.
+#[test]
+fn topology_layouts_are_stored_and_become_circuit_projects() {
+    let lib = Library::default();
+    for t in [
+        TemplateTopology::Boost,
+        TemplateTopology::Dab,
+        TemplateTopology::FullBridge,
+        TemplateTopology::Flyback,
+    ] {
+        let mut p = template_default_project(t);
+        p.refresh_template_schematic(&lib).unwrap();
+        let stored = p.study.template_schematic().cloned().unwrap();
+        assert_eq!(stored, template_schematic(&p.study).unwrap(), "{t}");
+        assert_eq!(stored, project_template_schematic(&p, &lib).unwrap(), "{t}");
+        let f_sw = match &p.study {
+            Study::Boost {
+                operating_point, ..
+            } => operating_point.f_sw,
+            Study::Dab {
+                operating_point, ..
+            } => operating_point.f_sw,
+            Study::FullBridge {
+                operating_point, ..
+            } => operating_point.f_sw,
+            Study::Flyback {
+                operating_point, ..
+            } => operating_point.f_sw,
+            _ => unreachable!(),
+        };
+        let c = p.to_circuit_project(&lib).unwrap();
+        c.validate().unwrap();
+        let Study::Circuit {
+            schematic,
+            analysis,
+            ..
+        } = &c.study
+        else {
+            panic!("{t}: not a circuit study")
+        };
+        assert_eq!(schematic, &stored, "{t}");
+        assert_eq!(analysis.mode, CircuitAnalysisMode::PeriodicShooting);
+        assert_eq!(analysis.period, Some(1.0 / f_sw), "{t}");
+        assert_eq!(analysis.h_max, 1.0 / (100.0 * f_sw), "{t}");
+        // Every part the schematic references stays in the project.
+        for s in &schematic.symbols {
+            if let Some(id) = &s.part {
+                assert!(c.part(id).is_some(), "{t}: {id}");
+            }
+        }
+    }
+    // Push-pull has no layout yet.
+    let p = template_default_project(TemplateTopology::PushPull);
+    assert!(matches!(
+        p.to_circuit_project(&lib),
+        Err(IoError::Unsupported(_))
+    ));
+}
+
+/// With a project, the boost rectifier of a diode placement is drawn as a diode.
+#[test]
+fn project_boost_schematic_draws_a_diode_rectifier() {
+    use jouleon_io::schematic::SymbolKind;
+    let lib = Library::default();
+    let mut p = template_default_project(TemplateTopology::Boost);
+    let hs = |p: &Project| {
+        project_template_schematic(p, &lib)
+            .unwrap()
+            .symbols
+            .into_iter()
+            .find(|s| s.name == "HS")
+            .unwrap()
+            .kind()
+    };
+    assert_eq!(hs(&p), SymbolKind::Mosfet);
+    let part = p.parts.iter_mut().find(|x| x.id == "high_side").unwrap();
+    part.kind = jouleon_io::PartKind::Diode;
+    part.library_id = "example-igbt-1200v".into();
+    assert_eq!(hs(&p), SymbolKind::Diode);
+    p.refresh_template_schematic(&lib).unwrap();
+    let stored = p.study.template_schematic().unwrap();
+    let s = stored.symbols.iter().find(|s| s.name == "HS").unwrap();
+    assert_eq!(s.kind(), SymbolKind::Diode);
+}

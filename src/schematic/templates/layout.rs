@@ -57,6 +57,11 @@ impl<'a> Context<'a> {
         }
     }
 
+    /// The project of the layout, `None` for [`Self::bare`].
+    pub(super) fn project(&self) -> Option<&'a Project> {
+        self.parts.map(|(p, _)| p)
+    }
+
     fn record(&self, id: &str) -> Option<LibraryRecord> {
         let (project, components) = self.parts?;
         let part = project.part(id)?;

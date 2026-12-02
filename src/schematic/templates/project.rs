@@ -4,27 +4,71 @@
 
 use jouleon_library::Library;
 
-use super::layout::{Context, Laid};
-use super::{b6, buck, half_bridge, template_schematic};
+use super::layout::{default_h_max, Context, Laid};
+use super::{
+    b6, bidirectional_cll, boost, buck, cllc, dab, flyback, full_bridge, half_bridge, push_pull,
+};
 use crate::schematic::Schematic;
 use crate::{
     CircuitAnalysis, CircuitAnalysisMode, IoError, Project, ProjectDocument, Simulation, Study,
     ThermalSetup,
 };
 
-/// Lays out the template study of `study` for `ctx`.
+/// Lays out the template study of `study` for `ctx`: every template study, the layouts that
+/// are not implemented yet give their [`IoError::Unsupported`].
+///
+/// Buck, half bridge and B6 take the simulation inputs and the library values of `ctx`. The
+/// boost, DAB, full-bridge and flyback layouts draw ideal devices that name their parts (a
+/// circuit run takes the datasheet models from the parts) with their own drawing values; with
+/// a project the boost rectifier is drawn as a diode for a diode placement
+/// ([`boost::schematic_for_project`]). Their period is 1/f_sw.
 pub(super) fn lay_out(study: &Study, ctx: &Context<'_>) -> Result<Laid, IoError> {
+    let switched = |schematic: Schematic, f_sw: f64| Laid {
+        schematic,
+        period: 1.0 / f_sw,
+        h_max: default_h_max(ctx, f_sw),
+    };
     match study {
         Study::Buck { .. } => buck::schematic(study, ctx),
         Study::HalfBridge { .. } => half_bridge::schematic(study, ctx),
         Study::B6 { .. } => b6::schematic(study, ctx),
+        Study::Boost {
+            operating_point: op,
+            ..
+        } => {
+            let s = match ctx.project() {
+                Some(p) => boost::schematic_for_project(p)?,
+                None => boost::schematic(study)?,
+            };
+            Ok(switched(s, op.f_sw))
+        }
+        Study::Dab {
+            operating_point: op,
+            ..
+        } => Ok(switched(dab::schematic(study)?, op.f_sw)),
+        Study::FullBridge {
+            operating_point: op,
+            ..
+        } => Ok(switched(full_bridge::schematic(study)?, op.f_sw)),
+        Study::Flyback {
+            operating_point: op,
+            ..
+        } => Ok(switched(flyback::schematic(study)?, op.f_sw)),
+        Study::PushPull { .. } => not_laid_out(push_pull::schematic(study)),
+        Study::Cllc { .. } => not_laid_out(cllc::schematic(study)),
+        Study::BidirectionalCll { .. } => not_laid_out(bidirectional_cll::schematic(study)),
         Study::Circuit { .. } => Err(IoError::Invalid(
             "an own-circuit study has no template schematic; its schematic is the study".into(),
         )),
-        _ => Err(IoError::Unsupported(
-            "the schematic of this template is not laid out yet".into(),
-        )),
     }
+}
+
+/// The error of a layout stub (its own [`IoError::Unsupported`] message).
+fn not_laid_out(stub: Result<Schematic, IoError>) -> Result<Laid, IoError> {
+    Err(match stub {
+        Err(e) => e,
+        Ok(_) => IoError::Unsupported("the schematic of this template has no period yet".into()),
+    })
 }
 
 fn laid(project: &Project, components: &Library) -> Result<Laid, IoError> {
@@ -34,7 +78,8 @@ fn laid(project: &Project, components: &Library) -> Result<Laid, IoError> {
 
 /// The schematic of the template study of `project`: like
 /// [`template_schematic`](super::template_schematic), but with the project's
-/// `simulation.c_out` (buck, half bridge) and `simulation.f_out` (B6) where set, and with the
+/// `simulation.c_out` (buck, half bridge) and `simulation.f_out` (B6) where set, the boost
+/// rectifier drawn as a diode for a diode placement, and (buck, half bridge, B6) with the
 /// MOSFET / IGBT / diode values of the project's library parts (`components` are the
 /// project's embedded components, searched before the built-in library) at
 /// [`SCHEMATIC_T_J`](super::SCHEMATIC_T_J). A part that does not resolve gives an ideal
@@ -47,12 +92,7 @@ pub fn project_template_schematic(
     project: &Project,
     components: &Library,
 ) -> Result<Schematic, IoError> {
-    match &project.study {
-        Study::Buck { .. } | Study::HalfBridge { .. } | Study::B6 { .. } => {
-            laid(project, components).map(|l| l.schematic)
-        }
-        study => template_schematic(study),
-    }
+    laid(project, components).map(|l| l.schematic)
 }
 
 impl Project {

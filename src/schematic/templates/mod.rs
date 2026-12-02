@@ -56,21 +56,7 @@ pub use project::project_template_schematic;
 /// symbols carry ideal placeholder values (their `part` reference is set). Use
 /// [`project_template_schematic`] for the values of a project.
 pub fn template_schematic(study: &Study) -> Result<Schematic, IoError> {
-    match study {
-        Study::Buck { .. } | Study::HalfBridge { .. } | Study::B6 { .. } => {
-            project::lay_out(study, &layout::Context::bare()).map(|l| l.schematic)
-        }
-        Study::Boost { .. } => boost::schematic(study),
-        Study::Dab { .. } => dab::schematic(study),
-        Study::FullBridge { .. } => full_bridge::schematic(study),
-        Study::Flyback { .. } => flyback::schematic(study),
-        Study::PushPull { .. } => push_pull::schematic(study),
-        Study::Cllc { .. } => cllc::schematic(study),
-        Study::BidirectionalCll { .. } => bidirectional_cll::schematic(study),
-        Study::Circuit { .. } => Err(IoError::Invalid(
-            "an own-circuit study has no template schematic; its schematic is the study".into(),
-        )),
-    }
+    project::lay_out(study, &layout::Context::bare()).map(|l| l.schematic)
 }
 
 #[cfg(test)]
