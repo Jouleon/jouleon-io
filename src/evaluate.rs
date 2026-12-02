@@ -1606,27 +1606,10 @@ fn periodic_setup(
     sim.validate()?;
     let setup = template_setup(project, components, sim)?;
     let h_max = sim.h_max.unwrap_or(1.0 / (100.0 * setup.f_sw));
-    let mut opts = PeriodicOptions::new(mode, h_max);
+    // Template-specific shooting tolerances (full bridge, push-pull) come from the core.
+    let mut opts = setup.template.recommended_options(mode, h_max);
     if let Some(x) = sim.rel_tol {
         opts.rel_tol = x;
-    }
-    if matches!(
-        project.study,
-        Study::FullBridge { .. } | Study::PushPull { .. }
-    ) {
-        // The ideal rectifier diodes leave a period-to-period noise of about 1e-9 of the
-        // state (`FullBridgeTemplate` docs, same for the push-pull's centre-tapped
-        // rectifier): the core defaults 1e-9 / 1e-6 are not reached reliably, these are.
-        opts.ss_tol = 1e-7;
-        opts.loss_tol = 1e-5;
-    }
-    if matches!(project.study, Study::PushPull { .. }) {
-        // The rectifier snubber's ring (`PUSH_PULL_SNUBBER_RING`·f_sw) is integrated to the
-        // LTE tolerance only: its loss differs by a few 1e-4 between the first and the second
-        // period of the convergence check (different step sequences after the start), i.e. up
-        // to ≈ 1e-5 of the dissipated power with synchronous rectifiers, while the state
-        // residual is ≈ 1e-9 (`PushPullTemplate` docs).
-        opts.loss_tol = 1e-4;
     }
     if let Some(x) = sim.ss_tol {
         opts.ss_tol = x;
