@@ -27,6 +27,10 @@ pub enum SymbolKind {
     Mosfet,
     /// IGBT (`ElementKind::Igbt`) plus an optional antiparallel diode (`Circuit::igbt`).
     Igbt,
+    /// Transformer with 2 or 3 windings (`ElementKind::Transformer` plus
+    /// `ElementKind::Winding`s, `Circuit::transformer`); pins `a1`, `b1`, `a2`, `b2`
+    /// (, `a3`, `b3`), the `a` pin of each winding is its dotted end.
+    Transformer,
     /// Ground: its pin is node 0.
     Ground,
     /// Net label: every pin on a net label with the same name is one net.
@@ -37,7 +41,7 @@ pub enum SymbolKind {
 
 impl SymbolKind {
     /// Every symbol kind, in the order of this enum.
-    pub const ALL: [SymbolKind; 12] = [
+    pub const ALL: [SymbolKind; 13] = [
         SymbolKind::Resistor,
         SymbolKind::Capacitor,
         SymbolKind::Inductor,
@@ -47,6 +51,7 @@ impl SymbolKind {
         SymbolKind::Diode,
         SymbolKind::Mosfet,
         SymbolKind::Igbt,
+        SymbolKind::Transformer,
         SymbolKind::Ground,
         SymbolKind::NetLabel,
         SymbolKind::Probe,
@@ -82,6 +87,23 @@ const SOURCE_V: [PinDef; 2] = [pin("plus", 0, -2), pin("minus", 0, 2)];
 const DIODE: [PinDef; 2] = [pin("anode", 0, -2), pin("cathode", 0, 2)];
 const MOSFET: [PinDef; 2] = [pin("drain", 0, -2), pin("source", 0, 2)];
 const IGBT: [PinDef; 2] = [pin("collector", 0, -2), pin("emitter", 0, 2)];
+/// Two windings: winding 1 on the left, winding 2 on the right, dots at the top pins.
+const TRANSFORMER_2: [PinDef; 4] = [
+    pin("a1", -2, -2),
+    pin("b1", -2, 2),
+    pin("a2", 2, -2),
+    pin("b2", 2, 2),
+];
+/// Three windings: winding 1 on the left, windings 2 (upper) and 3 (lower) on the right, dots
+/// at the top pin of each winding; a centre tap is a wire from `b2` to `a3`.
+const TRANSFORMER_3: [PinDef; 6] = [
+    pin("a1", -2, -2),
+    pin("b1", -2, 2),
+    pin("a2", 2, -4),
+    pin("b2", 2, -2),
+    pin("a3", 2, 2),
+    pin("b3", 2, 4),
+];
 const GROUND: [PinDef; 1] = [pin("gnd", 0, 0)];
 const NET_LABEL: [PinDef; 1] = [pin("net", 0, 0)];
 const PROBE: [PinDef; 1] = [pin("p", 0, 0)];
@@ -102,6 +124,15 @@ const PROBE: [PinDef; 1] = [pin("p", 0, 0)];
 ///
 /// Ground (`gnd`), net label (`net`) and probe (`p`) have one pin at (0, 0). The gate of a
 /// switch, MOSFET or IGBT is a PWM parameter, not a pin.
+///
+/// A transformer has two pins per winding, in winding order, the dotted end `a_k` first
+/// (terminal `a` of the winding element). This table is the two-winding symbol; the
+/// three-winding symbol has [`transformer_pin_offsets`]`(3)`:
+///
+/// | Windings | Pins |
+/// |----------|------|
+/// | 2 | `a1` (−2, −2), `b1` (−2, 2), `a2` (2, −2), `b2` (2, 2) |
+/// | 3 | `a1` (−2, −2), `b1` (−2, 2), `a2` (2, −4), `b2` (2, −2), `a3` (2, 2), `b3` (2, 4) |
 pub fn pin_offsets(kind: SymbolKind) -> &'static [PinDef] {
     match kind {
         SymbolKind::Resistor
@@ -113,9 +144,20 @@ pub fn pin_offsets(kind: SymbolKind) -> &'static [PinDef] {
         SymbolKind::Diode => &DIODE,
         SymbolKind::Mosfet => &MOSFET,
         SymbolKind::Igbt => &IGBT,
+        SymbolKind::Transformer => &TRANSFORMER_2,
         SymbolKind::Ground => &GROUND,
         SymbolKind::NetLabel => &NET_LABEL,
         SymbolKind::Probe => &PROBE,
+    }
+}
+
+/// Pins of a transformer symbol with `windings` windings (2 or 3; other counts give the
+/// two-winding table, and [`super::Schematic::validate`] reports them), see [`pin_offsets`].
+pub fn transformer_pin_offsets(windings: usize) -> &'static [PinDef] {
+    if windings == 3 {
+        &TRANSFORMER_3
+    } else {
+        &TRANSFORMER_2
     }
 }
 

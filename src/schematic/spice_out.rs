@@ -34,6 +34,16 @@ use crate::spice::Tran;
 ///   `VG_<switch>` (node `g_<switch>`, PULSE 0 → 1 V, VT = 0.5 V) is added after the
 ///   elements; the re-imported circuit then has this extra source and node.
 ///
+/// - A transformer winding k (element `T`, `T.2`, … of `Circuit::transformer`) becomes
+///   `R_T.r<k> a x R_k` (only for R_k > 0), the leakage `L_T.s<k> x y L_σk IC=i0` and the
+///   magnetizing inductor `L_T.m<k> y b n_k²·L_m NT=N_k IC=i0` (n_k = N_k/N_1, dot at its
+///   first node), with internal nodes `t.x<k>`, `t.y<k>`; the transformer gets `K_T
+///   L_T.m1 L_T.m2 1` (two windings) or one `K_T.<p><q> … 1` per pair of windings, after
+///   the other cards. Coupling 1 between the magnetizing inductors plus explicit leakage is
+///   exactly the model of the core (L_kj = L_m·n_k·n_j + δ_kj·L_σk); the import merges these
+///   cards back into the transformer elements. The core data of a transformer is not
+///   written (SPICE has no place for it).
+///
 /// # Errors
 ///
 /// [`SchematicError::Unsupported`] naming the element for what the import cannot read: IGBTs,
@@ -74,8 +84,15 @@ pub fn write_spice(
     let mut cards = Vec::new();
     let mut models = Vec::new();
     let mut controls = Vec::new();
+    let mut couplings = Vec::new();
     let mut el_names: BTreeSet<String> = BTreeSet::new();
-    for e in &circuit.elements {
+    for (j, e) in circuit.elements.iter().enumerate() {
+        if e.is_winding() {
+            let w = write_winding(circuit, j, &node_names, &mut seen, &mut el_names)?;
+            cards.extend(w.0);
+            couplings.extend(w.1);
+            continue;
+        }
         let letter = match &e.kind {
             ElementKind::Resistor { .. } => 'R',
             ElementKind::Capacitor { .. } => 'C',
@@ -169,7 +186,12 @@ pub fn write_spice(
         title.trim()
     });
     out.push('\n');
-    for c in cards.iter().chain(&controls).chain(&models) {
+    for c in cards
+        .iter()
+        .chain(&controls)
+        .chain(&couplings)
+        .chain(&models)
+    {
         out.push_str(c);
         out.push('\n');
     }
@@ -188,6 +210,126 @@ pub fn write_spice(
     }
     out.push_str(".end\n");
     Ok(out)
+}
+
+/// Cards of transformer winding `j` of `circuit` (module docs of [`write_spice`]) and, for
+/// the last winding of its transformer, the `K` cards of the transformer.
+fn write_winding(
+    circuit: &Circuit,
+    j: usize,
+    node_names: &[String],
+    seen: &mut BTreeSet<String>,
+    el_names: &mut BTreeSet<String>,
+) -> Result<(Vec<String>, Vec<String>), SchematicError> {
+    let e = &circuit.elements[j];
+    let unsupported = |m: String| Err(SchematicError::Unsupported(m));
+    // The transformer element (winding 1) and the windings of the group in element order.
+    let t = match &e.kind {
+        ElementKind::Winding { transformer, .. } => circuit
+            .elements
+            .iter()
+            .position(|o| &o.name == transformer)
+            .unwrap_or(j),
+        _ => j,
+    };
+    let base = &circuit.elements[t].name;
+    let (l_m, turns_1) = match &circuit.elements[t].kind {
+        ElementKind::Transformer { l_m, turns, .. } => (*l_m, *turns),
+        _ => return unsupported(format!("{}: transformer element not found", e.name)),
+    };
+    let group: Vec<usize> = (0..circuit.elements.len())
+        .filter(|&i| {
+            i == t
+                || matches!(&circuit.elements[i].kind,
+                    ElementKind::Winding { transformer, .. } if transformer == base)
+        })
+        .collect();
+    let k = group.iter().position(|&i| i == j).unwrap_or(0) + 1;
+    let (turns, r, l_leak, i0) = match &e.kind {
+        ElementKind::Transformer {
+            turns,
+            r,
+            l_leak,
+            i0,
+            ..
+        }
+        | ElementKind::Winding {
+            turns,
+            r,
+            l_leak,
+            i0,
+            ..
+        } => (*turns, *r, *l_leak, *i0),
+        _ => return unsupported(format!("{}: not a winding", e.name)),
+    };
+    if base
+        .chars()
+        .any(|c| c.is_whitespace() || ",()=;".contains(c))
+        || base.is_empty()
+    {
+        return unsupported(format!(
+            "{base}: element names must not contain blanks or , ( ) = ;"
+        ));
+    }
+    let mut fresh_node = |n: String| -> Result<String, SchematicError> {
+        if !seen.insert(n.clone()) {
+            return Err(SchematicError::Unsupported(format!(
+                "{}: internal node \"{n}\" of the winding exists already",
+                e.name
+            )));
+        }
+        Ok(n)
+    };
+    let mut fresh_name = |n: String| -> Result<String, SchematicError> {
+        if !el_names.insert(n.to_ascii_lowercase()) {
+            return Err(SchematicError::Unsupported(format!(
+                "{}: element name \"{n}\" is used twice ignoring case",
+                e.name
+            )));
+        }
+        Ok(n)
+    };
+    let (a, b) = (node_names[e.a.0].clone(), node_names[e.b.0].clone());
+    let lower = base.to_lowercase();
+    let mut cards = Vec::new();
+    let mut from = a;
+    if r > 0.0 {
+        let x = fresh_node(format!("{lower}.x{k}"))?;
+        let name = fresh_name(format!("R_{base}.r{k}"))?;
+        cards.push(format!("{name} {from} {x} {}", num(r)));
+        from = x;
+    }
+    let y = fresh_node(format!("{lower}.y{k}"))?;
+    let ls = fresh_name(format!("L_{base}.s{k}"))?;
+    cards.push(format!("{ls} {from} {y} {} IC={}", num(l_leak), num(i0)));
+    let lm = fresh_name(format!("L_{base}.m{k}"))?;
+    let n = turns / turns_1;
+    cards.push(format!(
+        "{lm} {y} {b} {} NT={} IC={}",
+        num(n * n * l_m),
+        num(turns),
+        num(i0)
+    ));
+    let mut ks = Vec::new();
+    if k == group.len() {
+        let m = |w: usize| format!("L_{base}.m{w}");
+        if group.len() == 2 {
+            ks.push(format!(
+                "{} {} {} 1",
+                fresh_name(format!("K_{base}"))?,
+                m(1),
+                m(2)
+            ));
+        } else {
+            for p in 1..=group.len() {
+                for q in p + 1..=group.len() {
+                    let kn = fresh_name(format!("K_{base}.{p}{q}"))?;
+                    ks.push(format!("{kn} {} {} 1", m(p), m(q)));
+                }
+            }
+        }
+    }
+    Ok((cards, ks))
 }
 
 /// Shortest decimal form of a finite `v` that parses back to `v` (Rust's `Display` and

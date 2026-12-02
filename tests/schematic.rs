@@ -129,10 +129,13 @@ fn pin_positions_for_all_rotations_and_mirror() {
     for (rotation, mirror, want) in table {
         assert_eq!(transform(p(1, -2), rotation, mirror), want);
     }
-    // Every kind: element symbols have two pins 4 units apart, the others one pin at (0, 0).
+    // Every kind: element symbols have two pins 4 units apart, the others one pin at (0, 0);
+    // the transformer has two pins per winding (tests/transformer.rs).
     for k in SymbolKind::ALL {
         let pins = pin_offsets(k);
-        if k.is_element() {
+        if k == SymbolKind::Transformer {
+            assert_eq!(pins.len(), 4);
+        } else if k.is_element() {
             assert_eq!((pins[0].x, pins[0].y, pins[1].x, pins[1].y), (0, -2, 0, 2));
         } else {
             assert_eq!((pins.len(), pins[0].x, pins[0].y), (1, 0, 0));
