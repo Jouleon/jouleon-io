@@ -27,9 +27,9 @@ pub enum SymbolKind {
     Mosfet,
     /// IGBT (`ElementKind::Igbt`) plus an optional antiparallel diode (`Circuit::igbt`).
     Igbt,
-    /// Transformer with 2 or 3 windings (`ElementKind::Transformer` plus
+    /// Transformer with 2, 3 or 4 windings (`ElementKind::Transformer` plus
     /// `ElementKind::Winding`s, `Circuit::transformer`); pins `a1`, `b1`, `a2`, `b2`
-    /// (, `a3`, `b3`), the `a` pin of each winding is its dotted end.
+    /// (, `a3`, `b3` (, `a4`, `b4`)), the `a` pin of each winding is its dotted end.
     Transformer,
     /// Ground: its pin is node 0.
     Ground,
@@ -104,6 +104,19 @@ const TRANSFORMER_3: [PinDef; 6] = [
     pin("a3", 2, 2),
     pin("b3", 2, 4),
 ];
+/// Four windings: windings 1 (upper) and 2 (lower) on the left, 3 (upper) and 4 (lower) on
+/// the right, dots at the top pin of each winding; a centre-tapped primary is a wire from
+/// `b1` to `a2`, a centre-tapped secondary one from `b3` to `a4` (push-pull).
+const TRANSFORMER_4: [PinDef; 8] = [
+    pin("a1", -2, -4),
+    pin("b1", -2, -2),
+    pin("a2", -2, 2),
+    pin("b2", -2, 4),
+    pin("a3", 2, -4),
+    pin("b3", 2, -2),
+    pin("a4", 2, 2),
+    pin("b4", 2, 4),
+];
 const GROUND: [PinDef; 1] = [pin("gnd", 0, 0)];
 const NET_LABEL: [PinDef; 1] = [pin("net", 0, 0)];
 const PROBE: [PinDef; 1] = [pin("p", 0, 0)];
@@ -127,12 +140,13 @@ const PROBE: [PinDef; 1] = [pin("p", 0, 0)];
 ///
 /// A transformer has two pins per winding, in winding order, the dotted end `a_k` first
 /// (terminal `a` of the winding element). This table is the two-winding symbol; the
-/// three-winding symbol has [`transformer_pin_offsets`]`(3)`:
+/// three- and four-winding symbols have [`transformer_pin_offsets`]`(3)` and `(4)`:
 ///
 /// | Windings | Pins |
 /// |----------|------|
 /// | 2 | `a1` (−2, −2), `b1` (−2, 2), `a2` (2, −2), `b2` (2, 2) |
 /// | 3 | `a1` (−2, −2), `b1` (−2, 2), `a2` (2, −4), `b2` (2, −2), `a3` (2, 2), `b3` (2, 4) |
+/// | 4 | `a1` (−2, −4), `b1` (−2, −2), `a2` (−2, 2), `b2` (−2, 4), `a3` (2, −4), `b3` (2, −2), `a4` (2, 2), `b4` (2, 4) |
 pub fn pin_offsets(kind: SymbolKind) -> &'static [PinDef] {
     match kind {
         SymbolKind::Resistor
@@ -151,13 +165,13 @@ pub fn pin_offsets(kind: SymbolKind) -> &'static [PinDef] {
     }
 }
 
-/// Pins of a transformer symbol with `windings` windings (2 or 3; other counts give the
+/// Pins of a transformer symbol with `windings` windings (2, 3 or 4; other counts give the
 /// two-winding table, and [`super::Schematic::validate`] reports them), see [`pin_offsets`].
 pub fn transformer_pin_offsets(windings: usize) -> &'static [PinDef] {
-    if windings == 3 {
-        &TRANSFORMER_3
-    } else {
-        &TRANSFORMER_2
+    match windings {
+        3 => &TRANSFORMER_3,
+        4 => &TRANSFORMER_4,
+        _ => &TRANSFORMER_2,
     }
 }
 

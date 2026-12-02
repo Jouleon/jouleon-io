@@ -228,10 +228,10 @@ pub enum SymbolData {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         diode: Option<AntiparallelDiode>,
     },
-    /// Transformer with 2 or 3 `windings` (pins `a_k`, `b_k` per winding, `a_k` dotted) and
+    /// Transformer with 2, 3 or 4 `windings` (pins `a_k`, `b_k` per winding, `a_k` dotted) and
     /// magnetizing inductance `l_m` in H referred to winding 1; optional `core` data for the
     /// core loss. Becomes `Circuit::transformer`: the element `name` (winding 1) and
-    /// `"{name}.2"`, `"{name}.3"`.
+    /// `"{name}.2"`, `"{name}.3"`, `"{name}.4"`.
     ///
     /// ```json
     /// { "name": "T1", "kind": "transformer",
@@ -243,7 +243,7 @@ pub enum SymbolData {
     Transformer {
         /// Magnetizing inductance L_m in H (finite, > 0), referred to winding 1.
         l_m: f64,
-        /// Windings in order (2 or 3).
+        /// Windings in order (2, 3 or 4).
         windings: Vec<SymbolWinding>,
         /// Core data (Steinmetz parameters, A_e in m², V_e in m³), `None` (or absent) for
         /// none.
