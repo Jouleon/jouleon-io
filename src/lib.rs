@@ -407,8 +407,9 @@ pub enum Study {
         schematic: Option<Schematic>,
     },
     /// Isolated phase-shifted full-bridge DC-DC converter (PSFB) (since format version
-    /// 11). Not calculated yet: evaluating it returns [`IoError::Unsupported`] until
-    /// V23-CORE-04 implements the model.
+    /// 11). Analytic mode: `jouleon_core::topology::FullBridgeOperatingPoint` (mode 1);
+    /// switching / shooting modes: `jouleon_core::circuit::templates::FullBridgeTemplate`
+    /// (`simulation.c_out` optional, default the template's nominal output capacitance).
     FullBridge {
         /// Operating point (SI units, see `jouleon_core::topology::FullBridgeOperatingPoint`).
         operating_point: FullBridgeOperatingPoint,
@@ -424,8 +425,9 @@ pub enum Study {
         schematic: Option<Schematic>,
     },
     /// Flyback converter (coupled inductor, RCD clamp) (since format version 11). All modes;
-    /// the switching / shooting modes need CCM and a leakage l_lk > 0 (`jouleon_core`
-    /// `FlybackTemplate`) and `simulation.c_out`.
+    /// the analytic mode also covers DCM, while the switching / shooting modes (modes 2 and 3,
+    /// `jouleon_core::circuit::templates::FlybackTemplate`) need CCM, a leakage l_lk > 0 and
+    /// `simulation.c_out`.
     Flyback {
         /// Operating point (SI units, see `jouleon_core::topology::FlybackOperatingPoint`).
         operating_point: FlybackOperatingPoint,
@@ -440,8 +442,9 @@ pub enum Study {
         schematic: Option<Schematic>,
     },
     /// Push-pull converter (centre-tapped primary and secondary) (since format version
-    /// 11). Analytic mode (and mode 4); the switching / shooting modes return
-    /// [`IoError::Unsupported`] (no circuit template in `jouleon-core` yet).
+    /// 11). All modes: analytic mode `jouleon_core::topology::PushPullOperatingPoint`;
+    /// switching / shooting modes `jouleon_core::circuit::templates::PushPullTemplate`
+    /// (`simulation.c_out` optional, default the template's nominal output capacitance).
     PushPull {
         /// Operating point (SI units, see `jouleon_core::topology::PushPullOperatingPoint`).
         operating_point: PushPullOperatingPoint,

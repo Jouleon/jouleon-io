@@ -156,32 +156,39 @@ fn bad_template_studies_are_rejected() {
     assert!(e.to_string().contains("study.operating_point.l_s"), "{e}");
 }
 
+/// Every template of the registry is implemented: the registry's flag agrees with the
+/// evaluation (the default project of every template but the B6 evaluates in the analytic mode 1 to a finite loss and an
+/// efficiency in (0, 1]) and with the stored schematic layout.
 #[test]
-fn new_templates_evaluate_to_unsupported_in_every_mode() {
+fn every_template_default_project_evaluates_in_mode_1() {
     for t in TemplateTopology::ALL {
-        if t.info().implemented {
+        let info = t.info();
+        assert!(info.implemented && info.task.is_none(), "{t}");
+        if t == TemplateTopology::B6 {
+            // The analytic B6 needs a shared heat sink (the default project has per-device
+            // paths); it is evaluated in `b6_inverter.rs` and the reference cases.
             continue;
         }
-        for mode in [
-            SimulationMode::Analytic,
-            SimulationMode::Switching,
-            SimulationMode::Shooting,
-        ] {
-            let p = Project {
-                simulation: Simulation {
-                    mode,
-                    c_out: Some(100e-6),
-                    ..Simulation::default()
-                },
-                ..template_default_project(t)
-            };
-            let e = jouleon_io::evaluate(&p).unwrap_err();
-            assert!(matches!(e, IoError::Unsupported(_)), "{t} {mode:?}: {e:?}");
-            assert!(e.to_string().contains(t.info().task.unwrap()), "{e}");
-        }
-        // The stored schematic is not laid out yet either.
-        let e = template_schematic(&template_default_project(t).study).unwrap_err();
-        assert!(matches!(e, IoError::Unsupported(_)), "{t}: {e:?}");
+        let p = Project {
+            simulation: Simulation {
+                mode: SimulationMode::Analytic,
+                ..Simulation::default()
+            },
+            ..template_default_project(t)
+        };
+        let r = jouleon_io::evaluate(&p).unwrap_or_else(|e| panic!("{t}: {e}"));
+        assert_eq!(r.mode, SimulationMode::Analytic, "{t}");
+        assert!(
+            r.total_loss.is_finite() && r.total_loss > 0.0,
+            "{t}: {}",
+            r.total_loss
+        );
+        let eta = r.efficiency.unwrap_or_else(|| panic!("{t}: no efficiency"));
+        assert!(eta > 0.0 && eta <= 1.0, "{t}: {eta}");
+        // One device result per part of the study (registry roles).
+        assert!(!r.devices.is_empty(), "{t}");
+        // The layout of the template schematic exists as well.
+        template_schematic(&p.study).unwrap_or_else(|e| panic!("{t}: {e}"));
     }
 }
 
