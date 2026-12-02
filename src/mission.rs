@@ -346,6 +346,10 @@ pub struct MissionEvaluation {
 enum Devices {
     Mosfets(MosfetParams, MosfetParams),
     B6(IgbtParams, DiodeParams),
+    /// Flyback switch and rectifier (a MOSFET rectifier as its diode equivalent).
+    Flyback(MosfetParams, DiodeParams),
+    /// Push-pull switches a, b and rectifiers a, b.
+    PushPull([MosfetParams; 2], [DiodeParams; 2]),
 }
 
 /// [`evaluate_mission_observed`] without an observer.
@@ -436,6 +440,26 @@ pub fn evaluate_mission_observed(
             let ids = igbts.iter().chain(diodes.iter()).cloned().collect();
             (Devices::B6(igbt, diode), ids, model)
         }
+        Study::Flyback {
+            switch, rectifier, ..
+        } => {
+            let (s, r, placed) =
+                crate::isolated::flyback_parts(project, &doc.components, switch, rectifier)?;
+            let model = placed_model(project, &placed, c_sink)?;
+            let ids = placed.iter().map(|p| p.id.clone()).collect();
+            (Devices::Flyback(s, r), ids, model)
+        }
+        Study::PushPull {
+            switches,
+            rectifier,
+            ..
+        } => {
+            let (s, r, placed) =
+                crate::isolated::push_pull_parts(project, &doc.components, switches, rectifier)?;
+            let model = placed_model(project, &placed, c_sink)?;
+            let ids = placed.iter().map(|p| p.id.clone()).collect();
+            (Devices::PushPull(s, r), ids, model)
+        }
         Study::Circuit { .. } => return Err(crate::evaluate::circuit_unsupported()),
         study => return Err(crate::evaluate::template_unsupported(study, false)),
     };
@@ -508,9 +532,88 @@ fn step_losses(project: &Project, devices: &Devices, t_j: &[f64]) -> Result<Vec<
                 l.map(|l| l.total()).map_err(calc)
             })
             .collect(),
+        (
+            Study::Flyback {
+                operating_point, ..
+            },
+            Devices::Flyback(s, r),
+        ) => {
+            let l = operating_point
+                .losses(s, r, (t_j[0], t_j[1]))
+                .map_err(calc)?;
+            // The clamp loss heats the clamp resistor, not a junction.
+            Ok(vec![l.switch.total(), l.rectifier.total()])
+        }
+        (
+            Study::PushPull {
+                operating_point, ..
+            },
+            Devices::PushPull(s, r),
+        ) => {
+            let l = operating_point
+                .losses(
+                    [&s[0], &s[1]],
+                    [&r[0], &r[1]],
+                    [t_j[0], t_j[1], t_j[2], t_j[3]],
+                )
+                .map_err(calc)?;
+            Ok(l.switches
+                .iter()
+                .chain(&l.rectifiers)
+                .map(|x| x.total())
+                .collect())
+        }
         _ => Err(IoError::Invalid(
             "the study changed its topology during the mission".into(),
         )),
+    }
+}
+
+/// Transient model of the resolved devices of a flyback / push-pull study: a shared heat sink
+/// with exactly these devices, or per-device paths ([`per_device_model`]).
+fn placed_model(
+    project: &Project,
+    placed: &[crate::isolated::Placed],
+    c_sink: f64,
+) -> Result<ThermalTransient, IoError> {
+    let calc = IoError::Calculation;
+    match &project.thermal {
+        ThermalSetup::SharedHeatsink {
+            r_sink_ambient,
+            devices: mounts,
+            ..
+        } => {
+            if mounts.len() != placed.len() {
+                return Err(IoError::Unsupported(format!(
+                    "heat sink with {} devices: the study needs exactly its {} devices on it",
+                    mounts.len(),
+                    placed.len()
+                )));
+            }
+            let devices = placed
+                .iter()
+                .map(|p| {
+                    let m = mounts.iter().find(|m| m.part == p.id).ok_or_else(|| {
+                        IoError::Invalid(format!("part \"{}\" has no thermal entry", p.id))
+                    })?;
+                    Ok(jouleon_core::thermal::HeatsinkDevice {
+                        junction_case: junction_case(&m.junction_case, &p.z_th_jc)?,
+                        r_case_sink: m.r_case_sink,
+                    })
+                })
+                .collect::<Result<Vec<_>, IoError>>()?;
+            let sink = jouleon_core::thermal::SharedHeatsink {
+                devices,
+                r_sink_ambient: *r_sink_ambient,
+            };
+            ThermalTransient::shared_heatsink(&sink, c_sink, ThermalScheme::Exponential)
+                .map_err(calc)
+        }
+        ThermalSetup::PerDevice { .. } => {
+            let parts: Vec<(&String, &Foster)> =
+                placed.iter().map(|p| (&p.id, &p.z_th_jc)).collect();
+            per_device_model(project, &parts)
+        }
     }
 }
 

@@ -47,6 +47,7 @@ mod circuit_project;
 mod document;
 mod evaluate;
 mod inductor;
+mod isolated;
 mod magnetics;
 mod mission;
 mod optimizer;
@@ -416,9 +417,9 @@ pub enum Study {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         schematic: Option<Schematic>,
     },
-    /// Flyback converter (coupled inductor, RCD clamp) (since format version 11). Not
-    /// calculated yet: evaluating it returns [`IoError::Unsupported`] until V23-CORE-05
-    /// implements the model.
+    /// Flyback converter (coupled inductor, RCD clamp) (since format version 11). All modes;
+    /// the switching / shooting modes need CCM and a leakage l_lk > 0 (`jouleon_core`
+    /// `FlybackTemplate`) and `simulation.c_out`.
     Flyback {
         /// Operating point (SI units, see `jouleon_core::topology::FlybackOperatingPoint`).
         operating_point: FlybackOperatingPoint,
@@ -433,8 +434,8 @@ pub enum Study {
         schematic: Option<Schematic>,
     },
     /// Push-pull converter (centre-tapped primary and secondary) (since format version
-    /// 11). Not calculated yet: evaluating it returns [`IoError::Unsupported`] until
-    /// V23-CORE-05 implements the model.
+    /// 11). Analytic mode (and mode 4); the switching / shooting modes return
+    /// [`IoError::Unsupported`] (no circuit template in `jouleon-core` yet).
     PushPull {
         /// Operating point (SI units, see `jouleon_core::topology::PushPullOperatingPoint`).
         operating_point: PushPullOperatingPoint,
