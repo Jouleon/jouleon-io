@@ -102,9 +102,10 @@ pub use optimizer::{
 };
 pub use params::{set_parameter, with_parameter, ProjectParameter};
 pub use registry::{
-    set_template_parts, set_template_value, template_default_project, template_default_study,
-    template_info, template_parts, template_value, template_values, templates, TemplateGroup,
-    TemplateInfo, TemplateParameter, TemplateRole, TemplateTopology,
+    set_template_choice, set_template_parts, set_template_value, template_choice, template_choices,
+    template_default_project, template_default_study, template_info, template_parts,
+    template_value, template_values, templates, TemplateChoice, TemplateGroup, TemplateInfo,
+    TemplateParameter, TemplateRole, TemplateTopology,
 };
 
 use jouleon_core::thermal::{Cauer, Foster};
