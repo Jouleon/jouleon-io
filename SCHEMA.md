@@ -49,6 +49,14 @@ authoritative field set is the template registry (`src/registry.rs`).
 - `validate` checks the new studies through the registry: every required operating-point
   field is a finite number, every role has its number of ids, every id resolves, no id is used
   twice. A stored schematic's symbol `part` must resolve and be used once (as in version 10).
+- The stored schematic of buck, half bridge and B6 is laid out by
+  `schematic::templates` (V23-IO-01): fixed hand-placed layouts whose symbol values are those
+  of the core's mode-3 template circuit at 25 °C; MOSFET / IGBT symbols reference the study's
+  parts in `part`. It is derived data: `Project::refresh_template_schematic` rewrites it when
+  the operating point, the parts or `simulation.c_out` / `f_out` change (the FFI creates it with
+  a new project, the app calls the refresh after every edit), and `Project::to_circuit_project`
+  makes the own-circuit project of "edit as own circuit". The example projects are written in
+  version 11 with it.
 - `evaluate` of a new study is `IoError::Unsupported` naming the open task until
   `jouleon-core` implements the topology (stubs `topology::<x>_losses`,
   `circuit::templates::<X>Template` return `Error::Unsupported`).
