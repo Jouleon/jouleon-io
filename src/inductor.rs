@@ -269,6 +269,12 @@ impl Inductor {
         };
         if let Some(l) = self.l {
             finite("l", l)?;
+            // `l` is informational and no model reads it, so its range is checked here.
+            if l <= 0.0 {
+                return Err(IoError::Invalid(format!(
+                    "study.inductor.l = {l} H must be > 0 (or left out)"
+                )));
+            }
         }
         finite("v_e", self.v_e)?;
         finite("a_e", self.a_e)?;
