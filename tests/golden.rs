@@ -200,8 +200,9 @@ fn v7_with_embedded_part_gives_the_losses_of_the_builtin_part() {
 #[test]
 fn example_user_component_evaluates_like_the_builtin_part() {
     let doc = ProjectDocument::from_json(EXAMPLE).unwrap();
-    // The file is in the canonical format of version 7 (written as 8, nothing else changes).
-    assert_eq!(doc.to_json().unwrap(), as_v8(EXAMPLE));
+    // The file is in the canonical format of the current version (11, with the stored
+    // template schematic since V23-IO-01) and is written back byte for byte.
+    assert_eq!(doc.to_json().unwrap(), EXAMPLE);
     // The embedded part is a generic example part (named and sourced as such).
     assert_eq!(doc.components.parts.len(), 1);
     let part = &doc.components.parts[0];
