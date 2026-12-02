@@ -1702,15 +1702,12 @@ fn periodic(
         &inductor,
         Vec::new(),
     )?;
-    let p_out = match setup.template {
-        // Resonant converters: the simulated power the receiving source absorbs (W), not the
-        // first-harmonic approximation (which may have no operating point here).
-        PeriodicTemplate::Cllc(_) | PeriodicTemplate::BidirectionalCll(_) => Ok(r
-            .element_power
-            .iter()
-            .filter(|e| e.name == "V_1" || e.name == "V_2")
-            .fold(0.0_f64, |m, e| m.max(e.p))),
-        _ => setup.p_out,
+    // Resonant converters: the simulated power the receiving source absorbs (W, the core's
+    // `simulated_p_out`), not the first-harmonic approximation (which may have no operating
+    // point here).
+    let p_out = match setup.template.simulated_p_out(&r) {
+        Some(p) => Ok(p),
+        None => setup.p_out,
     };
     let result = ProjectResult {
         devices,

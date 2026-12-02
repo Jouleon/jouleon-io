@@ -14,7 +14,9 @@
 //! ideal (r_on = 0 Ω, V_F0 = 0 V) and replaced by the part model in a project run. The output
 //! capacitor is drawn with [`C_OUT_DRAWN`] (the template takes `simulation.c_out`).
 
-use jouleon_core::circuit::templates::{PushPullTemplate, TemplateDevice, TEMPLATE_R_OFF};
+use jouleon_core::circuit::templates::{
+    PushPullTemplate, TemplateDevice, TemplateWinding, TEMPLATE_R_OFF,
+};
 use jouleon_core::circuit::Waveform;
 use jouleon_core::losses::{DiodeParams, MosfetParams};
 
@@ -115,12 +117,11 @@ pub(super) fn schematic(study: &Study) -> Result<Schematic, IoError> {
         s.part = Some(part.clone());
         s
     };
-    let (l_p, l_s) = (0.5 * t.l_lk, 0.5 * t.l_lk / (t.n * t.n));
-    let winding = |turns, l_leak, i0| SymbolWinding {
-        turns,
+    let winding = |w: TemplateWinding| SymbolWinding {
+        turns: w.turns,
         r: 0.0,
-        l_leak,
-        i0,
+        l_leak: w.l_leak,
+        i0: w.i0,
     };
     let symbols = vec![
         // Input source: plus = in (0, 2), minus = ground (0, 6).
@@ -139,12 +140,7 @@ pub(super) fn schematic(study: &Study) -> Result<Schematic, IoError> {
             "T",
             SymbolData::Transformer {
                 l_m: t.l_m,
-                windings: vec![
-                    winding(t.n, l_p, 0.0),
-                    winding(t.n, l_p, 0.0),
-                    winding(1.0, l_s, -0.5 * i_v),
-                    winding(1.0, l_s, 0.5 * i_v),
-                ],
+                windings: t.windings().into_iter().map(winding).collect(),
                 core: None,
             },
             8,
