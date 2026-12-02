@@ -493,6 +493,16 @@ fn inductor_errors_and_unsupported_values() {
     };
     let p = with_inductor(common::buck(), Some(l));
     assert!(matches!(evaluate(&p), Err(IoError::Invalid(_))));
+    // The informational inductance must be positive when given (audit 2026-12-01).
+    for bad in [0.0, -1.0] {
+        let mut l = table_inductor();
+        l.l = Some(bad);
+        let p = with_inductor(common::buck(), Some(l));
+        assert!(
+            matches!(evaluate(&p), Err(IoError::Invalid(_))),
+            "l = {bad}"
+        );
+    }
 }
 
 /// F_R(f) from a jouleon-fem2d foil-winding template: `inductor_params` holds the table of
