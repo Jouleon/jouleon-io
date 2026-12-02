@@ -44,6 +44,7 @@
 
 mod circuit;
 mod circuit_project;
+mod dab;
 mod document;
 mod evaluate;
 mod inductor;
@@ -383,8 +384,10 @@ pub enum Study {
         schematic: Option<Schematic>,
     },
     /// Dual active bridge (two full bridges, series inductance, transformer; single
-    /// phase shift) (since format version 11). Not calculated yet: evaluating it
-    /// returns [`IoError::Unsupported`] until V23-CORE-03 implements the model.
+    /// phase shift) (since format version 11). Analytic mode:
+    /// `jouleon_core::topology::DabOperatingPoint`; switching / shooting modes:
+    /// `jouleon_core::circuit::templates::DabTemplate` between two ideal DC sources (no
+    /// simulation parameters needed; per-device thermal setup).
     Dab {
         /// Operating point (SI units, see `jouleon_core::topology::DabOperatingPoint`).
         operating_point: DabOperatingPoint,

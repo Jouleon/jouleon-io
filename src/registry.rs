@@ -431,8 +431,8 @@ static TEMPLATES: [TemplateInfo; 10] = [
         group: TemplateGroup::Isolated,
         label_key: "template.dab.name",
         default_name: "DAB 800→400 V, 100 kHz",
-        implemented: false,
-        task: Some("V23-CORE-03"),
+        implemented: true,
+        task: None,
         modes: ALL_MODES,
         parameters: &[
             param!("dab", "v_in", "V_1", "V", POSITIVE, 800.0, Some(P::InputVoltage)),
@@ -864,7 +864,7 @@ pub(crate) fn template_fields(study: &Study) -> Result<Vec<(String, String)>, Io
 
 /// The error of evaluating a v2.3.0 template study whose model is not implemented yet: the
 /// core's stub of the mode-1 loss function (`analytic`) or of the mode-2/3 template, mapped
-/// to [`IoError::Unsupported`]. `None` for buck, half bridge, B6 and own circuits.
+/// to [`IoError::Unsupported`]. `None` for buck, half bridge, B6, DAB and own circuits.
 pub(crate) fn template_unsupported(study: &Study, periodic: bool) -> Option<IoError> {
     use jouleon_core::circuit::templates as ct;
     use jouleon_core::topology as tp;
@@ -881,18 +881,6 @@ pub(crate) fn template_unsupported(study: &Study, periodic: bool) -> Option<IoEr
             },
             true,
         ) => ct::BoostTemplate::from_operating_point(o, Vec::new()).map(drop),
-        (
-            Study::Dab {
-                operating_point: o, ..
-            },
-            false,
-        ) => tp::dab_losses(o).map(drop),
-        (
-            Study::Dab {
-                operating_point: o, ..
-            },
-            true,
-        ) => ct::DabTemplate::from_operating_point(o, Vec::new()).map(drop),
         (
             Study::FullBridge {
                 operating_point: o, ..

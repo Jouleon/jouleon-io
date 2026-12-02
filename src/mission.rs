@@ -346,6 +346,8 @@ pub struct MissionEvaluation {
 enum Devices {
     Mosfets(MosfetParams, MosfetParams),
     B6(IgbtParams, DiodeParams),
+    /// The eight DAB switches in core position order.
+    Dab(Vec<MosfetParams>),
 }
 
 /// [`evaluate_mission_observed`] without an observer.
@@ -436,6 +438,27 @@ pub fn evaluate_mission_observed(
             let ids = igbts.iter().chain(diodes.iter()).cloned().collect();
             (Devices::B6(igbt, diode), ids, model)
         }
+        Study::Dab {
+            primary, secondary, ..
+        } => {
+            let ids = crate::dab::dab_ids(primary, secondary);
+            let switches = crate::dab::dab_switches(project, &doc.components, &ids)?;
+            let model = match crate::dab::dab_thermal(project, &ids, &switches)?.0 {
+                crate::dab::DabThermal::Shared(sink) => {
+                    ThermalTransient::shared_heatsink(&sink, c_sink, ThermalScheme::Exponential)
+                        .map_err(calc)?
+                }
+                crate::dab::DabThermal::PerDevice(_) => {
+                    let parts: Vec<(&String, &Foster)> = ids
+                        .iter()
+                        .zip(switches.iter().map(|s| &s.z_th_jc))
+                        .collect();
+                    per_device_model(project, &parts)?
+                }
+            };
+            let params = switches.into_iter().map(|s| s.electrical).collect();
+            (Devices::Dab(params), ids, model)
+        }
         Study::Circuit { .. } => return Err(crate::evaluate::circuit_unsupported()),
         study => return Err(crate::evaluate::template_unsupported(study, false)),
     };
@@ -508,6 +531,15 @@ fn step_losses(project: &Project, devices: &Devices, t_j: &[f64]) -> Result<Vec<
                 l.map(|l| l.total()).map_err(calc)
             })
             .collect(),
+        (
+            Study::Dab {
+                operating_point, ..
+            },
+            Devices::Dab(switches),
+        ) => Ok(operating_point
+            .losses(switches, t_j)
+            .map_err(calc)?
+            .switch_totals()),
         _ => Err(IoError::Invalid(
             "the study changed its topology during the mission".into(),
         )),
