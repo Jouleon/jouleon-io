@@ -125,6 +125,29 @@ pub const FORMAT_VERSION: u32 = 11;
 /// Oldest project format version that [`Project::from_json`] can still open (and migrate).
 pub const OLDEST_SUPPORTED_VERSION: u32 = 1;
 
+/// Largest project or schematic file in bytes (50 MiB) that [`Project::from_json`],
+/// [`ProjectDocument::from_json`] and `Schematic::from_json` parse (#222). The largest example
+/// projects are a few hundred kB, so the limit only stops runaway or hostile files before they
+/// are parsed into memory. Callers that read from disk check the file length first
+/// ([`check_file_size`]) so that such a file is not even read.
+pub const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
+
+/// Checks a file length `bytes` against [`MAX_FILE_BYTES`].
+///
+/// # Errors
+///
+/// [`IoError::TooLarge`] when `bytes` exceeds the limit.
+pub fn check_file_size(bytes: u64) -> Result<(), IoError> {
+    if bytes > MAX_FILE_BYTES {
+        Err(IoError::TooLarge {
+            bytes,
+            limit: MAX_FILE_BYTES,
+        })
+    } else {
+        Ok(())
+    }
+}
+
 /// A Jouleon project (format version 11): parts, thermal setup, study, simulation settings and
 /// the optional load profile and optimizer settings.
 ///
@@ -671,6 +694,9 @@ pub enum IoError {
     Unsupported(String),
     /// [`evaluate`]: `jouleon-core` rejected the inputs or did not converge.
     Calculation(jouleon_core::Error),
+    /// The file is larger than `limit` bytes ([`MAX_FILE_BYTES`]); `bytes` is its length. It
+    /// is not parsed.
+    TooLarge { bytes: u64, limit: u64 },
 }
 
 impl std::fmt::Display for IoError {
@@ -693,6 +719,11 @@ impl std::fmt::Display for IoError {
             IoError::Invalid(msg) => write!(f, "invalid project: {msg}"),
             IoError::Unsupported(msg) => write!(f, "not supported: {msg}"),
             IoError::Calculation(e) => write!(f, "calculation failed: {e}"),
+            IoError::TooLarge { bytes, limit } => write!(
+                f,
+                "file too large: {bytes} bytes, at most {limit} bytes ({} MiB) are read",
+                limit / (1024 * 1024)
+            ),
         }
     }
 }
@@ -843,6 +874,7 @@ fn read_components(section: Value) -> Result<Library, IoError> {
 /// returns the project with its embedded components (empty before version 7). Checks the
 /// project structure ([`Project::validate`]); the caller checks the components.
 pub(crate) fn read_document(s: &str) -> Result<(Project, Library), IoError> {
+    check_file_size(s.len() as u64)?;
     let mut value: Value = serde_json::from_str(s)?;
     let map = value.as_object_mut().ok_or(IoError::MissingVersion)?;
     let version = map
@@ -1630,5 +1662,33 @@ mod tests {
             Project::from_json(&s),
             Err(IoError::UnsupportedVersion(u64::MAX))
         ));
+    }
+}
+
+#[cfg(test)]
+mod size_limit_tests {
+    use super::*;
+
+    #[test]
+    fn oversized_files_are_refused_before_parsing() {
+        // Whitespace is valid JSON padding, so only the size check can refuse it.
+        let mut text = include_str!("../../../examples/projects/buck-inductor.jouleon").to_string();
+        text.push_str(&" ".repeat(MAX_FILE_BYTES as usize + 1 - text.len()));
+        assert_eq!(text.len() as u64, MAX_FILE_BYTES + 1);
+        let e = Project::from_json(&text).unwrap_err();
+        assert!(
+            matches!(e, IoError::TooLarge { bytes, limit } if bytes == MAX_FILE_BYTES + 1 && limit == MAX_FILE_BYTES),
+            "{e:?}"
+        );
+        assert!(e.to_string().starts_with("file too large:"), "{e}");
+        assert!(ProjectDocument::from_json(&text).is_err());
+        assert!(schematic::Schematic::from_json(&text)
+            .unwrap_err()
+            .to_string()
+            .contains("file too large"));
+        // One byte less is parsed normally.
+        text.pop();
+        Project::from_json(&text).unwrap();
+        assert!(check_file_size(MAX_FILE_BYTES).is_ok());
     }
 }
