@@ -228,6 +228,25 @@ pub fn propose_magnetics_design_with_t_max(
     .map_err(IoError::Calculation)
 }
 
+/// One-line English text of a magnetics designer validity warning for display (tools, app);
+/// loss-model warnings use [`crate::loss_warning_message`], the numbers are the core's in SI
+/// units (°C, K).
+pub fn design_warning_message(w: &jouleon_core::losses::DesignWarning) -> String {
+    use jouleon_core::losses::DesignWarning;
+    match w {
+        DesignWarning::Loss { warning } => crate::loss_warning_message(warning),
+        DesignWarning::BsatOutsideTable { t, t_min, t_max } => format!(
+            "core temperature {t:.1} °C is outside the B_sat(T) table of the material              ({t_min} … {t_max} °C); B_sat is held at the end value"
+        ),
+        DesignWarning::TemperatureRiseAboveModelRange {
+            delta_t,
+            delta_t_max,
+        } => format!(
+            "temperature rise {delta_t:.1} K exceeds {delta_t_max} K, the range of McLyman's              surface model; the temperature is extrapolated"
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,6 +308,30 @@ mod tests {
                 warning: LossWarning::DcBiasNotModelled { .. }
             }
         ));
+    }
+
+    #[test]
+    fn design_warning_texts_name_the_values() {
+        let w = DesignWarning::BsatOutsideTable {
+            t: 130.0,
+            t_min: 25.0,
+            t_max: 100.0,
+        };
+        let m = design_warning_message(&w);
+        assert!(m.contains("130.0 °C") && m.contains("25 … 100 °C"), "{m}");
+        let w = DesignWarning::TemperatureRiseAboveModelRange {
+            delta_t: 72.5,
+            delta_t_max: 50.0,
+        };
+        assert!(design_warning_message(&w).contains("72.5 K exceeds 50 K"));
+        let l = LossWarning::FluxDensityAboveSaturation {
+            b_max: 0.5,
+            b_sat: 0.4,
+        };
+        assert_eq!(
+            design_warning_message(&DesignWarning::Loss { warning: l }),
+            crate::loss_warning_message(&l)
+        );
     }
 
     /// The temperature limit rejects exactly the candidates above it.
