@@ -188,6 +188,7 @@ impl<'c> Layout<'c> {
                 r_off: *r_off,
                 gate: gate.clone(),
                 body_diode: None,
+                synchronous_rectifier: false,
             },
             ElementKind::Igbt {
                 r_on,

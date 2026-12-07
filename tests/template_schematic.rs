@@ -476,3 +476,68 @@ fn project_boost_schematic_draws_a_diode_rectifier() {
     let s = stored.symbols.iter().find(|s| s.name == "HS").unwrap();
     assert_eq!(s.kind(), SymbolKind::Diode);
 }
+
+/// CLLC and bidirectional CLL: both bridges are drawn as MOSFETs with the study's parts, the
+/// receiving one as synchronous rectifier. "Edit as my own circuit" with those parts gives the
+/// receiving bridge the template's synchronous-rectifier loss model (ideal diode emulation,
+/// V_F0 = 0, r_F = R_DS(on)(T_j), no switching or recovery loss), so its conduction losses
+/// equal the template's (core) mode-3 run at the same fixed junction temperature, and the
+/// driving bridge stays within the 1e-2 of the switching-energy scaling (test above).
+#[test]
+fn resonant_receiving_bridge_runs_as_synchronous_rectifier() {
+    use jouleon_core::topology::PowerDirection;
+    let lib = Library::default();
+    for t in [TemplateTopology::Cllc, TemplateTopology::BidirectionalCll] {
+        let mut p = template_default_project(t);
+        p.simulation = Simulation {
+            mode: SimulationMode::Shooting,
+            ss_tol: Some(1e-12),
+            ..Simulation::default()
+        };
+        let forward = match &p.study {
+            Study::Cllc {
+                operating_point, ..
+            } => operating_point.direction == PowerDirection::Forward,
+            Study::BidirectionalCll {
+                operating_point, ..
+            } => operating_point.direction == PowerDirection::Forward,
+            _ => unreachable!(),
+        };
+        assert!(forward, "{t}: default study is forward");
+        let mut c = p.to_circuit_project(&lib).unwrap();
+        if let Study::Circuit {
+            junction_temperature,
+            ..
+        } = &mut c.study
+        {
+            *junction_temperature = Some(25.0);
+        }
+        let run = simulate_circuit_project(&c, &lib, &mut |_| Control::Continue).unwrap();
+        let (template, _, opts) =
+            periodic_inputs(&p, &p.simulation, PeriodicMode::Shooting).unwrap();
+        let r = simulate_periodic(&template, &JunctionTemperature::Fixed(25.0), &opts).unwrap();
+        let total = r.losses.total();
+        assert!(total > 0.0, "{t}");
+        assert_eq!(run.devices.len(), 8, "{t}: one device per MOSFET symbol");
+        for name in ["S_c+", "S_c-", "S_d+", "S_d-"] {
+            let a = run.devices.iter().find(|d| d.name == name).unwrap();
+            let b = r.losses.devices.iter().find(|d| d.name == name).unwrap();
+            assert_eq!(a.switching, 0.0, "{t} {name}");
+            assert_eq!(a.reverse_recovery, 0.0, "{t} {name}");
+            assert!(b.losses.conduction > 0.0, "{t} {name}");
+            let d = rel(a.conduction, b.losses.conduction, 1e-6 * total);
+            assert!(
+                d < 1e-6,
+                "{t} {name}: {} vs {} W (rel {d:e})",
+                a.conduction,
+                b.losses.conduction
+            );
+        }
+        let d = rel(run.device_loss(), total, 0.0);
+        assert!(
+            d < 1e-2,
+            "{t}: {} vs {total} W (rel {d:e})",
+            run.device_loss()
+        );
+    }
+}

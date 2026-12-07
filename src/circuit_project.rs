@@ -283,6 +283,33 @@ fn devices(
         };
         let name = s.name.clone();
         match (&s.data, record) {
+            (
+                SymbolData::Mosfet {
+                    body_diode,
+                    synchronous_rectifier: true,
+                    ..
+                },
+                LibraryRecord::Mosfet(m),
+            ) => {
+                if body_diode.is_some() {
+                    return Err(setup(format!(
+                        "{label}: a synchronous rectifier with a library part takes no drawn \
+                         body diode (its channel already conducts the reverse current)"
+                    )));
+                }
+                // The channel as the equivalent diode of ideal synchronous rectification
+                // (V_F0 = 0, r_F = R_DS(on)(T_j), no recovery), as the resonant templates do.
+                out.push(dev(
+                    DeviceSpec {
+                        name: name.clone(),
+                        switch: None,
+                        diode: Some((name, DiodeParams::synchronous_rectifier(&m.electrical))),
+                        v_commutation: None,
+                    },
+                    &m.z_th_jc,
+                    true,
+                ));
+            }
             (SymbolData::Mosfet { body_diode, .. }, LibraryRecord::Mosfet(m)) => {
                 let diode = body_diode
                     .as_ref()

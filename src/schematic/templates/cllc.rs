@@ -5,12 +5,14 @@
 //! (`jouleon_core::circuit::templates::CllcTemplate` / `BidirectionalCllTemplate`
 //! `::from_operating_point` of the study's operating point), so the schematic is the template
 //! circuit: same elements in the same order, same node order and names (net labels). The
-//! driving bridge (primary forward, secondary reverse) is drawn as MOSFETs that name their
-//! study placements in [`crate::schematic::Symbol::part`] (positions as in [`Study::Cllc`]);
-//! their own on-state values are ideal (R_on = 0 Ω, no body diode), the project run takes the
-//! datasheet model of the part. The receiving bridge is drawn as the template draws it, as
-//! ideal diodes (synchronous rectification); a diode symbol takes a diode part, so these name
-//! no part (the template takes R_DS(on) of the study's MOSFETs for them).
+//! Both bridges are drawn as MOSFETs that name their study placements in
+//! [`crate::schematic::Symbol::part`] (positions as in [`Study::Cllc`]), since the converter
+//! is bidirectional with MOSFETs on both sides. The driving bridge (primary forward,
+//! secondary reverse) is gate-driven; its own on-state values are ideal (R_on = 0 Ω, no body
+//! diode), the project run takes the datasheet model of the part. The receiving bridge is
+//! marked as synchronous rectifier (`SymbolData::Mosfet::synchronous_rectifier`): it becomes
+//! the template's ideal diode (anode = source, R_DS(on) of the part, V_F0 = 0), so the
+//! schematic stays the template circuit.
 //!
 //! Layout (grid units, x right, y down): V_1 at x = 0, the primary legs a (x = 6) and
 //! b (x = 10) between the rails y = 0 and y = 14, the series capacitor C_1 from a to x at
@@ -135,32 +137,34 @@ pub(super) fn resonant_schematic(study: &Study, title: &str) -> Result<Schematic
         ElementKind::Resistor { r } => Ok(SymbolData::Resistor { r: *r }),
         _ => Err(missing(name)),
     };
-    // Switch position k: a MOSFET (drain on top) on the driving bridge, a diode (anode =
-    // source at the bottom, rotated by 180°) on the receiving bridge.
+    // Switch position k: a MOSFET (drain on top) on both bridges, gate-driven on the driving
+    // bridge and an ideal synchronous rectifier on the receiving bridge (the template's ideal
+    // diode, anode = source), each naming its study placement.
     let device = |k: usize| -> Result<(SymbolData, Rotation, Option<&String>), IoError> {
         let name = RESONANT_SWITCH_NAMES[k];
-        match kind(&c, name)? {
-            ElementKind::Switch { r_on, r_off, gate } => Ok((
-                SymbolData::Mosfet {
-                    r_on: *r_on,
-                    r_off: *r_off,
-                    gate: gate.clone(),
-                    body_diode: None,
+        let data = match kind(&c, name)? {
+            ElementKind::Switch { r_on, r_off, gate } => SymbolData::Mosfet {
+                r_on: *r_on,
+                r_off: *r_off,
+                gate: gate.clone(),
+                body_diode: None,
+                synchronous_rectifier: false,
+            },
+            ElementKind::Diode { r_on, r_off, .. } => SymbolData::Mosfet {
+                r_on: *r_on,
+                r_off: *r_off,
+                // Not used by a synchronous rectifier; the matching position of the driving
+                // bridge, so that switching the flag off gives a plain synchronous gating.
+                gate: match kind(&c, RESONANT_SWITCH_NAMES[(k + 4) % RESONANT_SWITCHES])? {
+                    ElementKind::Switch { gate, .. } => gate.clone(),
+                    _ => return Err(missing(name)),
                 },
-                Rotation::R0,
-                Some(parts[k]),
-            )),
-            ElementKind::Diode { r_on, r_off, v_f0 } => Ok((
-                SymbolData::Diode {
-                    r_on: *r_on,
-                    r_off: *r_off,
-                    v_f0: *v_f0,
-                },
-                Rotation::R180,
-                None,
-            )),
-            _ => Err(missing(name)),
-        }
+                body_diode: None,
+                synchronous_rectifier: true,
+            },
+            _ => return Err(missing(name)),
+        };
+        Ok((data, Rotation::R0, Some(parts[k])))
     };
     let transformer = match (kind(&c, "T")?, kind(&c, "T.2")?) {
         (
@@ -378,15 +382,35 @@ mod tests {
                 );
                 let (want, _, parts) = ideal_template(&study).unwrap().unwrap();
                 assert_eq!(s.to_circuit().unwrap().circuit, want, "{t} {dir:?}");
-                // The driving bridge names the study's placements.
-                let named: Vec<&String> =
-                    s.symbols.iter().filter_map(|x| x.part.as_ref()).collect();
-                let drive = if dir == PowerDirection::Forward {
-                    &parts[..4]
-                } else {
-                    &parts[4..]
-                };
-                assert_eq!(named, drive, "{t} {dir:?}");
+                // Both bridges are MOSFETs naming the study's placements; exactly the
+                // receiving bridge is the synchronous rectifier.
+                let fets: Vec<(&String, bool)> = s
+                    .symbols
+                    .iter()
+                    .filter_map(|x| match (&x.data, &x.part) {
+                        (
+                            SymbolData::Mosfet {
+                                synchronous_rectifier,
+                                ..
+                            },
+                            Some(p),
+                        ) => Some((p, *synchronous_rectifier)),
+                        _ => None,
+                    })
+                    .collect();
+                let receiving = |k: usize| (k < 4) == (dir == PowerDirection::Reverse);
+                let want_fets: Vec<(&String, bool)> = parts
+                    .iter()
+                    .enumerate()
+                    .map(|(k, p)| (*p, receiving(k)))
+                    .collect();
+                assert_eq!(fets, want_fets, "{t} {dir:?}");
+                assert!(
+                    !s.symbols
+                        .iter()
+                        .any(|x| matches!(x.data, SymbolData::Diode { .. })),
+                    "{t} {dir:?}: no diode symbols"
+                );
             }
         }
     }

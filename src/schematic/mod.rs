@@ -62,7 +62,8 @@
 //! Symbols become elements in symbol order, with the symbol name as element name. A MOSFET
 //! adds its body diode `"{name}.body"` and an IGBT its diode `"{name}.diode"` right after it
 //! (as `Circuit::mosfet` / `Circuit::igbt`, the diode's off-state resistance is the switch's
-//! `r_off`). A transformer symbol `T1` becomes the winding elements `T1`, `T1.2` (, `T1.3`)
+//! `r_off`). A MOSFET marked as synchronous rectifier becomes an ideal diode source → drain
+//! instead of a switch ([`SymbolData::Mosfet`]). A transformer symbol `T1` becomes the winding elements `T1`, `T1.2` (, `T1.3`)
 //! (`Circuit::transformer`). A winding circuit that is connected to the rest only through a
 //! transformer (an isolated secondary) needs no ground of its own: the core references it
 //! (module `jouleon_core::circuit::transformer`).
@@ -202,16 +203,26 @@ pub enum SymbolData {
     },
     /// MOSFET drain → source: channel as a switch (`r_on`, `r_off` in Ω, `gate`) plus an
     /// optional body diode `"{name}.body"` (anode = source).
+    ///
+    /// With `synchronous_rectifier` the channel is driven as an ideal synchronous rectifier
+    /// instead of by `gate`: it conducts whenever current flows from source to drain, so it
+    /// becomes the ideal diode `ElementKind::Diode` source → drain (anode = source) with
+    /// `r_on`, `r_off` and V_F0 = 0 V, the way the resonant converter templates model their
+    /// receiving bridge (`jouleon_core::circuit::templates`). `gate` is kept but not used.
     Mosfet {
         /// Channel on-state resistance R_DS(on) in Ω (finite, ≥ 0).
         r_on: f64,
         /// Off-state resistance in Ω (finite, > r_on), also of the body diode.
         r_off: f64,
-        /// Gate signal.
+        /// Gate signal (not used with `synchronous_rectifier`).
         gate: Pwm,
         /// Body diode, `None` (or absent) for none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         body_diode: Option<AntiparallelDiode>,
+        /// Ideal synchronous rectification (see the variant docs); `false` (or absent) for a
+        /// gate-driven channel.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        synchronous_rectifier: bool,
     },
     /// IGBT collector → emitter (`ElementKind::Igbt`: `v_ce0` in V, `r_on`, `r_off` in Ω,
     /// `gate`) plus an optional antiparallel diode `"{name}.diode"` (anode = emitter).
@@ -369,12 +380,27 @@ impl SymbolData {
                 r_off,
                 gate,
                 body_diode,
+                synchronous_rectifier,
             } => {
-                let mut v = one(ElementKind::Switch {
-                    r_on: *r_on,
-                    r_off: *r_off,
-                    gate: gate.clone(),
-                });
+                let mut v = if *synchronous_rectifier {
+                    // The channel as an ideal diode, anode = source (pin b).
+                    vec![el(
+                        name,
+                        b,
+                        a,
+                        ElementKind::Diode {
+                            r_on: *r_on,
+                            r_off: *r_off,
+                            v_f0: 0.0,
+                        },
+                    )]
+                } else {
+                    one(ElementKind::Switch {
+                        r_on: *r_on,
+                        r_off: *r_off,
+                        gate: gate.clone(),
+                    })
+                };
                 v.extend(body_diode.iter().map(|d| anti("body", *r_off, d)));
                 v
             }

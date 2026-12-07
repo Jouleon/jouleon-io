@@ -181,6 +181,7 @@ fn layout(study: &Study, rect: Rect) -> Result<Schematic, IoError> {
         r_off,
         gate,
         body_diode: None,
+        synchronous_rectifier: false,
     };
     let dc = |value: f64| Waveform::Dc { value };
 

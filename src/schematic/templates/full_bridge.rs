@@ -198,6 +198,7 @@ pub(super) fn schematic(study: &Study) -> Result<Schematic, IoError> {
                 r_off,
                 gate,
                 body_diode: None,
+                synchronous_rectifier: false,
             },
             d => d,
         };

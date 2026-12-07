@@ -91,6 +91,7 @@ fn circuit_a() -> Schematic {
         r_off,
         gate,
         body_diode: None,
+        synchronous_rectifier: false,
     };
     m.part = Some("m1".into());
     s

@@ -68,11 +68,17 @@ pub fn symbol_parameters(symbol: &Symbol) -> Vec<&'static str> {
             v
         }
         SymbolData::Mosfet {
-            gate, body_diode, ..
+            gate,
+            body_diode,
+            synchronous_rectifier,
+            ..
         } => {
             let mut v = on(&["r_on"]);
             v.push("r_off");
-            v.extend(gate_keys(gate));
+            // A synchronous rectifier does not use its gate.
+            if !synchronous_rectifier {
+                v.extend(gate_keys(gate));
+            }
             if body_diode.is_some() {
                 v.extend(on(&["body_r_on", "body_v_f0"]));
             }
@@ -159,6 +165,7 @@ fn field<'a>(data: &'a mut SymbolData, key: &str) -> Option<&'a mut f64> {
             r_off,
             gate,
             body_diode,
+            ..
         } => match key {
             "r_on" => Some(r_on),
             "r_off" => Some(r_off),
@@ -277,6 +284,7 @@ mod tests {
                 r_off: 1e9,
                 gate: gate.clone(),
                 body_diode: d.clone(),
+                synchronous_rectifier: false,
             },
             SymbolData::Igbt {
                 r_on: 0.0,
@@ -319,6 +327,7 @@ mod tests {
             r_off: 1e9,
             gate: Pwm::new(1e3, 0.5),
             body_diode: None,
+            synchronous_rectifier: false,
         });
         m.part = Some("M1".into());
         assert!(set_symbol_parameter(&mut m, "r_on", 1.0).is_err());

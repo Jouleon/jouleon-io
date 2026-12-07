@@ -107,6 +107,7 @@ fn pin_positions_for_all_rotations_and_mirror() {
                 r_off: 1e6,
                 gate: Pwm::new(1e5, 0.5),
                 body_diode: None,
+                synchronous_rectifier: false,
             },
             position: p(10, 20),
             rotation,
@@ -628,4 +629,46 @@ fn placement_round_trips_core_circuits() {
     let hb = hb.build(&[25.0, 25.0]).unwrap().circuit;
     let s = Schematic::from_circuit(&hb, "half bridge").unwrap();
     assert_eq!(s.to_circuit().unwrap().circuit, hb);
+}
+
+/// A MOSFET marked as synchronous rectifier is the ideal diode source → drain (anode = pin b,
+/// V_F0 = 0, the channel's R_DS(on) and r_off) instead of a gated switch; a drawn body diode
+/// stays in parallel. The flag is absent from the file when off and round-trips when on.
+#[test]
+fn synchronous_rectifier_mosfet_is_an_ideal_diode() {
+    let (a, b) = (NodeId(1), NodeId(2));
+    let mut data = SymbolData::Mosfet {
+        r_on: 0.004,
+        r_off: 1e12,
+        gate: Pwm::new(1e5, 0.5),
+        body_diode: None,
+        synchronous_rectifier: true,
+    };
+    let el = data.elements("S1", a, b);
+    assert_eq!(el.len(), 1);
+    assert_eq!((el[0].name.as_str(), el[0].a, el[0].b), ("S1", b, a));
+    assert_eq!(
+        el[0].kind,
+        ElementKind::Diode {
+            r_on: 0.004,
+            r_off: 1e12,
+            v_f0: 0.0
+        }
+    );
+    let json = serde_json::to_value(&data).unwrap();
+    assert_eq!(json["params"]["synchronous_rectifier"], true);
+    assert_eq!(serde_json::from_value::<SymbolData>(json).unwrap(), data);
+
+    if let SymbolData::Mosfet {
+        synchronous_rectifier,
+        ..
+    } = &mut data
+    {
+        *synchronous_rectifier = false;
+    }
+    let el = data.elements("S1", a, b);
+    assert_eq!((el[0].a, el[0].b), (a, b));
+    assert!(matches!(el[0].kind, ElementKind::Switch { .. }));
+    let json = serde_json::to_value(&data).unwrap();
+    assert!(json["params"].get("synchronous_rectifier").is_none());
 }

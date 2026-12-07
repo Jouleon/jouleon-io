@@ -63,6 +63,7 @@ pub(super) fn next_symbol(els: &[Element]) -> Result<(SymbolData, usize), Schema
                     r_off: *r_off,
                     gate: gate.clone(),
                     body_diode: Some(d),
+                    synchronous_rectifier: false,
                 },
                 2,
             ),
