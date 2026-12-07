@@ -59,8 +59,10 @@ pub struct DeviceResult {
     pub t_j: f64,
     /// Maximum junction temperature T_j,max in °C of the placed part (library record,
     /// since v2.7.0); `None` when the record states none. When `t_j` exceeds it,
-    /// [`ProjectResult::warnings`] holds a `JunctionTemperatureAboveMaximum` warning. Not
-    /// written when `None`.
+    /// [`ProjectResult::warnings`] holds a `JunctionTemperatureAboveMaximum` warning. The
+    /// check uses the steady-state (period-mean) `t_j`; the thermal ripple peak within a
+    /// switching or output period is not included (relevant at low output frequency, e.g.
+    /// IGBT modules near standstill). Not written when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t_j_max: Option<f64>,
 }
