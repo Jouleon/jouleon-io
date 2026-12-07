@@ -109,6 +109,7 @@ pub(super) fn analytic(
             switching: 0.0,
             reverse_recovery: losses.high_side.switching,
             t_j: t_j.0,
+            t_j_max: None,
         }
     } else {
         switch_result(high_side, &losses.high_side, t_j.0)

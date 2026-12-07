@@ -22,9 +22,9 @@ use jouleon_core::circuit::templates::{
 use jouleon_core::circuit::{Control, PeriodicMode, PeriodicOptions, Progress};
 use jouleon_core::coupling::FixedPointOptions;
 use jouleon_core::losses::{
-    AcFactorTable, AcResistanceFactor, DiodeParams, FitQuantity, IgbtParams, InductorLosses,
-    InductorParams, LossTotal, LossWarning, Losses, MosfetParams, SteinmetzFitRange,
-    WindingResistance, COPPER_TC,
+    b_sat_at, saturation_warning, AcFactorTable, AcResistanceFactor, BsatPoint, DiodeParams,
+    FitQuantity, IgbtParams, InductorLosses, InductorParams, LossTotal, LossWarning, Losses,
+    MosfetParams, SteinmetzFitRange, WindingResistance, COPPER_TC,
 };
 use jouleon_core::thermal::{Foster, HeatsinkDevice, SharedHeatsink, ThermalPath};
 use jouleon_core::topology::{
@@ -57,6 +57,28 @@ pub struct DeviceResult {
     pub reverse_recovery: f64,
     /// Junction temperature in °C at the electro-thermal steady state.
     pub t_j: f64,
+    /// Maximum junction temperature T_j,max in °C of the placed part (library record,
+    /// since v2.7.0); `None` when the record states none. When `t_j` exceeds it,
+    /// [`ProjectResult::warnings`] holds a `JunctionTemperatureAboveMaximum` warning. The
+    /// check uses the steady-state (period-mean) `t_j`; the thermal ripple peak within a
+    /// switching or output period is not included (relevant at low output frequency, e.g.
+    /// IGBT modules near standstill). Not written when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_j_max: Option<f64>,
+}
+
+impl DeviceResult {
+    /// `true` when the junction temperature exceeds the part's T_j,max (show the row as an
+    /// error). The comparison itself is the core's `junction_temperature_warning`; this only
+    /// reads its outcome for display.
+    pub fn above_t_j_max(&self) -> bool {
+        self.t_j_max.is_some_and(|m| {
+            matches!(
+                jouleon_core::losses::junction_temperature_warning(self.t_j, m),
+                Ok(Some(_))
+            )
+        })
+    }
 }
 
 /// Result of [`evaluate`] for a project.
@@ -181,7 +203,67 @@ pub fn loss_warning_message(w: &LossWarning) -> String {
             sig4(*b_max),
             sig4(*b_sat)
         ),
+        LossWarning::JunctionTemperatureAboveMaximum { t_j, t_j_max } => format!(
+            "junction temperature {} °C exceeds the maximum junction temperature T_j,max = {} °C \
+             of the part; the device is outside its ratings and the loss models are extrapolated",
+            sig4(*t_j),
+            sig4(*t_j_max)
+        ),
     }
+}
+
+/// Maximum junction temperature T_j,max in °C of the component `library_id` (project
+/// component first, then built-in; MOSFET or IGBT record), `None` when unknown or not stated.
+pub fn part_t_j_max(components: &Library, library_id: &str) -> Option<f64> {
+    match resolve_component(components, library_id)?.record {
+        LibraryRecord::Mosfet(s) => s.t_j_max,
+        LibraryRecord::Igbt(r) => r.t_j_max,
+    }
+}
+
+/// Junction-limit warnings of device results: for every `(library_id, t_j)` with a stated
+/// T_j,max, the core's `junction_temperature_warning`. Returns the T_j,max per entry (same
+/// order) and the warnings (one per device above its limit, in device order).
+///
+/// # Errors
+///
+/// [`IoError::Calculation`] for a non-finite temperature.
+pub fn junction_limits<'a>(
+    components: &Library,
+    devices: impl IntoIterator<Item = (&'a str, f64)>,
+) -> Result<(Vec<Option<f64>>, Vec<LossWarning>), IoError> {
+    let mut limits = Vec::new();
+    let mut warnings = Vec::new();
+    for (library_id, t_j) in devices {
+        let t_j_max = part_t_j_max(components, library_id);
+        if let Some(m) = t_j_max {
+            if let Some(w) = jouleon_core::losses::junction_temperature_warning(t_j, m)
+                .map_err(IoError::Calculation)?
+            {
+                warnings.push(w);
+            }
+        }
+        limits.push(t_j_max);
+    }
+    Ok((limits, warnings))
+}
+
+/// Fills [`DeviceResult::t_j_max`] from the placed parts and appends the junction-limit
+/// warnings to [`ProjectResult::warnings`].
+fn apply_junction_limits(
+    project: &Project,
+    components: &Library,
+    result: &mut ProjectResult,
+) -> Result<(), IoError> {
+    for d in &mut result.devices {
+        let Some(part) = project.parts.iter().find(|p| p.id == d.part) else {
+            continue;
+        };
+        let (limits, warnings) = junction_limits(components, [(part.library_id.as_str(), d.t_j)])?;
+        d.t_j_max = limits[0];
+        result.warnings.extend(warnings);
+    }
+    Ok(())
 }
 
 /// Result of [`evaluate_with_waveforms`]: the [`ProjectResult`] and, in the switching /
@@ -400,7 +482,7 @@ pub(crate) fn run(
 ) -> Result<Evaluation, IoError> {
     project.validate()?;
     simulation.validate()?;
-    match simulation.mode {
+    let mut evaluation = match simulation.mode {
         SimulationMode::Analytic => analytic(project, components).map(|result| Evaluation {
             result,
             periodic: None,
@@ -419,7 +501,9 @@ pub(crate) fn run(
             PeriodicMode::Shooting,
             observer,
         ),
-    }
+    }?;
+    apply_junction_limits(project, components, &mut evaluation.result)?;
+    Ok(evaluation)
 }
 
 /// Maps a project inductor to the core's `InductorParams`: Steinmetz parameters from the
@@ -512,6 +596,61 @@ pub fn inductor_fit_range(inductor: &Inductor) -> Result<Option<SteinmetzFitRang
     }
 }
 
+/// Saturation flux density table B_sat(T) of the inductor's core material: the library
+/// material's `b_sat` (`MagneticMaterial::b_sat`), `None` for inline Steinmetz parameters
+/// or a material without a table (then no saturation check is possible).
+///
+/// # Errors
+///
+/// [`IoError::Invalid`] for an unknown library material.
+pub fn inductor_b_sat(inductor: &Inductor) -> Result<Option<Vec<BsatPoint>>, IoError> {
+    match &inductor.core {
+        CoreMaterial::Steinmetz { .. } => Ok(None),
+        CoreMaterial::Library { material } => {
+            let m = jouleon_library::find_magnetic_material(material).ok_or_else(|| {
+                invalid(format!(
+                    "study.inductor.core: unknown library material \"{material}\""
+                ))
+            })?;
+            Ok(Some(m.b_sat).filter(|t| !t.is_empty()))
+        }
+    }
+}
+
+/// Saturation flux density in T of the inductor's core material at the core temperature
+/// `t_core` in °C (`jouleon_core::losses::b_sat_at` of [`inductor_b_sat`]); `None` without a
+/// table.
+///
+/// # Errors
+///
+/// As [`inductor_b_sat`]; [`IoError::Calculation`] for an invalid table or temperature.
+pub fn inductor_b_sat_at(inductor: &Inductor, t_core: f64) -> Result<Option<f64>, IoError> {
+    inductor_b_sat(inductor)?
+        .map(|table| b_sat_at(&table, t_core).map_err(IoError::Calculation))
+        .transpose()
+}
+
+/// Saturation warning of a simulated inductor current: the core's `saturation_warning` of
+/// the peak flux density `b_max` in T (`InductorWaveformLosses::b_max`) against B_sat at the
+/// core temperature `t_core` in °C ([`inductor_b_sat_at`]); empty without a B_sat table.
+///
+/// # Errors
+///
+/// As [`inductor_b_sat_at`] and the core's `saturation_warning`.
+pub fn inductor_saturation_warnings(
+    inductor: &Inductor,
+    b_max: f64,
+    t_core: f64,
+) -> Result<Vec<LossWarning>, IoError> {
+    match inductor_b_sat_at(inductor, t_core)? {
+        None => Ok(Vec::new()),
+        Some(b_sat) => Ok(saturation_warning(b_max, b_sat)
+            .map_err(IoError::Calculation)?
+            .into_iter()
+            .collect()),
+    }
+}
+
 /// Reference temperature (°C) of the inductor's thermal path: `t_ambient` or the solved
 /// heat-sink temperature `t_sink`.
 fn inductor_t_ref(l: &Inductor, t_ambient: f64, t_sink: Option<f64>) -> Result<f64, IoError> {
@@ -547,7 +686,8 @@ fn sig4(x: f64) -> String {
 /// Inductor losses of an analytic buck study: `inductor_losses_coupled` with the inductor's
 /// R_th to ambient `t_ambient` or to the solved heat-sink temperature `t_sink` (°C), with the
 /// fit-range warnings of `inductor_fit_warnings` at the winding temperature and the DC-bias
-/// warning of `inductor_dc_bias_warnings`.
+/// and saturation warnings of `inductor_dc_bias_warnings` (B_sat(T) of a library material at
+/// the winding temperature, [`inductor_b_sat_at`]).
 fn inductor_result(
     op: &BuckOperatingPoint,
     inductor: &Option<Inductor>,
@@ -568,8 +708,11 @@ fn inductor_result(
             .map_err(IoError::Calculation)?,
         None => Vec::new(),
     };
+    // Core temperature = winding temperature (one lumped node); B_sat(T) of the library
+    // material when it has a table (#275).
+    let b_sat = inductor_b_sat_at(l, r.t_winding)?;
     warnings.extend(
-        op.inductor_dc_bias_warnings(&params, None)
+        op.inductor_dc_bias_warnings(&params, b_sat)
             .map_err(IoError::Calculation)?,
     );
     Ok(Some(InductorResult {
@@ -599,6 +742,12 @@ fn periodic_inductor_result(
         .inductor_losses_coupled(BUCK_INDUCTOR, &params, l.thermal.r_th, t_ref, fit.as_ref())
         .map_err(IoError::Calculation)?;
     let x = &w.losses.losses;
+    let mut warnings = w.losses.warnings.clone();
+    warnings.extend(inductor_saturation_warnings(
+        l,
+        w.losses.b_max,
+        w.t_winding,
+    )?);
     Ok(InductorResult {
         p_core: x.p_core,
         p_winding: x.p_winding,
@@ -607,7 +756,7 @@ fn periodic_inductor_result(
         t_winding: w.t_winding,
         t_ref,
         iterations: w.iterations,
-        warnings: w.losses.warnings.clone(),
+        warnings,
     })
 }
 
@@ -743,6 +892,7 @@ fn analytic(project: &Project, components: &Library) -> Result<ProjectResult, Io
                             switching: 0.0,
                             reverse_recovery: l.switching,
                             t_j,
+                            t_j_max: None,
                         }
                     }
                 })
@@ -849,6 +999,7 @@ fn device_result(id: &str, is_diode: bool, l: &Losses, t_j: f64) -> DeviceResult
             switching: 0.0,
             reverse_recovery: l.switching,
             t_j,
+            t_j_max: None,
         }
     } else {
         switch_result(id, l, t_j)
@@ -999,6 +1150,7 @@ pub(crate) fn switch_result(id: &str, l: &Losses, t_j: f64) -> DeviceResult {
         switching: l.switching,
         reverse_recovery: 0.0,
         t_j,
+        t_j_max: None,
     }
 }
 
@@ -1681,6 +1833,7 @@ fn periodic(
                     switching: 0.0,
                     reverse_recovery: d.losses.switching,
                     t_j,
+                    t_j_max: None,
                 }
             } else {
                 switch_result(id, &d.losses, t_j)

@@ -176,6 +176,7 @@ fn coupled(
             switching: if d.is_diode { 0.0 } else { l.switching },
             reverse_recovery: if d.is_diode { l.switching } else { 0.0 },
             t_j: t,
+            t_j_max: None,
         })
         .collect();
     Ok((results, sink.map(|s| r.node_temperatures[s])))

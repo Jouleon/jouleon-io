@@ -635,7 +635,12 @@ impl Schematic {
     /// Reads a schematic file. Checks `format_version` (missing, not an integer, 0 or newer
     /// than [`SCHEMATIC_FORMAT_VERSION`] are errors) and the field types; unknown fields are
     /// ignored. Does not validate the circuit ([`Schematic::validate`]).
+    ///
+    /// A text longer than [`crate::MAX_FILE_BYTES`] is refused before parsing
+    /// ([`SchematicError::Json`] with the "file too large" text of [`crate::IoError::TooLarge`]).
     pub fn from_json(text: &str) -> Result<Self, SchematicError> {
+        crate::check_file_size(text.len() as u64)
+            .map_err(|e| SchematicError::Json(e.to_string()))?;
         let v: Value =
             serde_json::from_str(text).map_err(|e| SchematicError::Json(e.to_string()))?;
         let version = v
