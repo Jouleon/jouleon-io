@@ -80,8 +80,10 @@ pub use evaluate::{
     evaluate, evaluate_document, evaluate_document_with_waveforms,
     evaluate_document_with_waveforms_observed, evaluate_file, evaluate_file_with_waveforms,
     evaluate_file_with_waveforms_observed, evaluate_with, evaluate_with_waveforms,
-    evaluate_with_waveforms_observed, inductor_fit_range, inductor_params, loss_warning_message,
-    periodic_inputs, DeviceResult, Evaluation, InductorResult, PeriodicStats, ProjectResult,
+    evaluate_with_waveforms_observed, inductor_b_sat, inductor_b_sat_at, inductor_fit_range,
+    inductor_params, inductor_saturation_warnings, junction_limits, loss_warning_message,
+    part_t_j_max, periodic_inputs, DeviceResult, Evaluation, InductorResult, PeriodicStats,
+    ProjectResult,
 };
 pub use inductor::{
     AcFactor, CoreMaterial, Fem2dAcFactor, Fem2dWindingModel, Inductor, InductorDesign,

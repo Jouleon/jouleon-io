@@ -180,11 +180,16 @@ fn v7_round_trip_is_byte_stable() {
     builtin.id = embedded.id.clone();
     builtin.description = embedded.description.clone();
     builtin.source = embedded.source.clone();
+    // The stored v7 file predates T_j,max (v2.7.0): its copies state none.
+    assert_eq!(embedded.t_j_max, None);
+    builtin.t_j_max = None;
     assert_eq!(embedded, &builtin);
     let mut builtin_igbt = jouleon_library::find_igbt("example-igbt-1200v").unwrap();
     let embedded_igbt = &doc.components.igbts[0];
     builtin_igbt.id = embedded_igbt.id.clone();
     builtin_igbt.description = embedded_igbt.description.clone();
+    assert_eq!(embedded_igbt.t_j_max, None);
+    builtin_igbt.t_j_max = None;
     assert_eq!(embedded_igbt, &builtin_igbt);
 }
 
@@ -193,7 +198,17 @@ fn v7_with_embedded_part_gives_the_losses_of_the_builtin_part() {
     let doc = ProjectDocument::from_json(V7).unwrap();
     let v1 = Project::from_json(GOLDEN[0].1).unwrap();
     let a = evaluate_document(&doc).unwrap();
-    let b = evaluate(&v1).unwrap();
+    let mut b = evaluate(&v1).unwrap();
+    // Same losses and temperatures; only the limit differs: the stored v7 copy of the part
+    // predates T_j,max (v2.7.0) and states none, the built-in part 175 °C (far above T_j).
+    assert!(a.devices.iter().all(|d| d.t_j_max.is_none()));
+    assert!(b
+        .devices
+        .iter()
+        .all(|d| d.t_j_max == Some(175.0) && d.t_j < 175.0));
+    for d in &mut b.devices {
+        d.t_j_max = None;
+    }
     assert_eq!(a, b);
 }
 

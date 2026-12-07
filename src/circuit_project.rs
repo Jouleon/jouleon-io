@@ -115,6 +115,10 @@ pub struct CircuitDeviceResult {
     pub reverse_recovery: f64,
     /// Junction temperature in °C.
     pub t_j: f64,
+    /// Maximum junction temperature T_j,max in °C of the part (since v2.7.0); `None` when
+    /// the record states none. See [`CircuitProjectRun::warnings`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_j_max: Option<f64>,
 }
 
 impl CircuitDeviceResult {
@@ -141,6 +145,10 @@ pub struct CircuitProjectRun {
     pub t_sink: Option<f64>,
     /// Fixed-point iterations of the electro-thermal coupling (0 without coupling).
     pub thermal_iterations: usize,
+    /// Validity warnings (since v2.7.0): one `JunctionTemperatureAboveMaximum` per device
+    /// whose junction temperature exceeds its part's T_j,max, in device order. Text:
+    /// [`crate::loss_warning_message`].
+    pub warnings: Vec<jouleon_core::losses::LossWarning>,
 }
 
 impl CircuitProjectRun {
@@ -524,7 +532,16 @@ pub fn simulate_circuit_project(
             switching: sw,
             reverse_recovery: rr,
             t_j: r.t_j[k],
+            t_j_max: None,
         });
+    }
+    let (limits, warnings) = crate::junction_limits(
+        components,
+        results.iter().map(|d| (d.library_id.as_str(), d.t_j)),
+    )
+    .map_err(|e| CircuitRunError::Setup(e.to_string()))?;
+    for (d, m) in results.iter_mut().zip(limits) {
+        d.t_j_max = m;
     }
     let coupled = matches!(junction, CircuitJunction::Coupled(_));
     let t_ambient = match (&junction, coupled) {
@@ -546,6 +563,7 @@ pub fn simulate_circuit_project(
         t_ambient,
         t_sink,
         thermal_iterations: r.iterations,
+        warnings,
     })
 }
 

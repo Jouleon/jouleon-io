@@ -149,8 +149,13 @@ fn v5_files_migrate_and_v5_without_ripple_is_rejected() {
     let p = Project::from_json(V5_TABLE).unwrap();
     let r = evaluate(&p).unwrap();
     // Only fit-range warnings, plus exactly one DC-bias warning with B_dc = 0.45 T and
-    // ΔB = 0.09 T (module comment).
-    let mut dc_bias = 0;
+    // ΔB = 0.09 T (module comment), and (since v2.7.0) exactly one saturation warning: the peak
+    // B_dc + ΔB/2 = 0.495 T lies above B_sat of example-ferrite at the winding temperature
+    // (library table 0.49 T at 25 °C, 0.39 T at 100 °C, linear in between).
+    let t_w = r.inductor.as_ref().unwrap().t_winding;
+    assert!((25.0..=100.0).contains(&t_w), "{t_w}");
+    let b_sat_expected = 0.49 - 0.10 * (t_w - 25.0) / 75.0;
+    let (mut dc_bias, mut saturated) = (0, 0);
     for w in &r.warnings {
         match *w {
             LossWarning::OutsideSteinmetzFitRange { .. } => {}
@@ -159,10 +164,16 @@ fn v5_files_migrate_and_v5_without_ripple_is_rejected() {
                 assert!((b_dc - 0.45).abs() <= 1e-12 * 0.45, "{b_dc}");
                 assert!((delta_b - 0.09).abs() <= 1e-12 * 0.09, "{delta_b}");
             }
+            LossWarning::FluxDensityAboveSaturation { b_max, b_sat } => {
+                saturated += 1;
+                assert!((b_max - 0.495).abs() <= 1e-12 * 0.495, "{b_max}");
+                assert!((b_sat - b_sat_expected).abs() <= 1e-12, "{b_sat}");
+            }
             other => panic!("unexpected warning {other:?}"),
         }
     }
     assert_eq!(dc_bias, 1, "{:?}", r.warnings);
+    assert_eq!(saturated, 1, "{:?}", r.warnings);
     // A v5 buck point had a mandatory ripple and no inductance.
     let mut v: Value = serde_json::from_str(V6_L_FIT).unwrap();
     v["format_version"] = 5.into();
