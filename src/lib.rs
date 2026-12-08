@@ -5,10 +5,11 @@
 //! older versions are migrated on load, newer ones are rejected with a clear error.
 //!
 //! The schema of the 1.x format (version 7) is specified in `docs/project-format.md`; the
-//! current version ([`FORMAT_VERSION`] = 11) adds optional sections (8), the own-circuit
+//! current version ([`FORMAT_VERSION`] = 12) adds optional sections (8), the own-circuit
 //! study (9, [`Study::Circuit`], run by [`simulate_schematic`]), library parts in the
-//! schematic (10) and the v2.3.0 converter templates with a stored schematic on every
-//! template study (11, [`registry`]), and the migration history is in
+//! schematic (10), the v2.3.0 converter templates with a stored schematic on every
+//! template study (11, [`registry`]) and the transformer, core-material and lifetime keys
+//! (12, [`evaluate_transformer`]), and the migration history is in
 //! `crates/jouleon-io/SCHEMA.md`. This crate only stores data: it holds no
 //! physics and checks only structure (finite numbers, unique and resolvable ids), never
 //! physical validity, which `jouleon-core` checks when it calculates.
@@ -57,6 +58,7 @@ pub mod registry;
 mod resonant;
 pub mod schematic;
 pub mod spice;
+mod transformer;
 mod v1;
 mod v2;
 mod v3;
@@ -95,7 +97,7 @@ pub use magnetics::{
 };
 pub use mission::{
     evaluate_mission, evaluate_mission_observed, load_profile_csv, parse_load_profile_csv,
-    MissionEvaluation, ProfileInterpolation, ProjectLoadProfile,
+    MissionEvaluation, ProfileInterpolation, ProjectLoadProfile, INDUCTOR_DEVICE,
 };
 pub use optimizer::{
     evaluate_point, optimize, optimize_observed, sweep, OptimizerConstraints, OptimizerMethod,
@@ -109,6 +111,7 @@ pub use registry::{
     template_value, template_values, templates, TemplateChoice, TemplateGroup, TemplateInfo,
     TemplateParameter, TemplateRole, TemplateTopology,
 };
+pub use transformer::{evaluate_transformer, example_transformer, ProjectTransformer};
 
 use jouleon_core::thermal::{Cauer, Foster};
 use jouleon_core::topology::{
@@ -122,7 +125,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Current project format version, written by [`ProjectFile::to_json`] and [`Project::to_json`].
-pub const FORMAT_VERSION: u32 = 11;
+pub const FORMAT_VERSION: u32 = 12;
 
 /// Oldest project format version that [`Project::from_json`] can still open (and migrate).
 pub const OLDEST_SUPPORTED_VERSION: u32 = 1;
@@ -150,7 +153,7 @@ pub fn check_file_size(bytes: u64) -> Result<(), IoError> {
     }
 }
 
-/// A Jouleon project (format version 11): parts, thermal setup, study, simulation settings and
+/// A Jouleon project (format version 12): parts, thermal setup, study, simulation settings and
 /// the optional load profile and optimizer settings.
 ///
 /// The format version is not a field: it is written by [`Project::to_json`] and checked by
@@ -181,6 +184,10 @@ pub struct Project {
     /// Optimizer settings ([`optimize`]), since format version 8; `None`: no optimizer run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub optimizer: Option<OptimizerSettings>,
+    /// Multi-winding transformer design ([`evaluate_transformer`]), since format version 12;
+    /// `None`: no transformer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transformer: Option<ProjectTransformer>,
 }
 
 /// Unit system marker of a project file.
@@ -799,6 +806,8 @@ pub(crate) fn write_json(
         load_profile: &'a Option<ProjectLoadProfile>,
         #[serde(skip_serializing_if = "Option::is_none")]
         optimizer: &'a Option<OptimizerSettings>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        transformer: &'a Option<ProjectTransformer>,
         #[serde(skip_serializing_if = "Library::is_empty")]
         components: &'a Library,
     }
@@ -812,8 +821,41 @@ pub(crate) fn write_json(
         simulation,
         load_profile: &project.load_profile,
         optimizer: &project.optimizer,
+        transformer: &project.transformer,
         components,
     })?)
+}
+
+/// The first version-12 feature the project uses, for messages; `None` if it uses none.
+fn v12_feature(p: &Project) -> Option<&'static str> {
+    if p.transformer.is_some() {
+        return Some("\"transformer\" section");
+    }
+    if let Some(l) = &p.load_profile {
+        if l.rainflow_hysteresis.is_some() || l.lifetime.is_some() {
+            return Some("load_profile.rainflow_hysteresis / lifetime");
+        }
+    }
+    if let Study::Buck {
+        inductor: Some(l), ..
+    } = &p.study
+    {
+        if l.thermal.c_th.is_some()
+            || matches!(
+                l.core,
+                CoreMaterial::Steinmetz {
+                    steinmetz_t: Some(_),
+                    ..
+                }
+            )
+            || l.design
+                .as_ref()
+                .is_some_and(|d| d.mu_bias.is_some() || d.steinmetz_t.is_some())
+        {
+            return Some("study.inductor core-material or c_th keys");
+        }
+    }
+    None
 }
 
 /// The first version-11 feature the project uses, for messages; `None` if it uses none.
@@ -956,9 +998,20 @@ pub(crate) fn read_document(s: &str) -> Result<(Project, Library), IoError> {
         // `sweep` (migration v9 → v10: nothing but the version).
         // Version 11 adds the v2.3.0 template studies and `study.schematic` on every
         // template study (migration v10 → v11: nothing but the version).
-        9..=11 => serde_json::from_value::<Project>(value)?,
+        // Version 12 adds the `transformer` section, the core-material keys of the inductor
+        // (`steinmetz_t`, `design.mu_bias`), `thermal.c_th` of the inductor and the lifetime
+        // keys of the load profile (migration v11 → v12: nothing but the version).
+        9..=12 => serde_json::from_value::<Project>(value)?,
         v => return Err(IoError::UnsupportedVersion(v)),
     };
+    if version < 12 {
+        if let Some(what) = v12_feature(&project) {
+            return Err(IoError::Invalid(format!(
+                "format version {version} has no {what} (added in version 12); set \
+                 format_version to 12 to keep it"
+            )));
+        }
+    }
     if version < 11 {
         if let Some(what) = v11_feature(&project) {
             return Err(IoError::Invalid(format!(
@@ -1050,6 +1103,9 @@ impl Project {
         }
         if let Some(o) = &self.optimizer {
             o.validate()?;
+        }
+        if let Some(t) = &self.transformer {
+            t.validate()?;
         }
         if let Study::Buck {
             inductor: Some(l), ..
@@ -1355,6 +1411,7 @@ mod tests {
             simulation: Simulation::default(),
             load_profile: None,
             optimizer: None,
+            transformer: None,
         }
     }
 
@@ -1362,7 +1419,7 @@ mod tests {
     fn round_trip_is_lossless() {
         let p = full_project();
         let s = p.to_json().unwrap();
-        assert!(s.trim_start().starts_with("{\n  \"format_version\": 11,"));
+        assert!(s.trim_start().starts_with("{\n  \"format_version\": 12,"));
         let q = Project::from_json(&s).unwrap();
         assert_eq!(q, p);
         // Writing again gives the identical text.
@@ -1397,9 +1454,9 @@ mod tests {
 
     #[test]
     fn newer_version_is_rejected_with_clear_message() {
-        let s = edit(|v| v["format_version"] = 12.into());
+        let s = edit(|v| v["format_version"] = 13.into());
         let e = Project::from_json(&s).unwrap_err();
-        assert!(matches!(e, IoError::UnsupportedVersion(12)));
+        assert!(matches!(e, IoError::UnsupportedVersion(13)));
         assert!(e.is_newer_version());
         assert!(e.to_string().contains("newer"), "{e}");
         assert!(e.to_string().contains("update Jouleon"), "{e}");

@@ -11,14 +11,20 @@
 //! `HalfBridgeOperatingPoint::losses`, `B6OperatingPoint::igbt_losses` / `diode_losses`).
 //! Every formula lives in `jouleon-core`; this module only maps data.
 //!
-//! The mission covers the semiconductors. A buck inductor is not part of the junction thermal
-//! network (its thermal path is one-way in mode 1 as well) and is not evaluated here.
+//! The mission covers the semiconductors and, since v2.10.0, the buck inductor: it is a
+//! one-node model attached to the network (`jouleon_core::mission::AttachedThermal`, R_th and
+//! the heat capacity `thermal.c_th` to ambient or to the heat-sink node, one-way as in mode 1)
+//! whose loss is `BuckOperatingPoint::inductor_losses` at its temperature. With
+//! `load_profile.lifetime` the semiconductors' rainflow cycles give a Miner damage
+//! (`jouleon_core::mission::mission_lifetime`).
 
 use jouleon_core::circuit::Control;
+use jouleon_core::losses::InductorParams;
 use jouleon_core::losses::{DiodeParams, IgbtParams, Losses, MosfetParams};
 use jouleon_core::mission::{
-    simulate_mission_observed, Ambient, Interpolation, LoadProfile, MissionOptions,
-    MissionProgress, MissionResult,
+    mission_lifetime, simulate_mission_attached, Ambient, AttachedReference, AttachedThermal,
+    Interpolation, LifetimeModel, LifetimeResult, LoadProfile, MissionOptions, MissionProgress,
+    MissionResult,
 };
 use jouleon_core::thermal::{Foster, ThermalNetwork, ThermalScheme, ThermalTransient};
 use jouleon_core::topology::BoostRectifier;
@@ -30,7 +36,8 @@ use crate::evaluate::{
     two_device_thermal, FullBridgeParts, FullBridgeThermal, MosfetThermal,
 };
 use crate::{
-    set_parameter, IoError, Project, ProjectDocument, ProjectParameter, Study, ThermalSetup,
+    set_parameter, IoError, Project, ProjectDocument, ProjectParameter, Study, ThermalReference,
+    ThermalSetup,
 };
 
 /// How a [`ProjectLoadProfile`] is evaluated between its rows
@@ -89,6 +96,14 @@ pub struct ProjectLoadProfile {
     /// Record every n-th step (≥ 1); absent: every step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record_every: Option<u32>,
+    /// Range threshold of the rainflow hysteresis filter in K (finite, ≥ 0; since format
+    /// version 12); absent: no filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rainflow_hysteresis: Option<f64>,
+    /// Power-cycling lifetime model on the rainflow cycles of the semiconductors (since format
+    /// version 12; `jouleon_core::mission::LifetimeModel`, SI units); absent: no lifetime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifetime: Option<LifetimeModel>,
 }
 
 impl ProjectLoadProfile {
@@ -126,7 +141,11 @@ impl ProjectLoadProfile {
                 return bad(format!("values[{i}][{c}] = {v} is not a finite number"));
             }
         }
-        for (name, x) in [("h_max", self.h_max), ("c_sink", self.c_sink)] {
+        for (name, x) in [
+            ("h_max", self.h_max),
+            ("c_sink", self.c_sink),
+            ("rainflow_hysteresis", self.rainflow_hysteresis),
+        ] {
             if let Some(x) = x {
                 if !x.is_finite() {
                     return bad(format!("{name} = {x} is not a finite number"));
@@ -164,6 +183,7 @@ impl ProjectLoadProfile {
             h_max: self.h_max.unwrap_or(d.h_max),
             t_ambient: ambient.map_or(Ambient::Constant(t_ambient), Ambient::Channel),
             record_every: self.record_every.map_or(d.record_every, |n| n as usize),
+            rainflow_hysteresis: self.rainflow_hysteresis.unwrap_or(0.0),
             ..d
         }
     }
@@ -312,6 +332,8 @@ pub fn parse_load_profile_csv(text: &str) -> Result<ProjectLoadProfile, IoError>
         h_max: None,
         c_sink: None,
         record_every: None,
+        rainflow_hysteresis: None,
+        lifetime: None,
     };
     p.validate()?;
     Ok(p)
@@ -345,6 +367,11 @@ pub struct MissionEvaluation {
     /// The core's mission result (junction temperatures in °C, losses in W, energies in J,
     /// rainflow cycles; series indexed like `devices`).
     pub result: MissionResult,
+    /// Lifetime per entry of `devices` (Miner damage over the mission,
+    /// `jouleon_core::mission::mission_lifetime`) when `load_profile.lifetime` is set: a result
+    /// for every semiconductor, `None` for the inductor. Empty without a lifetime model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lifetime: Vec<Option<LifetimeResult>>,
 }
 
 /// Device parameters of the loss function.
@@ -564,20 +591,100 @@ pub fn evaluate_mission_observed(
         }
         Study::Circuit { .. } => return Err(crate::evaluate::circuit_unsupported()),
     };
+    // The buck inductor as an attached one-node model (one-way, as in mode 1).
+    let n_main = ids.len();
+    let mut ids = ids;
+    let (inductor, attached) = match &project.study {
+        Study::Buck {
+            inductor: Some(l), ..
+        } => {
+            let reference = match (l.thermal.reference, &project.thermal) {
+                (ThermalReference::Ambient, _) => AttachedReference::Ambient,
+                // Node numbering of `SharedHeatsink::transient_network`: the sink is node 2n.
+                (ThermalReference::Heatsink, ThermalSetup::SharedHeatsink { .. }) => {
+                    AttachedReference::Node(2 * n_main)
+                }
+                (ThermalReference::Heatsink, ThermalSetup::PerDevice { .. }) => {
+                    return Err(IoError::Invalid(
+                        "study.inductor.thermal.reference = heatsink needs a shared_heatsink \
+                         thermal setup"
+                            .into(),
+                    ))
+                }
+            };
+            ids.push(INDUCTOR_DEVICE.to_string());
+            (
+                Some(crate::evaluate::inductor_params(l)?),
+                vec![AttachedThermal {
+                    r_th: l.thermal.r_th,
+                    c_th: l.thermal.c_th.unwrap_or(0.0),
+                    reference,
+                }],
+            )
+        }
+        _ => (None, Vec::new()),
+    };
     let channels = spec.channels.clone();
     let loss_fn = |_t: f64, op: &[f64], t_j: &[f64]| -> jouleon_core::Result<Vec<f64>> {
         for (&ch, &x) in channels.iter().zip(op) {
             set_parameter(&mut work, ch, x).map_err(to_core_error)?;
         }
-        step_losses(&work, &devices, t_j).map_err(to_core_error)
+        let mut p = step_losses(&work, &devices, &t_j[..n_main]).map_err(to_core_error)?;
+        if let Some(params) = &inductor {
+            p.push(inductor_step_loss(&work, params, t_j[n_main]).map_err(to_core_error)?);
+        }
+        Ok(p)
     };
     let options = spec.mission_options(t_ambient);
-    let result = simulate_mission_observed(&profile, &mut thermal, loss_fn, &options, observer)
-        .map_err(calc)?;
+    let result = simulate_mission_attached(
+        &profile,
+        &mut thermal,
+        &attached,
+        loss_fn,
+        &options,
+        observer,
+    )
+    .map_err(calc)?;
+    let lifetime = match &spec.lifetime {
+        Some(model) => {
+            let sources: Vec<usize> = (0..n_main).collect();
+            let mut l: Vec<Option<LifetimeResult>> =
+                mission_lifetime(model, &result, &sources, profile.duration())
+                    .map_err(calc)?
+                    .into_iter()
+                    .map(Some)
+                    .collect();
+            l.resize(ids.len(), None);
+            l
+        }
+        None => Vec::new(),
+    };
     Ok(MissionEvaluation {
         devices: ids,
         result,
+        lifetime,
     })
+}
+
+/// Device name of the buck inductor in [`MissionEvaluation::devices`].
+pub const INDUCTOR_DEVICE: &str = "inductor";
+
+/// Inductor loss in W of the buck study of `project` at the winding temperature `t` in °C
+/// (`BuckOperatingPoint::inductor_losses` of the core, with the step's operating point).
+fn inductor_step_loss(project: &Project, params: &InductorParams, t: f64) -> Result<f64, IoError> {
+    let Study::Buck {
+        operating_point, ..
+    } = &project.study
+    else {
+        return Err(IoError::Invalid(
+            "the study changed its topology during the mission".into(),
+        ));
+    };
+    Ok(operating_point
+        .operating_point()?
+        .inductor_losses(params, t)
+        .map_err(IoError::Calculation)?
+        .total())
 }
 
 /// The core error inside an [`IoError`] (or an `InvalidParameter` with its text).

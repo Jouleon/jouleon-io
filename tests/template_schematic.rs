@@ -376,7 +376,7 @@ fn example_projects_carry_a_current_schematic() {
             std::fs::read_to_string(&path).unwrap(),
             "{name:?}: app asset"
         );
-        assert!(fresh.contains("\"format_version\": 11"), "{name:?}");
+        assert!(fresh.contains("\"format_version\": 12"), "{name:?}");
         assert!(doc.project.study.template_schematic().is_some(), "{name:?}");
         n += 1;
     }

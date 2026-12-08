@@ -64,7 +64,7 @@ pub fn magnetics_design_inputs(project: &Project) -> Result<MagneticsDesignInput
                     "study.inductor.core.material: unknown magnetic material \"{material}\""
                 ))
             })?;
-            let base = DesignMaterial {
+            DesignMaterial {
                 mu_r: design
                     .mu_r
                     .or(m.mu_r)
@@ -77,16 +77,25 @@ pub fn magnetics_design_inputs(project: &Project) -> Result<MagneticsDesignInput
                 steinmetz: m
                     .steinmetz_params()
                     .map_err(|e| IoError::Invalid(format!("library: {e}")))?,
-            };
-            base
+                mu_bias: design.mu_bias.clone().or(m.mu_bias),
+                steinmetz_t: design.steinmetz_t.or(m.steinmetz_t),
+                bias_loss: m.bias_loss,
+            }
         }
-        CoreMaterial::Steinmetz { steinmetz, .. } => DesignMaterial {
+        CoreMaterial::Steinmetz {
+            steinmetz,
+            steinmetz_t,
+            ..
+        } => DesignMaterial {
             mu_r: design.mu_r.ok_or_else(|| missing("mu_r", "inline"))?,
             b_sat: design
                 .b_sat
                 .clone()
                 .ok_or_else(|| missing("b_sat", "inline"))?,
             steinmetz: *steinmetz,
+            mu_bias: design.mu_bias.clone(),
+            steinmetz_t: design.steinmetz_t.or(*steinmetz_t),
+            bias_loss: None,
         },
     };
     let ac_factor = match &inductor.winding.ac_factor {
@@ -237,6 +246,11 @@ pub fn design_warning_message(w: &jouleon_core::losses::DesignWarning) -> String
         DesignWarning::Loss { warning } => crate::loss_warning_message(warning),
         DesignWarning::BsatOutsideTable { t, t_min, t_max } => format!(
             "core temperature {t:.1} °C is outside the B_sat(T) table of the material              ({t_min} … {t_max} °C); B_sat is held at the end value"
+        ),
+        DesignWarning::PermeabilityDrop { ratio } => format!(
+            "the permeability at the peak current has dropped to {:.0} % of its initial value; \
+             the inductance is far below L(0)",
+            100.0 * ratio
         ),
         DesignWarning::TemperatureRiseAboveModelRange {
             delta_t,

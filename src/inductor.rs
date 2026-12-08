@@ -7,7 +7,8 @@
 //! temperature formula lives in `jouleon-core` / `jouleon-fem2d`.
 
 use jouleon_core::losses::{
-    AcFactorTable, BsatPoint, Conductor, DowellWinding, SteinmetzFitRange, SteinmetzParams,
+    AcFactorTable, BsatPoint, Conductor, DowellWinding, PermeabilityBias, SteinmetzFitRange,
+    SteinmetzParams, SteinmetzTemperature,
 };
 use serde::{Deserialize, Serialize};
 
@@ -81,6 +82,14 @@ pub struct InductorDesign {
     /// material's table, required for an inline Steinmetz material.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub b_sat: Option<Vec<BsatPoint>>,
+    /// Permeability roll-off with the DC field strength (since format version 12; H in A/m,
+    /// `jouleon_core::losses::PermeabilityBias`); overrides the library material's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mu_bias: Option<PermeabilityBias>,
+    /// Core-loss temperature factor (since format version 12; T in °C); overrides the
+    /// material's, for the design and the mode-1 loss balance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steinmetz_t: Option<SteinmetzTemperature>,
 }
 
 impl InductorDesign {
@@ -125,6 +134,24 @@ impl InductorDesign {
             numbers.push((format!("b_sat[{k}].t"), p.t));
             numbers.push((format!("b_sat[{k}].b_sat"), p.b_sat));
         }
+        if let Some(st) = &self.steinmetz_t {
+            numbers.push(("steinmetz_t.ct0".into(), st.ct0));
+            numbers.push(("steinmetz_t.ct1".into(), st.ct1));
+            numbers.push(("steinmetz_t.ct2".into(), st.ct2));
+        }
+        match &self.mu_bias {
+            Some(PermeabilityBias::Rolloff { h_half, exponent }) => {
+                numbers.push(("mu_bias.h_half".into(), *h_half));
+                numbers.push(("mu_bias.exponent".into(), *exponent));
+            }
+            Some(PermeabilityBias::Table { h, ratio }) => {
+                for (k, (x, r)) in h.iter().zip(ratio).enumerate() {
+                    numbers.push((format!("mu_bias.h[{k}]"), *x));
+                    numbers.push((format!("mu_bias.ratio[{k}]"), *r));
+                }
+            }
+            None => {}
+        }
         match numbers.iter().find(|(_, x)| !x.is_finite()) {
             Some((name, x)) => bad(format!("{name} = {x} is not a finite number")),
             None => Ok(()),
@@ -147,6 +174,10 @@ pub enum CoreMaterial {
         /// computed and a warning is returned.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fit_range: Option<SteinmetzFitRange>,
+        /// Core-loss temperature factor c_T(T) = ct0 − ct1·T + ct2·T² (since format version
+        /// 12; T in °C, `jouleon_core::losses::SteinmetzTemperature`); absent: c_T = 1.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        steinmetz_t: Option<SteinmetzTemperature>,
     },
     /// A material of the built-in `jouleon-library` (e.g. `"example-ferrite"`), resolved with
     /// `jouleon_library::find_magnetic_material` when evaluating.
@@ -238,6 +269,10 @@ pub struct InductorThermal {
     /// The reference node; absent means [`ThermalReference::Ambient`].
     #[serde(default)]
     pub reference: ThermalReference,
+    /// Heat capacity of the inductor in J/K (finite, ≥ 0; since format version 12), used by
+    /// the thermal long-term simulation (mode 4); absent: 0 (follows its loss instantly).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub c_th: Option<f64>,
 }
 
 /// Reference node of an [`InductorThermal`].
@@ -282,7 +317,13 @@ impl Inductor {
             CoreMaterial::Steinmetz {
                 steinmetz: s,
                 fit_range,
+                steinmetz_t,
             } => {
+                if let Some(st) = steinmetz_t {
+                    finite("core.steinmetz_t.ct0", st.ct0)?;
+                    finite("core.steinmetz_t.ct1", st.ct1)?;
+                    finite("core.steinmetz_t.ct2", st.ct2)?;
+                }
                 finite("core.k", s.k)?;
                 finite("core.alpha", s.alpha)?;
                 finite("core.beta", s.beta)?;
@@ -350,6 +391,9 @@ impl Inductor {
         }
         if let Some(d) = &self.design {
             d.validate()?;
+        }
+        if let Some(c) = self.thermal.c_th {
+            finite("thermal.c_th", c)?;
         }
         finite("thermal.r_th", self.thermal.r_th)
     }

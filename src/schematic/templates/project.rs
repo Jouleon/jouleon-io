@@ -179,6 +179,7 @@ impl Project {
             simulation: Simulation::default(),
             load_profile: None,
             optimizer: None,
+            transformer: None,
         })
     }
 }

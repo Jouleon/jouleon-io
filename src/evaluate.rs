@@ -519,17 +519,30 @@ pub(crate) fn run(
 /// [`IoError::Invalid`] for an unknown or invalid library material, [`IoError::Calculation`]
 /// for errors of the field-solver template or sweep.
 pub fn inductor_params(inductor: &Inductor) -> Result<InductorParams, IoError> {
-    let core = match &inductor.core {
-        CoreMaterial::Steinmetz { steinmetz, .. } => *steinmetz,
-        CoreMaterial::Library { material } => jouleon_library::find_magnetic_material(material)
-            .ok_or_else(|| {
+    let (core, material_t) = match &inductor.core {
+        CoreMaterial::Steinmetz {
+            steinmetz,
+            steinmetz_t,
+            ..
+        } => (*steinmetz, *steinmetz_t),
+        CoreMaterial::Library { material } => {
+            let m = jouleon_library::find_magnetic_material(material).ok_or_else(|| {
                 invalid(format!(
                     "study.inductor.core: unknown library material \"{material}\""
                 ))
-            })?
-            .steinmetz_params()
-            .map_err(|e| invalid(format!("library: {e}")))?,
+            })?;
+            (
+                m.steinmetz_params()
+                    .map_err(|e| invalid(format!("library: {e}")))?,
+                m.steinmetz_t,
+            )
+        }
     };
+    let steinmetz_t = inductor
+        .design
+        .as_ref()
+        .and_then(|d| d.steinmetz_t)
+        .or(material_t);
     let ac_factor = match &inductor.winding.ac_factor {
         AcFactor::None => AcResistanceFactor::None,
         AcFactor::Table(t) => AcResistanceFactor::Table(t.clone()),
@@ -571,6 +584,7 @@ pub fn inductor_params(inductor: &Inductor) -> Result<InductorParams, IoError> {
             alpha_t: inductor.winding.alpha_t.unwrap_or(COPPER_TC),
             ac_factor,
         },
+        steinmetz_t,
     })
 }
 

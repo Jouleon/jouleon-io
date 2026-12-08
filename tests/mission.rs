@@ -13,16 +13,17 @@
 //!   = 0.25·401.333·0.004 + 2e5·(60e-6·18 + 40e-6·22)/50·48/50 = 0.401333 + 7.5264 W,
 //!   P_LS = 0.75·401.333·0.004 = 1.204 W (soft switched).
 
-use jouleon_core::mission::Ambient;
+use jouleon_core::mission::{Ambient, LifetimeModel};
 use jouleon_io::{
     evaluate_document, evaluate_mission, IoError, ProfileInterpolation, ProjectDocument,
-    ProjectLoadProfile, ProjectParameter,
+    ProjectLoadProfile, ProjectParameter, INDUCTOR_DEVICE,
 };
 use serde_json::{json, Value};
 
 const V8: &str = include_str!("golden/v8.jouleon");
 const V2_SHARED: &str = include_str!("data/v2_buck_shared_heatsink.jouleon");
 const V3_B6: &str = include_str!("data/v3_b6_shared_heatsink.jouleon");
+const BUCK_INDUCTOR: &str = include_str!("../../../examples/projects/buck-inductor.jouleon");
 const DRIVE_CYCLE: &str = include_str!("../../../examples/projects/buck-drive-cycle.jouleon");
 
 /// Reference case `topology/buck-48v-12v-20a-si` junction temperatures in °C.
@@ -39,6 +40,8 @@ fn constant_profile(i_out: f64, duration: f64, h_max: f64) -> ProjectLoadProfile
         h_max: Some(h_max),
         c_sink: None,
         record_every: Some(10),
+        rainflow_hysteresis: None,
+        lifetime: None,
     }
 }
 
@@ -165,6 +168,8 @@ fn ambient_channel_follows_the_profile() {
         h_max: Some(1e-3),
         c_sink: None,
         record_every: None,
+        rainflow_hysteresis: None,
+        lifetime: None,
     });
     let opts = doc
         .project
@@ -225,4 +230,95 @@ fn bad_missions_are_errors() {
     p.values = vec![vec![60.0], vec![60.0]];
     d.project.load_profile = Some(p);
     assert!(evaluate_mission(&d).is_err());
+}
+
+#[test]
+fn lesit_damage_of_a_repeated_step_is_one_full_cycle_by_hand() {
+    // Same setup as the step response: T_j rises monotonically from 40 °C to
+    // T_end = 40 + R·P·(1 − e^(−5)). A single pass is one half cycle, but the life assumes
+    // the mission repeats (back to 40 °C at every restart), so each pass adds one full
+    // cycle with ΔT = T_end − 40 and T_m = (40 + T_end)/2. LESIT by hand (Held et al. 1997):
+    // N_f = A·ΔT^α·exp(E_a/(k_B·(T_m + 273.15))), D = 1/N_f per pass.
+    let mut v: Value = serde_json::from_str(V8).unwrap();
+    v["components"]["parts"][0]["electrical"]["r_ds_on_tc"] = 0.0.into();
+    for d in v["thermal"]["devices"].as_array_mut().unwrap() {
+        d["r_case_ambient"] = 0.0.into();
+        d["junction_case"] = json!({ "type": "foster", "elements": [{ "r": 1.0, "tau": 0.1 }] });
+    }
+    let mut doc = ProjectDocument::from_json(&v.to_string()).unwrap();
+    let mut profile = constant_profile(20.0, 0.5, 1e-3);
+    profile.lifetime = Some(LifetimeModel::Lesit {
+        a: 302_500.0,
+        alpha: -5.039,
+        e_a: 9.89e-20,
+    });
+    doc.project.load_profile = Some(profile);
+    let m = evaluate_mission(&doc).unwrap();
+    assert_eq!(m.lifetime.len(), 2);
+    let p_hs = 0.25 * (400.0 + 16.0 / 12.0) * 0.004 + 7.5264;
+    let p_ls = 0.75 * (400.0 + 16.0 / 12.0) * 0.004;
+    let k_b = 1.380_649e-23;
+    for (k, p) in [(0, p_hs), (1, p_ls)] {
+        let range = p * (1.0 - (-5.0_f64).exp());
+        let mean = 40.0 + 0.5 * range;
+        let n_f = 302_500.0 * range.powf(-5.039) * (9.89e-20 / (k_b * (mean + 273.15))).exp();
+        let want = 1.0 / n_f;
+        let l = m.lifetime[k].expect("semiconductor has a lifetime");
+        assert!(
+            (l.damage - want).abs() <= 1e-6 * want,
+            "{k}: {} vs {want}",
+            l.damage
+        );
+        assert_eq!(l.cycles, 1.0);
+        // The single-pass count stays the half cycle.
+        assert_eq!(m.result.cycles[k].iter().map(|c| c.count).sum::<f64>(), 0.5);
+        // Life = mission duration / damage.
+        assert!((l.life.unwrap() - 0.5 / want).abs() <= 1e-6 * 0.5 / want);
+    }
+}
+
+#[test]
+fn buck_inductor_is_an_attached_rc_node_that_ends_at_the_mode_1_temperature() {
+    // Consistency test (not an independent oracle: the exact RC update is verified against
+    // the closed form in jouleon-core `mission::verification::attached_node_rc_step_is_exact`).
+    // r_th = 15 K/W to ambient, c_th = 0.1 J/K: τ = 1.5 s; 20 s > 13 τ, so the residual of
+    // the rise is e^(−13) ≈ 2e-6 of it (< 1e-4 K here). The end temperature must equal the
+    // mode-1 fixed point of the project (`evaluate_document`, a separate code path);
+    // tolerance 0.05 K covers the residual plus the fixed-point tolerance of both paths.
+    // With a heat capacity the temperature starts at ambient and rises monotonically.
+    let mut v: Value = serde_json::from_str(BUCK_INDUCTOR).unwrap();
+    v["study"]["inductor"]["thermal"]["c_th"] = 0.1.into();
+    let i_out = v["study"]["operating_point"]["i_out"].as_f64().unwrap();
+    let mut doc = ProjectDocument::from_json(&v.to_string()).unwrap();
+    let steady = evaluate_document(&doc).unwrap();
+    let t_l = steady.inductor.as_ref().unwrap().t_winding;
+    let t_amb = steady.inductor.as_ref().unwrap().t_ref;
+    doc.project.load_profile = Some(constant_profile(i_out, 20.0, 1e-2));
+    let m = evaluate_mission(&doc).unwrap();
+    let k = m.devices.iter().position(|d| d == INDUCTOR_DEVICE).unwrap();
+    assert_eq!(k, m.devices.len() - 1);
+    let t = &m.result.t_j[k];
+    assert_eq!(t[0], t_amb);
+    assert!(t.windows(2).all(|w| w[1] >= w[0] - 1e-12));
+    assert!((last(t) - t_l).abs() < 0.05, "{} vs {t_l}", last(t));
+    // After one τ the rise is near 1 − 1/e = 0.632 of the final rise. The winding loss grows
+    // with the copper temperature (α = 0.00393 1/K over a rise of a few tens of K: up to
+    // ~10 % of the loss), so the curve is not a pure exponential: 0.1 absolute.
+    let s = m.result.time.iter().position(|&x| x >= 1.5).unwrap();
+    let frac = (t[s] - t_amb) / (t_l - t_amb);
+    assert!((frac - (1.0 - (-1.0_f64).exp())).abs() < 0.1, "{frac}");
+
+    // Quasi-static (no heat capacity): one fixed-point step per time step, converged long
+    // before the end of 1 s (100 steps).
+    v["study"]["inductor"]["thermal"]
+        .as_object_mut()
+        .unwrap()
+        .remove("c_th");
+    let mut doc = ProjectDocument::from_json(&v.to_string()).unwrap();
+    doc.project.load_profile = Some(constant_profile(i_out, 1.0, 1e-2));
+    let m = evaluate_mission(&doc).unwrap();
+    let t = &m.result.t_j[m.devices.len() - 1];
+    assert!((last(t) - t_l).abs() < 0.05, "{} vs {t_l}", last(t));
+    // No lifetime model: no lifetime results.
+    assert!(m.lifetime.is_empty());
 }

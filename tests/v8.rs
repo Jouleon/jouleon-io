@@ -39,13 +39,13 @@ const DESIGN: &str = EXAMPLES[2].1;
 
 #[test]
 fn version_7_files_open_unchanged_and_v8_round_trips_byte_identically() {
-    assert_eq!(FORMAT_VERSION, 11);
+    assert_eq!(FORMAT_VERSION, 12);
     // v7 → v8 → v9 changes only the version number.
     let doc = ProjectDocument::from_json(V7).unwrap();
     let s = doc.to_json().unwrap();
     assert_eq!(
         s,
-        V7.replacen("\"format_version\": 7,", "\"format_version\": 11,", 1)
+        V7.replacen("\"format_version\": 7,", "\"format_version\": 12,", 1)
     );
     assert!(doc.project.load_profile.is_none() && doc.project.optimizer.is_none());
     // 8 → write (as version 9, v8 → v9 changes only the version) → read → write is
@@ -53,7 +53,7 @@ fn version_7_files_open_unchanged_and_v8_round_trips_byte_identically() {
     for (name, text) in [("golden/v8", V8)].into_iter().chain(EXAMPLES) {
         let doc = ProjectDocument::from_json(text).unwrap_or_else(|e| panic!("{name}: {e}"));
         let s = doc.to_json().unwrap();
-        let as_v9 = text.replacen("\"format_version\": 8,", "\"format_version\": 11,", 1);
+        let as_v9 = text.replacen("\"format_version\": 8,", "\"format_version\": 12,", 1);
         assert_eq!(s, as_v9, "{name}");
         assert_eq!(ProjectDocument::from_json(&s).unwrap(), doc, "{name}");
     }

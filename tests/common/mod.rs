@@ -61,6 +61,7 @@ pub fn buck() -> Project {
         simulation: jouleon_io::Simulation::default(),
         load_profile: None,
         optimizer: None,
+        transformer: None,
     }
 }
 
@@ -89,6 +90,7 @@ pub fn half_bridge() -> Project {
         simulation: jouleon_io::Simulation::default(),
         load_profile: None,
         optimizer: None,
+        transformer: None,
     }
 }
 
@@ -143,6 +145,7 @@ pub fn b6() -> Project {
         simulation: jouleon_io::Simulation::default(),
         load_profile: None,
         optimizer: None,
+        transformer: None,
     }
 }
 

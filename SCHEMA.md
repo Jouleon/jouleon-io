@@ -1,6 +1,6 @@
 # `.jouleon` project file schema
 
-The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, and version 11 the v2.3.0 converter templates with a stored schematic, below), every field with units and the compatibility promise:
+The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, and version 12 the v2.10.0 transformer and lifetime keys, below), every field with units and the compatibility promise:
 [`docs/project-format.md`](../../docs/project-format.md). This file is the development
 history of each version.
 
@@ -23,7 +23,52 @@ Rules for every version:
   `jouleon-library`; since version 7 a project may embed further component records (with
   their provenance) in `components`.
 
-## Version 11 (current, Jouleon 2.3)
+## Version 12 (current, Jouleon 2.10)
+
+Version 12 is version 11 plus magnetics and lifetime keys (milestone v2.10.0, #282–#284). All
+new keys are optional; a file of version 1 to 11 that uses one is `IoError::Invalid` ("… added
+in version 12; set format_version to 12 to keep it"). Field list:
+[`docs/project-format.md`](../../docs/project-format.md#version-12-additions-jouleon-210).
+
+```jsonc
+"transformer": {                  // optional top-level section (src/transformer.rs)
+  "core": "example-ee-core", "material": "example-ferrite",
+  "gap": 0.0, "fringing": false,  // m
+  "windings": [ { "turns": 8, "conductor": { "type": "round", "d": 1e-3 },
+                  "rho_20": 1.72e-8, "alpha_t": 0.00393, "current_ratio": 1.0 }, … ],
+  "sections": [ { "winding": 0, "turns": 8, "layers": 1, "insulation": 1e-4 }, … ],
+  "excitation": { "type": "rectangular", "f": 1e5, "v": 48.0, "i": 5.0, "duty": 0.8 },
+  "overrides": { "ac_factor": [null, …], "l_leak": null },
+  "t_ambient": 40.0,              // optional, °C (default: thermal.t_ambient)
+  "steinmetz_t": { "ct0": 2.0, "ct1": 0.02, "ct2": 1e-4 }   // optional
+},
+"load_profile": { …, "rainflow_hysteresis": 2.0,            // K, optional
+                  "lifetime": { "model": "lesit", "a": 302500.0, "alpha": -5.039, "e_a": 9.89e-20 } },
+"study": { "type": "buck", "inductor": {
+  "core": { "type": "steinmetz", …, "steinmetz_t": { … } },  // optional
+  "design": { …, "mu_bias": { "type": "rolloff", "h_half": 8000.0, "exponent": 2.0 },
+              "steinmetz_t": { … } },                      // optional
+  "thermal": { …, "c_th": 5.0 } } }                         // J/K, optional
+```
+
+- `transformer` maps to `jouleon_core::losses::TransformerDesign`; `evaluate_transformer`
+  evaluates it. `example_transformer()` is the app's starting point.
+- `load_profile.rainflow_hysteresis` is the rainflow hysteresis gate in K
+  (`MissionOptions::rainflow_hysteresis`); `load_profile.lifetime` a
+  `jouleon_core::mission::LifetimeModel` (`lesit` or `bayerer`, SI units). `evaluate_mission`
+  then fills `MissionEvaluation.lifetime` (one entry per semiconductor).
+- With a buck inductor the mission attaches it as an extra device `"inductor"`
+  (`INDUCTOR_DEVICE`): a one-node RC model with `thermal.r_th` and `thermal.c_th` (0 or absent:
+  quasi-static) referenced to the ambient or the shared heat sink.
+
+Test files: `tests/transformer_project.rs` and the unit tests in `src/transformer.rs`,
+`src/mission.rs`; the stored files of versions 1 to 11 are written back as version 12.
+
+### Migration v11 → v12
+
+Nothing but the version.
+
+## Version 11 (Jouleon 2.3)
 
 Version 11 is version 10 plus seven template studies and an optional stored schematic on
 every template study (V23-INT-01). Field list and conventions:

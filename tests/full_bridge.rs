@@ -158,6 +158,8 @@ fn constant_mission_ends_at_the_mode_1_steady_state() {
         h_max: Some(1e-3),
         c_sink: None,
         record_every: Some(10),
+        rainflow_hysteresis: None,
+        lifetime: None,
     });
     let steady = evaluate(&p).unwrap();
     let m = evaluate_mission(&ProjectDocument::from(p)).unwrap();

@@ -913,6 +913,7 @@ pub fn template_default_project(topology: TemplateTopology) -> Project {
         simulation: Simulation::default(),
         load_profile: None,
         optimizer: None,
+        transformer: None,
     }
 }
 

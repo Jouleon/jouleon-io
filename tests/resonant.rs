@@ -257,6 +257,8 @@ fn constant_mission_ends_at_the_analytic_steady_state() {
             h_max: Some(1e-3),
             c_sink: None,
             record_every: Some(10),
+            rainflow_hysteresis: None,
+            lifetime: None,
         });
         let m = evaluate_mission(&doc).unwrap();
         assert_eq!(m.devices.len(), 8);

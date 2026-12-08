@@ -94,6 +94,7 @@ impl ProjectV4 {
             simulation: self.simulation,
             load_profile: None,
             optimizer: None,
+            transformer: None,
         }
     }
 }
