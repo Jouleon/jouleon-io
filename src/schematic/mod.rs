@@ -573,6 +573,25 @@ pub struct SchematicNetlist {
     pub warnings: Vec<Diagnostic>,
 }
 
+/// Connectivity of a schematic for the editor ([`Schematic::nets`]): the net index of every
+/// wire, pin and junction dot. Two items are on the same net exactly when their indices are
+/// equal; this includes the joining by net labels of the same name and by ground (every
+/// ground symbol and `0` / `gnd` label is one net). Indices are dense (0 … `count` − 1) and
+/// numbered in order of first appearance over the wires, then the pins symbol by symbol. They
+/// are not the circuit node numbers (nets without element pins, e.g. an open wire, have an
+/// index too).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SchematicNets {
+    /// Number of nets.
+    pub count: usize,
+    /// Per wire of [`Schematic::wires`]: its net.
+    pub wires: Vec<usize>,
+    /// Per symbol of [`Schematic::symbols`], per pin (order of [`Symbol::pins`]): its net.
+    pub pins: Vec<Vec<usize>>,
+    /// Per junction of [`Schematic::junctions`]: its net, `None` for a dot on no wire or pin.
+    pub junctions: Vec<Option<usize>>,
+}
+
 /// Error of the schematic functions.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SchematicError {
@@ -678,6 +697,13 @@ impl Schematic {
     /// path to ground, empty net labels and probe names.
     pub fn validate(&self) -> Vec<Diagnostic> {
         netlist::analyse(self).diags
+    }
+
+    /// The net of every wire, pin and junction ([`SchematicNets`]), by the connectivity rules
+    /// of the module docs (the same extraction as [`Schematic::to_circuit`]). Works on an
+    /// invalid schematic too (malformed wires still connect at their points).
+    pub fn nets(&self) -> SchematicNets {
+        netlist::analyse(self).nets
     }
 
     /// Extracts the nets and builds the circuit (module docs for the rules).

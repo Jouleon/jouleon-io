@@ -257,12 +257,13 @@ pub fn simulate_schematic(
     let (w, window, (t_end, residual)) = plan
         .integrate(&n.circuit, observer)
         .map_err(CircuitRunError::Solver)?;
-    Ok(CircuitRun::new(schematic, n, w, t_end, window, residual))
+    CircuitRun::new(schematic, n, w, t_end, window, residual)
 }
 
 impl CircuitRun {
     /// The run of `netlist` (whose circuit produced `waveforms`) with the element powers over
-    /// `window` (s).
+    /// `window` (s). Errors: [`CircuitRunError::Solver`] for an empty window or an overflow
+    /// of an element power.
     pub(crate) fn new(
         schematic: &Schematic,
         netlist: SchematicNetlist,
@@ -270,10 +271,10 @@ impl CircuitRun {
         t_end: f64,
         window: (f64, f64),
         residual: Option<f64>,
-    ) -> Self {
+    ) -> Result<Self, CircuitRunError> {
         let element_power =
-            element_power(schematic, &netlist.circuit, &waveforms, window.0, window.1);
-        CircuitRun {
+            element_power(schematic, &netlist.circuit, &waveforms, window.0, window.1)?;
+        Ok(CircuitRun {
             netlist,
             waveforms,
             t_end,
@@ -281,37 +282,35 @@ impl CircuitRun {
             window_end: window.1,
             element_power,
             residual,
-        }
+        })
     }
 }
 
-/// Average absorbed power per element over `[t_a, t_b]`.
+/// Average absorbed power per element over `[t_a, t_b]` (W), from
+/// [`SwitchingResult::average_power`].
 fn element_power(
     s: &Schematic,
     c: &Circuit,
     w: &SwitchingResult,
     t_a: f64,
     t_b: f64,
-) -> Vec<CircuitElementPower> {
-    let span = t_b - t_a;
+) -> Result<Vec<CircuitElementPower>, CircuitRunError> {
     c.elements
         .iter()
         .enumerate()
-        .map(|(j, e)| CircuitElementPower {
-            element: e.name.clone(),
-            symbol: s.symbols.iter().position(|y| {
-                y.kind().is_element()
-                    && (e.name == y.name
-                        || e.name
-                            .strip_prefix(y.name.as_str())
-                            .is_some_and(|r| r == ".body" || r == ".diode"))
-            }),
-            p: w.integrate(
-                &w.element_voltage(c, j),
-                Some(&w.element_currents[j]),
-                t_a,
-                t_b,
-            ) / span,
+        .map(|(j, e)| {
+            Ok(CircuitElementPower {
+                element: e.name.clone(),
+                symbol: s.symbols.iter().position(|y| {
+                    y.kind().is_element()
+                        && (e.name == y.name
+                            || e.name
+                                .strip_prefix(y.name.as_str())
+                                .is_some_and(|r| r == ".body" || r == ".diode"))
+                }),
+                p: w.average_power(c, j, t_a, t_b)
+                    .map_err(CircuitRunError::Solver)?,
+            })
         })
         .collect()
 }

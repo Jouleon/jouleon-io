@@ -5,11 +5,12 @@
 //! older versions are migrated on load, newer ones are rejected with a clear error.
 //!
 //! The schema of the 1.x format (version 7) is specified in `docs/project-format.md`; the
-//! current version ([`FORMAT_VERSION`] = 12) adds optional sections (8), the own-circuit
+//! current version ([`FORMAT_VERSION`] = 13) adds optional sections (8), the own-circuit
 //! study (9, [`Study::Circuit`], run by [`simulate_schematic`]), library parts in the
 //! schematic (10), the v2.3.0 converter templates with a stored schematic on every
 //! template study (11, [`registry`]) and the transformer, core-material and lifetime keys
-//! (12, [`evaluate_transformer`]), and the migration history is in
+//! (12, [`evaluate_transformer`]) and the multi-parameter sweep (13, [`sweep_project`]), and
+//! the migration history is in
 //! `crates/jouleon-io/SCHEMA.md`. This crate only stores data: it holds no
 //! physics and checks only structure (finite numbers, unique and resolvable ids), never
 //! physical validity, which `jouleon-core` checks when it calculates.
@@ -58,6 +59,7 @@ pub mod registry;
 mod resonant;
 pub mod schematic;
 pub mod spice;
+mod sweep;
 mod transformer;
 mod v1;
 mod v2;
@@ -69,7 +71,7 @@ pub use circuit::{
     CircuitRunError,
 };
 pub use circuit_project::{
-    check_circuit_sweep, simulate_circuit_document, simulate_circuit_project,
+    check_circuit_sweep, circuit_sweep_of, simulate_circuit_document, simulate_circuit_project,
     sweep_circuit_document, sweep_circuit_project, CircuitDeviceResult, CircuitProjectRun,
     CircuitSweep, CircuitSweepPoint, CircuitSweepRun, CircuitSweepValues, MAX_SWEEP_POINTS,
     SWEEP_T_AMBIENT, SWEEP_T_J,
@@ -100,9 +102,9 @@ pub use mission::{
     MissionEvaluation, ProfileInterpolation, ProjectLoadProfile, INDUCTOR_DEVICE,
 };
 pub use optimizer::{
-    evaluate_point, optimize, optimize_observed, sweep, OptimizerConstraints, OptimizerMethod,
-    OptimizerObjective, OptimizerParameter, OptimizerSettings, ProjectOptimization,
-    DEFAULT_MAX_EVALUATIONS, DEFAULT_X_TOL,
+    evaluate_point, optimize, optimize_observed, sweep, sweep_observed, sweep_run,
+    OptimizerConstraints, OptimizerMethod, OptimizerObjective, OptimizerParameter,
+    OptimizerSettings, ProjectOptimization, DEFAULT_MAX_EVALUATIONS, DEFAULT_X_TOL,
 };
 pub use params::{set_parameter, with_parameter, ProjectParameter};
 pub use registry::{
@@ -110,6 +112,11 @@ pub use registry::{
     template_default_project, template_default_study, template_info, template_parts,
     template_value, template_values, templates, TemplateChoice, TemplateGroup, TemplateInfo,
     TemplateParameter, TemplateRole, TemplateTopology,
+};
+pub use sweep::{
+    check_project_sweep, sweep_project, sweep_project_with, ProjectSweep, ProjectSweepAxis,
+    ProjectSweepPoint, ProjectSweepRun, SweepOutput, SweepPointResult, SweepRange, SweepSpacing,
+    SweepTarget, MAX_PROJECT_SWEEP_AXES, MAX_PROJECT_SWEEP_POINTS,
 };
 pub use transformer::{evaluate_transformer, example_transformer, ProjectTransformer};
 
@@ -125,7 +132,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Current project format version, written by [`ProjectFile::to_json`] and [`Project::to_json`].
-pub const FORMAT_VERSION: u32 = 12;
+pub const FORMAT_VERSION: u32 = 13;
 
 /// Oldest project format version that [`Project::from_json`] can still open (and migrate).
 pub const OLDEST_SUPPORTED_VERSION: u32 = 1;
@@ -153,7 +160,7 @@ pub fn check_file_size(bytes: u64) -> Result<(), IoError> {
     }
 }
 
-/// A Jouleon project (format version 12): parts, thermal setup, study, simulation settings and
+/// A Jouleon project (format version 13): parts, thermal setup, study, simulation settings and
 /// the optional load profile and optimizer settings.
 ///
 /// The format version is not a field: it is written by [`Project::to_json`] and checked by
@@ -188,6 +195,10 @@ pub struct Project {
     /// `None`: no transformer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transformer: Option<ProjectTransformer>,
+    /// Multi-parameter sweep ([`sweep_project`]), since format version 13 (a format-12
+    /// own-circuit `study.sweep` migrates to one explicit-values axis); `None`: no sweep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sweep: Option<ProjectSweep>,
 }
 
 /// Unit system marker of a project file.
@@ -540,7 +551,8 @@ pub enum Study {
     /// IGBT symbol may name a part of `parts` (`Symbol::part`): its datasheet model sets the
     /// on-state values at the junction temperature, and the thermal setup couples the
     /// junction temperatures ([`simulate_circuit_project`]); `junction_temperature` and
-    /// `sweep` are also version 10.
+    /// `sweep` are also version 10. Since format version 13 the sweep is the project's
+    /// [`Project::sweep`].
     Circuit {
         /// The schematic: symbols with their parameters (SI units), wires, junctions.
         schematic: Schematic,
@@ -551,9 +563,6 @@ pub enum Study {
         /// format version 10); `None`: electro-thermal coupling through `thermal`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         junction_temperature: Option<f64>,
-        /// Parameter sweep (since format version 10); `None`: none.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        sweep: Option<CircuitSweep>,
     },
 }
 
@@ -808,6 +817,8 @@ pub(crate) fn write_json(
         optimizer: &'a Option<OptimizerSettings>,
         #[serde(skip_serializing_if = "Option::is_none")]
         transformer: &'a Option<ProjectTransformer>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sweep: &'a Option<ProjectSweep>,
         #[serde(skip_serializing_if = "Library::is_empty")]
         components: &'a Library,
     }
@@ -822,6 +833,7 @@ pub(crate) fn write_json(
         load_profile: &project.load_profile,
         optimizer: &project.optimizer,
         transformer: &project.transformer,
+        sweep: &project.sweep,
         components,
     })?)
 }
@@ -878,7 +890,6 @@ fn v10_feature(p: &Project) -> Option<&'static str> {
     let Study::Circuit {
         schematic,
         junction_temperature,
-        sweep,
         ..
     } = &p.study
     else {
@@ -888,7 +899,7 @@ fn v10_feature(p: &Project) -> Option<&'static str> {
         Some("schematic symbol \"part\"")
     } else if junction_temperature.is_some() {
         Some("study.junction_temperature")
-    } else if sweep.is_some() {
+    } else if p.sweep.is_some() {
         Some("study.sweep")
     } else {
         None
@@ -912,6 +923,27 @@ fn read_components(section: Value) -> Result<Library, IoError> {
         .or_insert_with(|| Value::Array(Vec::new()));
     let text = serde_json::to_string(&Value::Object(obj))?;
     jouleon_library::read_library(&text).map_err(|e| IoError::Invalid(format!("components: {e}")))
+}
+
+/// Migration of a file of version < 13 (a top-level `sweep` key is refused by the caller): an
+/// own-circuit `study.sweep` (`{symbol, parameter, values}`, versions 10 to 12) becomes
+/// the `sweep` section with one explicit-values axis ([`ProjectSweep::circuit_values`]).
+fn migrate_circuit_sweep(map: &mut serde_json::Map<String, Value>) -> Result<(), IoError> {
+    let Some(Value::Object(study)) = map.get_mut("study") else {
+        return Ok(());
+    };
+    if study.get("type").and_then(Value::as_str) != Some("circuit") {
+        return Ok(());
+    }
+    let Some(old) = study.remove("sweep") else {
+        return Ok(());
+    };
+    let old: CircuitSweep = serde_json::from_value(old)?;
+    old.validate()
+        .map_err(|m| IoError::Invalid(format!("study.{m}")))?;
+    let new = ProjectSweep::circuit_values(&old.symbol, &old.parameter, old.values);
+    map.insert("sweep".into(), serde_json::to_value(new)?);
+    Ok(())
 }
 
 /// Reads a project file of any supported version, migrates it to the current version and
@@ -952,6 +984,11 @@ pub(crate) fn read_document(s: &str) -> Result<(Project, Library), IoError> {
                  set format_version to 8 to keep it"
             )));
         }
+    }
+    // Version 13 section; checked after the older features below so that their messages win.
+    let v13_sweep = version < 13 && map.contains_key("sweep");
+    if version < 13 && !v13_sweep {
+        migrate_circuit_sweep(map)?;
     }
     let project = match version {
         1 => serde_json::from_value::<v1::ProjectV1>(value)?
@@ -1001,7 +1038,9 @@ pub(crate) fn read_document(s: &str) -> Result<(Project, Library), IoError> {
         // Version 12 adds the `transformer` section, the core-material keys of the inductor
         // (`steinmetz_t`, `design.mu_bias`), `thermal.c_th` of the inductor and the lifetime
         // keys of the load profile (migration v11 → v12: nothing but the version).
-        9..=12 => serde_json::from_value::<Project>(value)?,
+        // Version 13 adds the top-level `sweep` section; the own-circuit `study.sweep` of
+        // versions 10 to 12 moved there (migration v12 → v13: `migrate_circuit_sweep`).
+        9..=13 => serde_json::from_value::<Project>(value)?,
         v => return Err(IoError::UnsupportedVersion(v)),
     };
     if version < 12 {
@@ -1047,6 +1086,12 @@ pub(crate) fn read_document(s: &str) -> Result<(Project, Library), IoError> {
                  set format_version to 8 to keep it"
             )));
         }
+    }
+    if v13_sweep {
+        return Err(IoError::Invalid(format!(
+            "format version {version} has no \"sweep\" section (added in version 13); set \
+             format_version to 13 to keep it"
+        )));
     }
     project.validate()?;
     Ok((project, components))
@@ -1106,6 +1151,9 @@ impl Project {
         }
         if let Some(t) = &self.transformer {
             t.validate()?;
+        }
+        if let Some(w) = &self.sweep {
+            w.validate()?;
         }
         if let Study::Buck {
             inductor: Some(l), ..
@@ -1253,17 +1301,12 @@ impl Project {
                 schematic,
                 analysis,
                 junction_temperature,
-                sweep,
             } => {
                 analysis
                     .validate()
                     .map_err(|m| IoError::Invalid(format!("study.analysis: {m}")))?;
                 if let Some(t) = junction_temperature {
                     finite("study.junction_temperature", *t)?;
-                }
-                if let Some(sw) = sweep {
-                    sw.validate()
-                        .map_err(|m| IoError::Invalid(format!("study.{m}")))?;
                 }
                 (Vec::new(), schematic_parts(schematic)?)
             }
@@ -1412,6 +1455,7 @@ mod tests {
             load_profile: None,
             optimizer: None,
             transformer: None,
+            sweep: None,
         }
     }
 
@@ -1419,7 +1463,7 @@ mod tests {
     fn round_trip_is_lossless() {
         let p = full_project();
         let s = p.to_json().unwrap();
-        assert!(s.trim_start().starts_with("{\n  \"format_version\": 12,"));
+        assert!(s.trim_start().starts_with("{\n  \"format_version\": 13,"));
         let q = Project::from_json(&s).unwrap();
         assert_eq!(q, p);
         // Writing again gives the identical text.
@@ -1454,9 +1498,9 @@ mod tests {
 
     #[test]
     fn newer_version_is_rejected_with_clear_message() {
-        let s = edit(|v| v["format_version"] = 13.into());
+        let s = edit(|v| v["format_version"] = 14.into());
         let e = Project::from_json(&s).unwrap_err();
-        assert!(matches!(e, IoError::UnsupportedVersion(13)));
+        assert!(matches!(e, IoError::UnsupportedVersion(14)));
         assert!(e.is_newer_version());
         assert!(e.to_string().contains("newer"), "{e}");
         assert!(e.to_string().contains("update Jouleon"), "{e}");

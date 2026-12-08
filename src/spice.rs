@@ -46,6 +46,10 @@
 //! - `PULSE(v1 v2 td tr tf pw per)`, all seven values, `tr = tf = 0` (the core pulse has
 //!   ideal edges; use `PWL` for finite edges) → `Waveform::Pulse { v_low: v1, v_high: v2,
 //!   delay: td, width: pw, period: per }`;
+//! - `PULSE(v1 v2 td 0 0)`, five values, `td ≥ 0` → `Waveform::Step { v0: v1, v1: v2, t0: td }`.
+//!   SPICE defaults the omitted pulse width and period to TSTOP (ngspice user manual, table
+//!   of the pulse source: PW = PER = TSTOP), so v2 holds from td to the end of the run. Six
+//!   values (a width without a period) are an error;
 //! - `SIN(vo va freq [td [theta [phase]]])`, `td = theta = 0`, phase in degrees →
 //!   `Waveform::Sine { offset: vo, amplitude: va, f: freq, phase: phase·π/180 }`;
 //! - `PWL(t1 v1 t2 v2 …)` → `Waveform::Pwl` (constant outside the time range, as in SPICE).
@@ -101,6 +105,29 @@
 //!   L_σ2 = L_2 − n²·L_m (with n = √(L_2/L_1): L_σk = (1 − k)·L_k); resistance 0. A leakage
 //!   ≤ 0 (an `NT` ratio far from √(L_2/L_1)) is an error. More than two inductors with k < 1
 //!   are an error (not representable with one magnetizing inductance in general).
+//!
+//! # IGBT mapping (documented convention)
+//!
+//! SPICE has no IGBT card in this subset; [`crate::schematic::write_spice`] writes an IGBT
+//! `Q1` (collector `c`, emitter `e`) as a switch in series with a diode over an inner node
+//! `q1#ce`:
+//!
+//! ```text
+//! S_Q1 c q1#ce ctl+ ctl- sm1        .model sm1 SW(RON=r_on ROFF=r_off VT=… VH=0)
+//! D_Q1#ce q1#ce e dm1               .model dm1 D(RON=0 ROFF=r_off VF=v_ce0)
+//! ```
+//!
+//! (card names follow the export rule: kept when they start with the card letter, else the
+//! letter and `_` in front). On import a diode whose name ends in `#ce` (any case) and whose
+//! anode is a node with exactly two terminals (it and the cathode of a switch, control nodes
+//! counted) merges with that switch into one `ElementKind::Igbt` when the switch is called
+//! `<n>` or `S_<n>` for the diode name `<n>#ce` or `D_<n>#ce`: collector = switch n+, emitter =
+//! diode cathode, `r_on` = switch RON + diode RON, `r_off` = switch ROFF (the diode's ROFF is
+//! not used), `v_ce0` = diode VF, gate from the switch's control source. The IGBT is named
+//! `<n>` (unless another element has that name; then the switch's name), and a diode
+//! `D_<n>.diode` becomes `<n>.diode` (the antiparallel diode of `Circuit::igbt`). In a SPICE
+//! simulator the pair is the same piecewise-linear device: forward only, on with the gate,
+//! v_ce = V_F + R_on·i.
 //!
 //! Any other card (`E`, `F`, `G`, `H`, `M`, `Q`, `X`, `.subckt`, `.include`, `.param`,
 //! `.ic`, `.options`, …) is an error naming its line.
@@ -537,12 +564,35 @@ fn parse_source(card: &[Tok]) -> Result<Waveform, SpiceError> {
     }
     let args = &spec[i + 1..];
     if f.is("pulse") {
-        let v = numbers(args, f, "PULSE (v1 v2 td tr tf pw per)", 7..=7)?;
+        let v = numbers(
+            args,
+            f,
+            "PULSE (v1 v2 td tr tf pw per, or v1 v2 td 0 0 for a step)",
+            5..=7,
+        )?;
+        if v.len() == 6 {
+            return Err(f.err(
+                "PULSE with a width but no period is a single pulse, not supported (give all \
+                 seven values, or v1 v2 td 0 0 for a step)",
+            ));
+        }
         if v[3] != 0.0 || v[4] != 0.0 {
             return Err(f.err(
                 "PULSE rise and fall times must be 0 (the core pulse has ideal edges; use PWL \
                  for finite edges)",
             ));
+        }
+        if v.len() == 5 {
+            // PW and PER default to TSTOP (ngspice manual, pulse source table): the level v2
+            // holds from td to the end of the run, a step, as long as td >= 0.
+            if v[2] < 0.0 {
+                return Err(f.err("PULSE step (v1 v2 td 0 0) needs td >= 0"));
+            }
+            return Ok(Waveform::Step {
+                v0: v[0],
+                v1: v[1],
+                t0: v[2],
+            });
         }
         Ok(Waveform::Pulse {
             v_low: v[0],
@@ -791,6 +841,7 @@ pub fn parse(text: &str) -> Result<SpiceNetlist, SpiceError> {
     }
 
     let items = merge_transformers(&pending, kinds, &couplings)?;
+    let items = merge_igbts(items, &pending);
     let mut circuit = Circuit::new();
     let mut winding_tok: Option<Tok> = None;
     for it in items {
@@ -1166,6 +1217,125 @@ fn merge_transformers(
     }
     items.sort_by_key(|(pos, _)| *pos);
     Ok(items.into_iter().map(|(_, it)| it).collect())
+}
+
+/// `name` as written by [`crate::schematic::write_spice`] for card `letter` (upper case):
+/// kept when it starts with the letter (any case), else `<letter>_<name>`.
+pub(crate) fn card_name(letter: char, name: &str) -> String {
+    if name
+        .chars()
+        .next()
+        .is_some_and(|c| c.eq_ignore_ascii_case(&letter))
+    {
+        name.to_string()
+    } else {
+        format!("{letter}_{name}")
+    }
+}
+
+/// Suffix of the series diode card and of the inner node of an IGBT pair (module docs,
+/// "IGBT mapping").
+pub(crate) const IGBT_SUFFIX: &str = "#ce";
+
+/// Merges each IGBT pair `S… c x …` + `D…#ce x e …` into one `ElementKind::Igbt` (module
+/// docs, "IGBT mapping"); the other items pass through in order.
+fn merge_igbts(mut items: Vec<Item>, pending: &[Pending]) -> Vec<Item> {
+    // Terminal count per node, control nodes of switches included.
+    let mut count: std::collections::BTreeMap<&str, usize> = Default::default();
+    for p in pending {
+        *count.entry(p.nodes.0.as_str()).or_default() += 1;
+        *count.entry(p.nodes.1.as_str()).or_default() += 1;
+        if let PendingKind::Switch { control, .. } = &p.kind {
+            *count.entry(control.0.as_str()).or_default() += 1;
+            *count.entry(control.1.as_str()).or_default() += 1;
+        }
+    }
+    let mut remove = vec![false; items.len()];
+    for j in 0..items.len() {
+        let ElementKind::Diode {
+            r_on: d_on, v_f0, ..
+        } = items[j].kind
+        else {
+            continue;
+        };
+        let dn = &items[j].name;
+        let Some(base) = dn
+            .len()
+            .checked_sub(IGBT_SUFFIX.len())
+            .filter(|&k| dn.is_char_boundary(k) && dn[k..].eq_ignore_ascii_case(IGBT_SUFFIX))
+            .map(|k| dn[..k].to_string())
+        else {
+            continue;
+        };
+        let x = items[j].nodes.0.clone();
+        if x == "0" || count.get(x.as_str()).copied() != Some(2) {
+            continue;
+        }
+        // IGBT name candidates: the diode name without `#ce`, and that without `D_`.
+        let mut candidates = vec![base.clone()];
+        if let (Some(pre), Some(rest)) = (base.get(..2), base.get(2..)) {
+            if pre.eq_ignore_ascii_case("d_") && !rest.is_empty() {
+                candidates.push(rest.to_string());
+            }
+        }
+        let found = candidates.iter().find_map(|n| {
+            items.iter().enumerate().find_map(|(i, it)| {
+                let ok = !remove[i]
+                    && matches!(it.kind, ElementKind::Switch { .. })
+                    && it.nodes.1 == x
+                    && it.name.eq_ignore_ascii_case(&card_name('S', n));
+                ok.then(|| (i, n.clone()))
+            })
+        });
+        let Some((i, mut n)) = found else { continue };
+        if items[i].name.eq_ignore_ascii_case(&n) {
+            // The switch card carries the name itself: keep its spelling.
+            n = items[i].name.clone();
+        }
+        let ElementKind::Switch { r_on, r_off, gate } = items[i].kind.clone() else {
+            continue;
+        };
+        let emitter = items[j].nodes.1.clone();
+        remove[j] = true;
+        // The IGBT gets its own name back unless another element has it.
+        let taken = |name: &str, not: usize| {
+            items
+                .iter()
+                .enumerate()
+                .any(|(k, it)| k != not && !remove[k] && it.name.eq_ignore_ascii_case(name))
+        };
+        let name = if taken(&n, i) {
+            items[i].name.clone()
+        } else {
+            n
+        };
+        // Its antiparallel diode `D_<name>.diode` gets the name `<name>.diode` back.
+        let anti = format!("{name}.diode");
+        let anti_card = card_name('D', &anti);
+        if anti_card != anti && !taken(&anti, usize::MAX) {
+            if let Some(k) = items.iter().position(|it| {
+                matches!(it.kind, ElementKind::Diode { .. })
+                    && it.name.eq_ignore_ascii_case(&anti_card)
+            }) {
+                items[k].name = anti;
+            }
+        }
+        let it = &mut items[i];
+        it.name = name;
+        it.nodes.1 = emitter;
+        it.kind = ElementKind::Igbt {
+            r_on: r_on + d_on,
+            r_off,
+            v_ce0: v_f0,
+            gate,
+        };
+    }
+    items
+        .into_iter()
+        .zip(remove)
+        .filter(|(_, r)| !r)
+        .map(|(it, _)| it)
+        .collect()
 }
 
 /// `L_<base>.m<k>` → (base, k) for the magnetizing inductors written by

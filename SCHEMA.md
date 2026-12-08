@@ -1,6 +1,6 @@
 # `.jouleon` project file schema
 
-The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, and version 12 the v2.10.0 transformer and lifetime keys, below), every field with units and the compatibility promise:
+The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, version 12 the v2.10.0 transformer and lifetime keys, and version 13 the multi-parameter sweep, below), every field with units and the compatibility promise:
 [`docs/project-format.md`](../../docs/project-format.md). This file is the development
 history of each version.
 
@@ -23,7 +23,36 @@ Rules for every version:
   `jouleon-library`; since version 7 a project may embed further component records (with
   their provenance) in `components`.
 
-## Version 12 (current, Jouleon 2.10)
+## Version 13 (current, Jouleon 2.11)
+
+Version 13 is version 12 plus the optional top-level `sweep` section (milestone v2.11.0, #286),
+`src/sweep.rs`. A file of version 1 to 12 that has a top-level `sweep` is `IoError::Invalid`
+("… added in version 13; set format_version to 13 to keep it").
+
+```jsonc
+"sweep": {
+  "axes": [                                   // 1 to 3, row-major grid (last axis fastest)
+    { "target": { "project": "load_current" },                  // ProjectParameter, its unit
+      "range": { "values": [10.0, 15.0, 20.0] } },              // explicit, run in this order
+    { "target": { "circuit": { "symbol": "R1", "parameter": "r" } },  // own circuit, SI unit
+      "range": { "grid": { "lower": 1.0, "upper": 10.0, "points": 5, "spacing": "log" } } }
+  ],
+  "outputs": ["total_loss", "t_j:high_side"]  // optional display selection
+}
+```
+
+- `sweep_project` evaluates every point (template study as `evaluate_document`, own circuit as
+  `simulate_circuit_project`) and records the outputs `total_loss` (W), `efficiency` (1),
+  `p_out` (W, templates), `p_sources` (W, own circuit), `t_j_max`, `t_sink` (°C),
+  `loss:<device>` (W), `t_j:<device>` (°C) and, with optimizer settings, `objective`,
+  `constraint:t_j_max` (K), `constraint:b_peak_max` (T).
+- `jouleon_io::sweep` (optimizer grid) and `sweep_circuit_project` are wrappers of it; their
+  results are unchanged bit for bit (`tests/sweep.rs`, `tests/v10.rs`).
+- **Migration v12 → v13:** an own-circuit `study.sweep` `{symbol, parameter, values}` becomes
+  `sweep` with one `values` axis of target `circuit` (`tests/data/v12_circuit_sweep.jouleon`).
+  `Study::Circuit` has no `sweep` field any more; `circuit_sweep_of` gives the one-axis view.
+
+## Version 12 (Jouleon 2.10)
 
 Version 12 is version 11 plus magnetics and lifetime keys (milestone v2.10.0, #282–#284). All
 new keys are optional; a file of version 1 to 11 that uses one is `IoError::Invalid` ("… added

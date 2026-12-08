@@ -1900,6 +1900,53 @@ fn periodic(
     })
 }
 
+/// Output power in W of the study's operating point (the core's `p_out()`; signed for the
+/// bidirectional resonant converters: > 0 forward), `None` for an own-circuit study or where
+/// the core rejects the operating point.
+pub fn study_output_power(project: &Project) -> Option<f64> {
+    match &project.study {
+        Study::Buck {
+            operating_point: op,
+            ..
+        } => op.operating_point().ok()?.p_out().ok(),
+        Study::HalfBridge {
+            operating_point: op,
+            ..
+        } => op.p_out().ok(),
+        Study::B6 {
+            operating_point: op,
+            ..
+        } => op.p_out().ok(),
+        Study::Boost {
+            operating_point: op,
+            ..
+        } => op.p_out().ok(),
+        Study::Flyback {
+            operating_point: op,
+            ..
+        } => op.p_out().ok(),
+        Study::PushPull {
+            operating_point: op,
+            ..
+        } => op.p_out().ok(),
+        Study::FullBridge {
+            operating_point: op,
+            ..
+        } => op.p_out().ok(),
+        Study::Dab {
+            operating_point: op,
+            ..
+        } => op.p_out().ok(),
+        Study::Cllc { .. } | Study::BidirectionalCll { .. } => {
+            crate::resonant::resonant_study(&project.study)?
+                .0
+                .p_out()
+                .ok()
+        }
+        Study::Circuit { .. } => None,
+    }
+}
+
 #[cfg(test)]
 mod sig4_tests {
     use super::sig4;

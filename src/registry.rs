@@ -589,6 +589,9 @@ static TEMPLATES: [TemplateInfo; 10] = [
             param!("cllc", "c_r2", "C_r2", "F", POSITIVE, 37.5e-9, None),
             param!("cllc", "l_m", "L_m", "H", POSITIVE, 150e-6, Some(P::MagnetizingInductance)),
             param!("cllc", "f_sw", "f_sw", "Hz", POSITIVE, 140e3, Some(P::SwitchingFrequency)),
+            // v2.11.0 (#246): ZVS transition of the driving bridge; unset (0) = ideal (old result).
+            TemplateParameter { optional: true, default: None, ..param!("cllc", "c_oss", "C_oss", "F", NON_NEGATIVE, 0.0, None) },
+            TemplateParameter { optional: true, default: None, ..param!("cllc", "t_dead", "t_dead", "s", NON_NEGATIVE, 0.0, None) },
         ],
         roles: &[
             role!("cllc", "primary", BRIDGE, MOSFET, "example-gan-650v"),
@@ -619,6 +622,9 @@ static TEMPLATES: [TemplateInfo; 10] = [
             param!("bidirectional_cll", "l_s", "L_s", "H", POSITIVE, 172e-6, Some(P::SeriesInductance)),
             param!("bidirectional_cll", "l_p", "L_p", "H", POSITIVE, 172e-6, Some(P::MagnetizingInductance)),
             param!("bidirectional_cll", "f_sw", "f_sw", "Hz", POSITIVE, 102e3, Some(P::SwitchingFrequency)),
+            // v2.11.0 (#246): ZVS transition of the driving bridge; unset (0) = ideal (old result).
+            TemplateParameter { optional: true, default: None, ..param!("bidirectional_cll", "c_oss", "C_oss", "F", NON_NEGATIVE, 0.0, None) },
+            TemplateParameter { optional: true, default: None, ..param!("bidirectional_cll", "t_dead", "t_dead", "s", NON_NEGATIVE, 0.0, None) },
         ],
         roles: &[
             role!("bidirectional_cll", "primary", BRIDGE, MOSFET, "example-gan-650v"),
@@ -914,6 +920,7 @@ pub fn template_default_project(topology: TemplateTopology) -> Project {
         load_profile: None,
         optimizer: None,
         transformer: None,
+        sweep: None,
     }
 }
 
@@ -1169,7 +1176,6 @@ mod tests {
             schematic: Schematic::default(),
             analysis: Default::default(),
             junction_temperature: None,
-            sweep: None,
         };
         assert!(template_values(&c).is_empty());
         assert!(set_template_value(&mut c, "v_in", Some(1.0)).is_err());

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use jouleon_core::circuit::{Circuit, ElementKind, NodeId, Pwm, Waveform};
 
 use super::SchematicError;
-use crate::spice::Tran;
+use crate::spice::{card_name, Tran, IGBT_SUFFIX};
 
 /// Writes `circuit` as a SPICE netlist that [`crate::spice::parse`] reads back to the same
 /// circuit, with `title` as the title line (line breaks become blanks)
@@ -24,7 +24,14 @@ use crate::spice::Tran;
 ///   card letter and `_` are put in front (`HS` → `S_HS`, `HS.body` → `D_HS.body`); the
 ///   import then gives the prefixed name.
 /// - `C`/`L` always carry `IC=`; sources are `DC`, `PULSE(v1 v2 td 0 0 pw per)`,
-///   `SIN(vo va f 0 0 phase_deg)` or `PWL(…)`.
+///   `SIN(vo va f 0 0 phase_deg)`, `PWL(…)`, or for a `Step` `PULSE(v0 v1 t0 0 0)` (pulse
+///   width and period omitted: SPICE defaults both to TSTOP, so v1 holds to the end of the
+///   run; t0 ≥ 0).
+/// - An IGBT `Q1` becomes a switch `S_Q1 c q1#ce …` (RON = r_on, ROFF = r_off) in series
+///   with a diode `D_Q1#ce q1#ce e` (RON = 0, ROFF = r_off, VF = v_ce0) over the inner node
+///   `q1#ce`, with a gate control like a switch; the import merges the pair back (module docs
+///   of [`crate::spice`], "IGBT mapping"). Its antiparallel diode `Q1.diode` is a normal diode
+///   card `D_Q1.diode`.
 /// - Each diode gets its own `.model … D(RON= ROFF= VF=)`.
 /// - A switch gets a `.model … SW(RON= ROFF= VT= VH=0)` and control nodes: if the circuit
 ///   has a voltage source with a `Pulse` waveform whose import mapping gives exactly the
@@ -46,8 +53,8 @@ use crate::spice::Tran;
 ///
 /// # Errors
 ///
-/// [`SchematicError::Unsupported`] naming the element for what the import cannot read: IGBTs,
-/// `Step` waveforms, gates with dead time or sine modulation or with phase + duty > 1,
+/// [`SchematicError::Unsupported`] naming the element for what the import cannot read:
+/// `Step` waveforms with t0 < 0, gates with dead time or sine modulation or with phase + duty > 1,
 /// names with blanks or `, ( ) = ;`, and node names `0`/`gnd` or names equal ignoring case.
 pub fn write_spice(
     circuit: &Circuit,
@@ -93,6 +100,64 @@ pub fn write_spice(
             couplings.extend(w.1);
             continue;
         }
+        if let ElementKind::Igbt {
+            r_on,
+            r_off,
+            v_ce0,
+            gate,
+        } = &e.kind
+        {
+            // Switch + series diode over an inner node (module docs of `crate::spice`,
+            // "IGBT mapping").
+            if !token_ok(&e.name) {
+                return unsupported(format!(
+                    "{}: element names must not contain blanks or , ( ) = ;",
+                    e.name
+                ));
+            }
+            let s_name = card_name('S', &e.name);
+            let d_name = card_name('D', &format!("{}{IGBT_SUFFIX}", e.name));
+            for n in [&s_name, &d_name] {
+                if !el_names.insert(n.to_ascii_lowercase()) {
+                    return unsupported(format!(
+                        "{}: element name \"{n}\" is used twice ignoring case",
+                        e.name
+                    ));
+                }
+            }
+            let x = format!("{}{IGBT_SUFFIX}", e.name.to_lowercase());
+            if !seen.insert(x.clone()) {
+                return unsupported(format!(
+                    "{}: inner node \"{x}\" of the IGBT exists already",
+                    e.name
+                ));
+            }
+            let (nc_p, nc_n, vt) = control(
+                circuit,
+                &e.name,
+                gate,
+                &node_names,
+                &mut seen,
+                &mut el_names,
+                &mut controls,
+            )?;
+            let sm = format!("sm{}", models.len() + 1);
+            models.push(format!(
+                ".model {sm} SW(RON={} ROFF={} VT={} VH=0)",
+                num(*r_on),
+                num(*r_off),
+                num(vt)
+            ));
+            let dm = format!("dm{}", models.len() + 1);
+            models.push(format!(
+                ".model {dm} D(RON=0 ROFF={} VF={})",
+                num(*r_off),
+                num(*v_ce0)
+            ));
+            cards.push(format!("{s_name} {} {x} {nc_p} {nc_n} {sm}", node(e.a)));
+            cards.push(format!("{d_name} {x} {} {dm}", node(e.b)));
+            continue;
+        }
         let letter = match &e.kind {
             ElementKind::Resistor { .. } => 'R',
             ElementKind::Capacitor { .. } => 'C',
@@ -104,7 +169,7 @@ pub fn write_spice(
             _ => {
                 return unsupported(format!(
                     "{}: this element kind has no card in the SPICE subset (supported: R, C, \
-                     L, V, I, S, D)",
+                     L, V, I, S, D, IGBT as S + D, transformer as L + K)",
                     e.name
                 ))
             }
@@ -115,16 +180,7 @@ pub fn write_spice(
                 e.name
             ));
         }
-        let name = if e
-            .name
-            .chars()
-            .next()
-            .is_some_and(|c| c.eq_ignore_ascii_case(&letter))
-        {
-            e.name.clone()
-        } else {
-            format!("{letter}_{}", e.name)
-        };
+        let name = card_name(letter, &e.name);
         if !el_names.insert(name.to_ascii_lowercase()) {
             return unsupported(format!(
                 "{}: element name \"{name}\" is used twice ignoring case",
@@ -154,17 +210,15 @@ pub fn write_spice(
                 format!("{name} {a} {b} {m}")
             }
             ElementKind::Switch { r_on, r_off, gate } => {
-                let (nc_p, nc_n, vt) = match existing_control(circuit, gate) {
-                    Some((p, n, vt)) => (node(p).to_string(), node(n).to_string(), vt),
-                    None => {
-                        let (src, g) = new_control(circuit, &e.name, gate, &seen, &el_names)?;
-                        seen.insert(g.clone());
-                        let src_name = src.split(' ').next().unwrap_or_default();
-                        el_names.insert(src_name.to_ascii_lowercase());
-                        controls.push(src);
-                        (g, "0".to_string(), 0.5)
-                    }
-                };
+                let (nc_p, nc_n, vt) = control(
+                    circuit,
+                    &e.name,
+                    gate,
+                    &node_names,
+                    &mut seen,
+                    &mut el_names,
+                    &mut controls,
+                )?;
                 let m = format!("sm{}", models.len() + 1);
                 models.push(format!(
                     ".model {m} SW(RON={} ROFF={} VT={} VH=0)",
@@ -405,10 +459,15 @@ fn source(w: &Waveform, name: &str) -> Result<String, SchematicError> {
                 .collect();
             format!("PWL({})", v.join(" "))
         }
-        Waveform::Step { .. } => {
-            return Err(SchematicError::Unsupported(format!(
-                "{name}: a Step waveform has no SPICE form in the subset (use PWL)"
-            )))
+        Waveform::Step { v0, v1, t0 } => {
+            if *t0 < 0.0 {
+                return Err(SchematicError::Unsupported(format!(
+                    "{name}: a Step at t0 < 0 has no SPICE PULSE form (the default pulse width \
+                     TSTOP would end it before the run ends)"
+                )));
+            }
+            // PW and PER omitted: both default to TSTOP, so v1 holds to the end of the run.
+            format!("PULSE({} {} {} 0 0)", num(*v0), num(*v1), num(*t0))
         }
     })
 }
@@ -459,6 +518,31 @@ fn existing_control(circuit: &Circuit, gate: &Pwm) -> Option<(NodeId, NodeId, f6
                 };
                 (g == *gate && ok).then_some((p, n, vt))
             })
+    })
+}
+
+/// Control nodes and VT of switch `name` with `gate` (module docs of [`write_spice`]): an
+/// existing PULSE source that gives the gate, else a new control source pushed to
+/// `controls`.
+fn control(
+    circuit: &Circuit,
+    name: &str,
+    gate: &Pwm,
+    node_names: &[String],
+    seen: &mut BTreeSet<String>,
+    el_names: &mut BTreeSet<String>,
+    controls: &mut Vec<String>,
+) -> Result<(String, String, f64), SchematicError> {
+    Ok(match existing_control(circuit, gate) {
+        Some((p, n, vt)) => (node_names[p.0].clone(), node_names[n.0].clone(), vt),
+        None => {
+            let (src, g) = new_control(circuit, name, gate, seen, el_names)?;
+            seen.insert(g.clone());
+            let src_name = src.split(' ').next().unwrap_or_default();
+            el_names.insert(src_name.to_ascii_lowercase());
+            controls.push(src);
+            (g, "0".to_string(), 0.5)
+        }
     })
 }
 

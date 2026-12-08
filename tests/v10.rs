@@ -24,8 +24,8 @@ use jouleon_core::circuit::{Circuit, Control, NodeId, Progress, Pwm, Waveform};
 use jouleon_io::schematic::{Schematic, SymbolData};
 use jouleon_io::{
     simulate_circuit_project, sweep_circuit_project, CircuitAnalysis, CircuitAnalysisMode,
-    CircuitRunError, CircuitSweep, DeviceToAmbient, HeatsinkMount, IoError, PartKind, PartRef,
-    Project, ProjectDocument, Simulation, Study, ThermalSetup, UnitSystem, FORMAT_VERSION,
+    CircuitRunError, DeviceToAmbient, HeatsinkMount, IoError, PartKind, PartRef, Project,
+    ProjectDocument, ProjectSweep, Simulation, Study, ThermalSetup, UnitSystem, FORMAT_VERSION,
 };
 use jouleon_library::Library;
 
@@ -61,12 +61,12 @@ fn project(
             schematic,
             analysis: a,
             junction_temperature: None,
-            sweep: None,
         },
         simulation: Simulation::default(),
         load_profile: None,
         optimizer: None,
         transformer: None,
+        sweep: None,
     }
 }
 
@@ -127,7 +127,7 @@ fn p_a(t: f64) -> (f64, f64) {
 
 #[test]
 fn library_mosfet_with_coupling_matches_the_scalar_fixed_point() {
-    assert_eq!(FORMAT_VERSION, 12);
+    assert_eq!(FORMAT_VERSION, 13);
     let (t_a, r_ca) = (40.0, 2.0);
     let p = project(
         circuit_a(),
@@ -365,17 +365,17 @@ fn sweep_of_the_load_resistor_matches_the_closed_form_per_point() {
     );
     if let Study::Circuit {
         junction_temperature,
-        sweep,
         ..
     } = &mut p.study
     {
         *junction_temperature = Some(25.0);
-        *sweep = Some(CircuitSweep {
-            symbol: "RL".into(),
-            parameter: "r".into(),
-            values: vec![0.5, 1.0, -1.0, 2.0],
-        });
     }
+    // Since format 13 the sweep is the project's `sweep` section.
+    p.sweep = Some(ProjectSweep::circuit_values(
+        "RL",
+        "r",
+        vec![0.5, 1.0, -1.0, 2.0],
+    ));
     let mut done = Vec::new();
     let r = sweep_circuit_project(&p, &Library::default(), &mut no_observer(), &mut |k, n| {
         done.push((k, n))
@@ -406,13 +406,11 @@ fn sweep_of_the_ambient_temperature_and_bad_targets() {
         per_device(25.0, "m1", 2.0),
     );
     let set = |p: &mut Project, symbol: &str, parameter: &str| {
-        if let Study::Circuit { sweep, .. } = &mut p.study {
-            *sweep = Some(CircuitSweep {
-                symbol: symbol.into(),
-                parameter: parameter.into(),
-                values: vec![20.0, 60.0],
-            });
-        }
+        p.sweep = Some(ProjectSweep::circuit_values(
+            symbol,
+            parameter,
+            vec![20.0, 60.0],
+        ));
     };
     set(&mut p, "", "t_ambient");
     let r =
@@ -446,23 +444,18 @@ fn version_10_keys_round_trip_and_are_rejected_in_version_9() {
     );
     if let Study::Circuit {
         junction_temperature,
-        sweep,
         ..
     } = &mut p.study
     {
         *junction_temperature = Some(80.0);
-        *sweep = Some(CircuitSweep {
-            symbol: "V1".into(),
-            parameter: "value".into(),
-            values: vec![5.0, 10.0],
-        });
     }
+    p.sweep = Some(ProjectSweep::circuit_values("V1", "value", vec![5.0, 10.0]));
     let s = p.to_json().unwrap();
-    assert!(s.starts_with("{\n  \"format_version\": 12,"));
+    assert!(s.starts_with("{\n  \"format_version\": 13,"));
     assert!(s.contains("\"part\": \"m1\""));
     let q = Project::from_json(&s).unwrap();
     assert_eq!(q, p);
-    let old = s.replacen("\"format_version\": 12,", "\"format_version\": 9,", 1);
+    let old = s.replacen("\"format_version\": 13,", "\"format_version\": 9,", 1);
     let e = ProjectDocument::from_json(&old).unwrap_err();
     assert!(matches!(e, IoError::Invalid(_)), "{e:?}");
     assert!(e.to_string().contains("added in version 10"), "{e}");

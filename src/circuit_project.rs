@@ -48,7 +48,8 @@ use crate::document::resolve_component;
 use crate::evaluate::junction_case;
 use crate::schematic::{set_symbol_parameter, symbol_parameters, Schematic, Symbol, SymbolData};
 use crate::{
-    CircuitAnalysis, JunctionCase, PartKind, PartRef, Project, ProjectDocument, Study, ThermalSetup,
+    CircuitAnalysis, IoError, JunctionCase, PartKind, PartRef, Project, ProjectDocument,
+    ProjectSweep, ProjectSweepAxis, Study, SweepPointResult, SweepTarget, ThermalSetup,
 };
 
 /// Largest number of points of a [`CircuitSweep`].
@@ -193,13 +194,8 @@ fn setup(m: String) -> CircuitRunError {
     CircuitRunError::Setup(m)
 }
 
-/// The own-circuit study of `project`: schematic, analysis, fixed T_j, sweep.
-type CircuitStudyRef<'a> = (
-    &'a Schematic,
-    &'a CircuitAnalysis,
-    Option<f64>,
-    Option<&'a CircuitSweep>,
-);
+/// The own-circuit study of `project`: schematic, analysis, fixed T_j.
+type CircuitStudyRef<'a> = (&'a Schematic, &'a CircuitAnalysis, Option<f64>);
 
 fn circuit_study(project: &Project) -> Result<CircuitStudyRef<'_>, CircuitRunError> {
     match &project.study {
@@ -207,8 +203,7 @@ fn circuit_study(project: &Project) -> Result<CircuitStudyRef<'_>, CircuitRunErr
             schematic,
             analysis,
             junction_temperature,
-            sweep,
-        } => Ok((schematic, analysis, *junction_temperature, sweep.as_ref())),
+        } => Ok((schematic, analysis, *junction_temperature)),
         _ => Err(setup("the project has no own-circuit study".into())),
     }
 }
@@ -313,6 +308,7 @@ fn devices(
                         switch: None,
                         diode: Some((name, DiodeParams::synchronous_rectifier(&m.electrical))),
                         v_commutation: None,
+                        c_oss: 0.0,
                     },
                     &m.z_th_jc,
                     true,
@@ -328,6 +324,7 @@ fn devices(
                         switch: Some((name, SwitchModel::Mosfet(m.electrical.clone()))),
                         diode,
                         v_commutation: None,
+                        c_oss: 0.0,
                     },
                     &m.z_th_jc,
                     true,
@@ -341,6 +338,7 @@ fn devices(
                         switch: Some((name.clone(), SwitchModel::Igbt(igbt))),
                         diode: None,
                         v_commutation: None,
+                        c_oss: 0.0,
                     },
                     &r.igbt.z_th_jc,
                     true,
@@ -354,6 +352,7 @@ fn devices(
                             switch: None,
                             diode: Some((dn, d)),
                             v_commutation: None,
+                            c_oss: 0.0,
                         },
                         &r.diode.z_th_jc,
                         false,
@@ -368,6 +367,7 @@ fn devices(
                         switch: None,
                         diode: Some((name, d)),
                         v_commutation: None,
+                        c_oss: 0.0,
                     },
                     &r.diode.z_th_jc,
                     true,
@@ -492,7 +492,7 @@ pub fn simulate_circuit_project(
     components: &Library,
     observer: &mut dyn FnMut(Progress) -> Control,
 ) -> Result<CircuitProjectRun, CircuitRunError> {
-    let (schematic, analysis, t_j_fixed, _) = circuit_study(project)?;
+    let (schematic, analysis, t_j_fixed) = circuit_study(project)?;
     let netlist = schematic.to_circuit().map_err(CircuitRunError::Schematic)?;
     let plan = Plan::new(analysis)?;
     let devs = devices(project, components, schematic)?;
@@ -555,7 +555,7 @@ pub fn simulate_circuit_project(
         circuit: r.circuit,
         ..netlist
     };
-    let run = CircuitRun::new(schematic, netlist, r.waveforms, t_end, r.window, residual);
+    let run = CircuitRun::new(schematic, netlist, r.waveforms, t_end, r.window, residual)?;
     Ok(CircuitProjectRun {
         run,
         devices: results,
@@ -575,11 +575,17 @@ pub fn simulate_circuit_document(
     simulate_circuit_project(&doc.project, &doc.components, observer)
 }
 
-/// `project` with the sweep parameter set to `value`.
-fn with_value(project: &Project, sweep: &CircuitSweep, value: f64) -> Result<Project, String> {
-    let mut p = project.clone();
-    if sweep.symbol.trim().is_empty() {
-        match sweep.parameter.as_str() {
+/// Sets the own-circuit sweep target `symbol`.`parameter` (empty `symbol`: the project-level
+/// keys [`SWEEP_T_AMBIENT`], [`SWEEP_T_J`]) of `project` to `value` (SI unit of the key, °C
+/// for the temperatures).
+pub(crate) fn set_circuit_target(
+    p: &mut Project,
+    symbol: &str,
+    parameter: &str,
+    value: f64,
+) -> Result<(), String> {
+    if symbol.trim().is_empty() {
+        match parameter {
             SWEEP_T_AMBIENT => match &mut p.thermal {
                 ThermalSetup::PerDevice { t_ambient, .. }
                 | ThermalSetup::SharedHeatsink { t_ambient, .. } => *t_ambient = value,
@@ -600,7 +606,7 @@ fn with_value(project: &Project, sweep: &CircuitSweep, value: f64) -> Result<Pro
                 ))
             }
         }
-        return Ok(p);
+        return Ok(());
     }
     let Study::Circuit { schematic, .. } = &mut p.study else {
         return Err("the project has no own-circuit study".into());
@@ -608,17 +614,19 @@ fn with_value(project: &Project, sweep: &CircuitSweep, value: f64) -> Result<Pro
     let s = schematic
         .symbols
         .iter_mut()
-        .find(|s| s.name == sweep.symbol)
-        .ok_or_else(|| format!("sweep: no symbol named \"{}\"", sweep.symbol))?;
-    set_symbol_parameter(s, &sweep.parameter, value)?;
-    Ok(p)
+        .find(|s| s.name == symbol)
+        .ok_or_else(|| format!("sweep: no symbol named \"{symbol}\""))?;
+    set_symbol_parameter(s, parameter, value)
 }
 
-/// Checks that `sweep` names an existing target of `project` (before running it).
-pub fn check_circuit_sweep(project: &Project, sweep: &CircuitSweep) -> Result<(), String> {
-    sweep.validate()?;
-    if sweep.symbol.trim().is_empty() {
-        return match sweep.parameter.as_str() {
+/// Checks that the own-circuit sweep target `symbol`.`parameter` exists in `project`.
+pub(crate) fn check_circuit_target(
+    project: &Project,
+    symbol: &str,
+    parameter: &str,
+) -> Result<(), String> {
+    if symbol.trim().is_empty() {
+        return match parameter {
             SWEEP_T_AMBIENT | SWEEP_T_J => Ok(()),
             other => Err(format!(
                 "unknown project-level sweep parameter \"{other}\" (use {SWEEP_T_AMBIENT} or \
@@ -632,25 +640,54 @@ pub fn check_circuit_sweep(project: &Project, sweep: &CircuitSweep) -> Result<()
     let s = schematic
         .symbols
         .iter()
-        .find(|s| s.name == sweep.symbol)
-        .ok_or_else(|| format!("sweep: no symbol named \"{}\"", sweep.symbol))?;
-    if symbol_parameters(s).contains(&sweep.parameter.as_str()) {
+        .find(|s| s.name == symbol)
+        .ok_or_else(|| format!("sweep: no symbol named \"{symbol}\""))?;
+    if symbol_parameters(s).contains(&parameter) {
         Ok(())
     } else {
         Err(format!(
             "sweep: {} has no parameter \"{}\" (parameters: {})",
             s.label(),
-            sweep.parameter,
+            parameter,
             symbol_parameters(s).join(", ")
         ))
     }
 }
 
-/// Runs the study's [`CircuitSweep`] (`project`'s `sweep`, which must be set): one
-/// [`simulate_circuit_project`] per value. A point that fails (e.g. a value the circuit
-/// rejects, or thermal runaway) records its error and the sweep goes on; a cancel by
-/// `observer` ends the whole sweep with [`jouleon_core::Error::Cancelled`].
-/// `point_done(k, n)` is called after point k (0-based) of n.
+/// Checks that `sweep` names an existing target of `project` (before running it).
+pub fn check_circuit_sweep(project: &Project, sweep: &CircuitSweep) -> Result<(), String> {
+    sweep.validate()?;
+    check_circuit_target(project, &sweep.symbol, &sweep.parameter)
+}
+
+/// The project's sweep (format 13 `sweep` section) as a one-axis own-circuit
+/// [`CircuitSweep`]: `None` without a sweep; an error for a sweep of several axes or of a
+/// project parameter (use [`crate::sweep_project`] for those). A grid axis gives its values.
+pub fn circuit_sweep_of(project: &Project) -> Result<Option<CircuitSweep>, String> {
+    let Some(sweep) = &project.sweep else {
+        return Ok(None);
+    };
+    match sweep.axes.as_slice() {
+        [ProjectSweepAxis {
+            target: SweepTarget::Circuit { symbol, parameter },
+            ..
+        }] => Ok(Some(CircuitSweep {
+            symbol: symbol.clone(),
+            parameter: parameter.clone(),
+            values: sweep.axes[0].values().map_err(|e| e.to_string())?,
+        })),
+        _ => Err(
+            "the sweep has several axes or a project parameter; run it with sweep_project".into(),
+        ),
+    }
+}
+
+/// Runs the project's one-axis own-circuit sweep ([`circuit_sweep_of`], which must be set):
+/// one [`simulate_circuit_project`] per value. A wrapper of [`crate::sweep_project_with`]. A
+/// point that fails (e.g. a value the circuit rejects, or thermal runaway) records its error
+/// and the sweep goes on; a cancel by `observer` ends the whole sweep with
+/// [`jouleon_core::Error::Cancelled`]. `point_done(k, n)` is called after point k (0-based)
+/// of n.
 ///
 /// Errors: [`CircuitRunError::Settings`] for a missing or invalid sweep, and a cancel.
 pub fn sweep_circuit_project(
@@ -659,32 +696,32 @@ pub fn sweep_circuit_project(
     observer: &mut dyn FnMut(Progress) -> Control,
     point_done: &mut dyn FnMut(usize, usize),
 ) -> Result<CircuitSweepRun, CircuitRunError> {
-    let (_, _, _, sweep) = circuit_study(project)?;
-    let sweep = sweep
-        .ok_or_else(|| CircuitRunError::Settings("the study has no sweep".into()))?
-        .clone();
+    circuit_study(project)?;
+    let sweep = circuit_sweep_of(project)
+        .map_err(CircuitRunError::Settings)?
+        .ok_or_else(|| CircuitRunError::Settings("the study has no sweep".into()))?;
     check_circuit_sweep(project, &sweep).map_err(CircuitRunError::Settings)?;
-    let n = sweep.values.len();
-    let mut points = Vec::with_capacity(n);
-    for (k, &value) in sweep.values.iter().enumerate() {
-        let result = match with_value(project, &sweep, value) {
-            Err(m) => Err(m),
-            Ok(p) => match simulate_circuit_project(&p, components, observer) {
-                Ok(r) => Ok(CircuitSweepValues {
-                    devices: r.devices,
-                    element_power: r.run.element_power,
-                    p_sources: r.p_sources,
-                    thermal_iterations: r.thermal_iterations,
-                }),
-                Err(CircuitRunError::Solver(jouleon_core::Error::Cancelled)) => {
-                    return Err(CircuitRunError::Solver(jouleon_core::Error::Cancelled))
-                }
-                Err(e) => Err(e.to_string()),
+    let one = ProjectSweep::circuit_values(&sweep.symbol, &sweep.parameter, sweep.values.clone());
+    let r = crate::sweep::sweep_components(project, components, &one, None, observer, &mut |p| {
+        point_done(p.evaluations - 1, p.total.unwrap_or(0));
+        Control::Continue
+    })
+    .map_err(|e| match e {
+        IoError::Calculation(e) => CircuitRunError::Solver(e),
+        other => CircuitRunError::Settings(other.to_string()),
+    })?;
+    let points = r
+        .points
+        .into_iter()
+        .map(|p| CircuitSweepPoint {
+            value: p.x[0],
+            result: match (p.result, p.error) {
+                (Some(SweepPointResult::Circuit(v)), None) => Ok(v),
+                (_, Some(e)) => Err(e),
+                _ => Err("not an own-circuit result".into()),
             },
-        };
-        points.push(CircuitSweepPoint { value, result });
-        point_done(k, n);
-    }
+        })
+        .collect();
     Ok(CircuitSweepRun { sweep, points })
 }
 

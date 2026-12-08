@@ -130,6 +130,15 @@ fn source_waveforms() {
             period: 10e-6,
         }
     );
+    // Five values: pulse width and period default to TSTOP (ngspice manual), a step.
+    assert_eq!(
+        source("PULSE(-1 5 3u 0 0)"),
+        Waveform::Step {
+            v0: -1.0,
+            v1: 5.0,
+            t0: 3e-6,
+        }
+    );
     assert_eq!(
         source("sin(1 2 50 0 0 90)"),
         Waveform::Sine {
@@ -266,6 +275,9 @@ fn errors_name_the_line() {
         ("t\n.model M D()\n.model m D()\n", 3, "defined twice"),
         ("t\nV1 a 0 PULSE(0 1 0 1n 1n 1u 2u)\n", 2, "rise and fall"),
         ("t\nV1 a 0 PULSE(0 1 0 0 0 1u)\n", 2, "PULSE"),
+        ("t\nV1 a 0 PULSE(0 1 -1u 0 0)\n", 2, "td >= 0"),
+        ("t\nV1 a 0 PULSE(0 1 0 1n 0)\n", 2, "rise and fall"),
+        ("t\nV1 a 0 PULSE(0 1 0 0)\n", 2, "PULSE"),
         ("t\nV1 a 0 DC 1 SIN(0 1 50)\n", 2, "either a DC value"),
         ("t\nV1 a 0 AC 1\n", 2, "unsupported source"),
         ("t\nV1 a 0 SIN(0 1 50 1m)\n", 2, "SIN delay"),

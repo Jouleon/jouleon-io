@@ -246,6 +246,56 @@ fn connectivity_rules() {
 }
 
 #[test]
+fn nets_of_wires_pins_and_junctions() {
+    // Divider: wire 0 joins V1.a and R1.a; both grounds join V1.b and R1.b.
+    let n = divider().nets();
+    assert_eq!(n.wires.len(), 1);
+    let top = n.wires[0];
+    assert_eq!(n.pins[0][0], top);
+    assert_eq!(n.pins[1][0], top);
+    let gnd = n.pins[2][0];
+    assert_ne!(gnd, top);
+    assert_eq!(n.pins[0][1], gnd);
+    assert_eq!(n.pins[1][1], gnd);
+    assert_eq!(n.pins[3][0], gnd, "two ground symbols are one net");
+    assert_eq!(n.count, 2);
+    // Indices are dense and numbered from the wires first.
+    assert_eq!(top, 0);
+
+    // Crossing wires without a dot are two nets; a junction dot on the crossing joins them
+    // and carries their net. A dot on nothing has no net. An open wire has its own net.
+    let mut s = divider();
+    s.wires = vec![
+        wire(&[(0, 2), (0, 0), (8, 0)]),
+        wire(&[(4, 2), (4, -2)]),
+        wire(&[(20, 20), (22, 20)]),
+    ];
+    let n = s.nets();
+    assert_ne!(n.wires[0], n.wires[1]);
+    assert_eq!(n.pins[0][0], n.wires[0]);
+    assert_eq!(n.pins[1][0], n.wires[1]);
+    s.junctions = vec![p(4, 0), p(30, 30)];
+    let n = s.nets();
+    assert_eq!(n.wires[0], n.wires[1]);
+    assert_eq!(n.junctions, vec![Some(n.wires[0]), None]);
+    assert_ne!(n.wires[2], n.wires[0]);
+    assert_ne!(n.wires[2], n.pins[0][1]);
+    assert_eq!(n.count, 3);
+
+    // Net labels of the same name join two separate wires.
+    let mut s = divider();
+    s.wires = vec![wire(&[(0, 2), (0, 0)]), wire(&[(4, 2), (4, 0)])];
+    s.symbols
+        .push(sym("", SymbolData::NetLabel { net: "x".into() }, 0, 0));
+    let before = s.nets();
+    assert_ne!(before.wires[0], before.wires[1]);
+    s.symbols
+        .push(sym("", SymbolData::NetLabel { net: "x".into() }, 4, 0));
+    let after = s.nets();
+    assert_eq!(after.wires[0], after.wires[1]);
+}
+
+#[test]
 fn every_error_names_its_symbol_and_all_are_listed() {
     // Floating pin.
     let mut s = divider();
@@ -500,22 +550,7 @@ fn spice_export_of_gated_devices() {
             assert_eq!(got, &g);
         }
     }
-    // Not representable: IGBT, Step, dead time.
-    let mut c = Circuit::new();
-    let a = c.add_node("a");
-    c.igbt(
-        "Q1",
-        a,
-        NodeId::GROUND,
-        1.0,
-        0.01,
-        1e6,
-        Pwm::new(1e4, 0.5),
-        0.7,
-        0.01,
-    );
-    let e = write_spice(&c, "t", None).unwrap_err().to_string();
-    assert!(e.starts_with("Q1:"), "{e}");
+    // Not representable: a Step before t = 0, dead time.
     let mut c = Circuit::new();
     let a = c.add_node("a");
     c.voltage_source(
@@ -525,7 +560,7 @@ fn spice_export_of_gated_devices() {
         Waveform::Step {
             v0: 0.0,
             v1: 1.0,
-            t0: 0.0,
+            t0: -1e-6,
         },
     );
     assert!(write_spice(&c, "t", None)
@@ -543,6 +578,129 @@ fn spice_export_of_gated_devices() {
         .unwrap_err()
         .to_string()
         .contains("dead time"));
+}
+
+/// IGBTs with and without antiparallel diode (one sharing the control source of a switch),
+/// and Step sources (voltage and current), through SPICE and back.
+fn igbt_and_step_circuit() -> Circuit {
+    let mut c = Circuit::new();
+    // Nodes in order of first appearance over the elements (as the import numbers them).
+    let (dc, sw, sw2, out) = (
+        c.add_node("dc"),
+        c.add_node("sw"),
+        c.add_node("sw2"),
+        c.add_node("out"),
+    );
+    let g = NodeId::GROUND;
+    // Period 8 µs and duty 0.25 are exact in binary: the gate comes back bit-exact.
+    let gate = Pwm::new(1.0 / 8e-6, 0.25);
+    c.voltage_source(
+        "V_dc",
+        dc,
+        g,
+        Waveform::Step {
+            v0: 0.0,
+            v1: 400.0,
+            t0: 1e-6,
+        },
+    )
+    .igbt("Q1", dc, sw, 1.1, 0.02, 1e6, gate.clone(), 0.9, 0.01)
+    .add(
+        "Q2",
+        sw,
+        sw2,
+        ElementKind::Igbt {
+            r_on: 0.03,
+            r_off: 2e6,
+            v_ce0: 0.8,
+            gate: Pwm {
+                complementary: true,
+                ..gate.clone()
+            },
+        },
+    )
+    .diode("D1", g, sw2, 0.01, 1e6, 0.7)
+    .inductor("L1", sw, out, 1e-4, 0.0)
+    .resistor("R1", out, g, 10.0)
+    .current_source(
+        "I1",
+        out,
+        g,
+        Waveform::Step {
+            v0: 0.0,
+            v1: 2.5,
+            t0: 0.0,
+        },
+    );
+    c
+}
+
+#[test]
+fn spice_round_trip_of_igbts_and_steps() {
+    let c = igbt_and_step_circuit();
+    let out = write_spice(&c, "igbt", None).unwrap();
+    // The documented cards: switch + series diode over the inner node, PULSE steps.
+    assert!(out.contains("S_Q1 dc q1#ce "), "{out}");
+    assert!(out.contains("D_Q1#ce q1#ce sw dm"), "{out}");
+    assert!(out.contains("D_Q1.diode sw dc dm"), "{out}");
+    assert!(out.contains("V_dc dc 0 PULSE(0 400 1e-6 0 0)\n"), "{out}");
+    assert!(out.contains("I1 out 0 PULSE(0 2.5 0 0 0)\n"), "{out}");
+    assert!(out.contains("VF=1.1)"), "{out}");
+    // Import merges the pairs back: the same circuit, plus the control sources of the gates.
+    let back = parse(&out).unwrap_or_else(|e| panic!("{e}\n{out}")).circuit;
+    let n = c.elements.len();
+    assert_eq!(back.nodes[..c.nodes.len()], c.nodes[..]);
+    assert_eq!(back.elements[..n], c.elements[..], "{out}");
+    assert!(back.elements[n..]
+        .iter()
+        .all(|e| matches!(e.kind, ElementKind::VoltageSource(Waveform::Pulse { .. }))));
+    // Exported again, the control sources are reused: export → import is a fixed point.
+    let again = write_spice(&back, "igbt", None).unwrap();
+    assert_eq!(parse(&again).unwrap().circuit, back, "{again}");
+    // Through the schematic: IGBT symbols with and without diode, Step sources.
+    let s = Schematic::from_spice(&out).unwrap();
+    assert!(s
+        .symbols
+        .iter()
+        .any(|y| y.name == "Q1" && matches!(&y.data, SymbolData::Igbt { diode: Some(_), .. })));
+    assert!(s
+        .symbols
+        .iter()
+        .any(|y| y.name == "Q2" && matches!(&y.data, SymbolData::Igbt { diode: None, .. })));
+    assert_eq!(s.to_circuit().unwrap().circuit, back);
+    assert_eq!(parse(&s.to_spice().unwrap()).unwrap().circuit, back);
+
+    // An IGBT whose name starts with S keeps it; a diode merely called `…#ce` that is not in
+    // series with a switch of the matching name stays a diode.
+    let text = "t\nV1 a 0 10\nVg g 0 PULSE(0 1 0 0 0 1u 2u)\nSq a x g 0 SM\nD_SQ#CE x b DM\n\
+                R1 b 0 1\nD_Z#ce b 0 DM\n.model SM SW(RON=0.1 ROFF=1meg VT=0.5)\n\
+                .model DM D(RON=0.05 VF=0.6)\n";
+    let c = parse(text).unwrap().circuit;
+    assert_eq!(c.elements.len(), 5);
+    let q = &c.elements[2];
+    assert_eq!(q.name, "Sq");
+    assert_eq!(
+        (c.nodes[q.a.0 - 1].as_str(), c.nodes[q.b.0 - 1].as_str()),
+        ("a", "b")
+    );
+    assert!(!c.nodes.iter().any(|n| n == "x"));
+    match &q.kind {
+        ElementKind::Igbt {
+            r_on,
+            r_off,
+            v_ce0,
+            gate,
+        } => {
+            // r_on = RON of the switch + RON of the diode.
+            assert_eq!(*r_on, 0.1 + 0.05);
+            assert_eq!(*r_off, 1e6);
+            assert_eq!(*v_ce0, 0.6);
+            assert_eq!(*gate, Pwm::new(5e5, 0.5));
+        }
+        k => panic!("{k:?}"),
+    }
+    assert_eq!(c.elements[4].name, "D_Z#ce");
+    assert!(matches!(c.elements[4].kind, ElementKind::Diode { .. }));
 }
 
 #[test]

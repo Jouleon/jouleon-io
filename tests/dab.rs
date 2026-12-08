@@ -176,7 +176,6 @@ fn stored_schematic_has_the_template_losses() {
                 dc_start: false,
             },
             junction_temperature: Some(25.0),
-            sweep: None,
         },
         ..p
     };

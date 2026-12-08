@@ -95,6 +95,7 @@ impl ProjectV4 {
             load_profile: None,
             optimizer: None,
             transformer: None,
+            sweep: None,
         }
     }
 }

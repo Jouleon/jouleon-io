@@ -58,7 +58,7 @@ pub(crate) fn resonant_study(study: &Study) -> Option<(ResonantOp<'_>, Vec<Strin
 
 impl ResonantOp<'_> {
     /// Transferred power in W (FHA), signed: > 0 forward, < 0 reverse.
-    fn p_out(self) -> jouleon_core::Result<f64> {
+    pub(crate) fn p_out(self) -> jouleon_core::Result<f64> {
         match self {
             ResonantOp::Cllc(o) => o.p_out(),
             ResonantOp::BidirectionalCll(o) => o.p_out(),

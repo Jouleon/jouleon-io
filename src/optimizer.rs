@@ -19,7 +19,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::evaluate::run;
 use crate::magnetics::magnetics_design_inputs;
-use crate::{set_parameter, IoError, Project, ProjectDocument, ProjectParameter};
+use crate::{
+    set_parameter, IoError, Project, ProjectDocument, ProjectParameter, ProjectResult,
+    ProjectSweep, ProjectSweepAxis, SweepRange, SweepSpacing, SweepTarget,
+};
 
 /// What [`optimize`] minimises.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -235,6 +238,16 @@ fn point(
         Control::Continue
     })?
     .result;
+    evaluate_result(project, &r, settings)
+}
+
+/// Objective and constraints of `settings` (see [`evaluate_point`]) from the result `r` of
+/// `project`.
+pub(crate) fn evaluate_result(
+    project: &Project,
+    r: &ProjectResult,
+    settings: &OptimizerSettings,
+) -> Result<Evaluation, IoError> {
     let t_j_max = r
         .devices
         .iter()
@@ -321,11 +334,12 @@ pub fn optimize_observed(
 
 /// Grid sweep of `settings.parameters` (1 to 3) over their bounds with `points` values per
 /// axis and `spacing` (integer parameters rounded), each point evaluated by
-/// [`evaluate_point`] (`jouleon_core::optimize::grid_sweep`).
+/// [`evaluate_point`]. A wrapper of [`crate::sweep_project_with`] with one grid axis per
+/// parameter; the result is its [`crate::ProjectSweepRun::records`].
 ///
 /// # Errors
 ///
-/// As [`optimize_observed`], plus the core's axis errors (more than 3 parameters, too many
+/// As [`optimize_observed`], plus the axis errors (more than 3 parameters, too many
 /// points, log spacing with a bound ≤ 0).
 pub fn sweep(
     doc: &ProjectDocument,
@@ -333,9 +347,60 @@ pub fn sweep(
     points: usize,
     spacing: Spacing,
 ) -> Result<SweepResult, IoError> {
+    sweep_observed(doc, settings, points, spacing, &mut |_| Control::Continue)
+}
+
+/// [`sweep`] with `observer` called after every point ([`Control::Stop`] cancels).
+///
+/// # Errors
+///
+/// As [`sweep`], plus `IoError::Calculation(Error::Cancelled)`.
+pub fn sweep_observed(
+    doc: &ProjectDocument,
+    settings: &OptimizerSettings,
+    points: usize,
+    spacing: Spacing,
+    observer: &mut dyn FnMut(OptimizeProgress) -> Control,
+) -> Result<SweepResult, IoError> {
+    sweep_run(doc, settings, points, spacing, observer).map(|r| r.records)
+}
+
+/// [`sweep_observed`] with every output of the project sweep: the full
+/// [`crate::ProjectSweepRun`] (its `records` are [`sweep_observed`]'s result).
+///
+/// # Errors
+///
+/// As [`sweep_observed`].
+pub fn sweep_run(
+    doc: &ProjectDocument,
+    settings: &OptimizerSettings,
+    points: usize,
+    spacing: Spacing,
+    observer: &mut dyn FnMut(OptimizeProgress) -> Control,
+) -> Result<crate::ProjectSweepRun, IoError> {
     doc.validate()?;
     settings.validate()?;
     check_parameters(&doc.project, settings)?;
+    let sweep = ProjectSweep {
+        axes: settings
+            .parameters
+            .iter()
+            .map(|p| ProjectSweepAxis {
+                target: SweepTarget::Project(p.parameter),
+                range: SweepRange::Grid {
+                    lower: p.lower,
+                    upper: p.upper,
+                    points: u32::try_from(points).unwrap_or(u32::MAX),
+                    spacing: match spacing {
+                        Spacing::Linear => SweepSpacing::Linear,
+                        Spacing::Log => SweepSpacing::Log,
+                    },
+                },
+            })
+            .collect(),
+        outputs: Vec::new(),
+    };
+    // Keep the core's own errors for the axis and grid checks of the former direct call.
     let axes: Vec<SweepAxis> = settings
         .parameters
         .iter()
@@ -348,8 +413,22 @@ pub fn sweep(
             integer: p.parameter.is_integer(),
         })
         .collect();
-    let mut objective = |x: &[f64]| evaluate_point(doc, settings, x).map_err(to_core_error);
-    grid_sweep(&axes, &mut objective, &mut |_| Control::Continue).map_err(IoError::Calculation)
+    let check = grid_sweep(&axes, &mut |_| Ok(Evaluation::default()), &mut |_| {
+        Control::Stop
+    });
+    match check {
+        Err(jouleon_core::Error::Cancelled) => {}
+        Err(e) => return Err(IoError::Calculation(e)),
+        Ok(_) => {}
+    }
+    crate::sweep::sweep_components(
+        &doc.project,
+        &doc.components,
+        &sweep,
+        Some(settings),
+        &mut |_| Control::Continue,
+        observer,
+    )
 }
 
 /// Every parameter can be set on the project (fails early instead of at every point).
@@ -366,7 +445,7 @@ fn check_parameters(project: &Project, settings: &OptimizerSettings) -> Result<(
     Ok(())
 }
 
-fn to_core_error(e: IoError) -> jouleon_core::Error {
+pub(crate) fn to_core_error(e: IoError) -> jouleon_core::Error {
     match e {
         IoError::Calculation(e) => e,
         other => jouleon_core::Error::InvalidParameter(other.to_string()),

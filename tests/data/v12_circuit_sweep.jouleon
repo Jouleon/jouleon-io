@@ -1,0 +1,219 @@
+{
+  "format_version": 12,
+  "name": "RC step with a load sweep (own circuit, format 12)",
+  "units": "si",
+  "parts": [],
+  "thermal": {
+    "type": "per_device",
+    "t_ambient": 25.0,
+    "devices": []
+  },
+  "study": {
+    "type": "circuit",
+    "schematic": {
+      "title": "RC step (tests/reference/transient/rc-step)",
+      "symbols": [
+        {
+          "name": "V1",
+          "kind": "voltage_source",
+          "params": {
+            "waveform": {
+              "Dc": {
+                "value": 10.0
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "R1",
+          "kind": "resistor",
+          "params": {
+            "r": 1000.0
+          },
+          "position": {
+            "x": 4,
+            "y": 4
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "C1",
+          "kind": "capacitor",
+          "params": {
+            "c": 1e-06,
+            "v0": 0.0
+          },
+          "position": {
+            "x": 8,
+            "y": 4
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "ground",
+          "position": {
+            "x": 0,
+            "y": 6
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "ground",
+          "position": {
+            "x": 8,
+            "y": 6
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "in"
+          },
+          "position": {
+            "x": -2,
+            "y": -2
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "out"
+          },
+          "position": {
+            "x": 3,
+            "y": -4
+          },
+          "rotation": 0,
+          "mirror": false
+        }
+      ],
+      "wires": [
+        {
+          "points": [
+            {
+              "x": 0,
+              "y": 2
+            },
+            {
+              "x": 0,
+              "y": -2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 4,
+              "y": 2
+            },
+            {
+              "x": 4,
+              "y": -2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 4,
+              "y": 6
+            },
+            {
+              "x": 4,
+              "y": 7
+            },
+            {
+              "x": 5,
+              "y": 7
+            },
+            {
+              "x": 5,
+              "y": -4
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 8,
+              "y": 2
+            },
+            {
+              "x": 8,
+              "y": -4
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -2,
+              "y": -2
+            },
+            {
+              "x": 4,
+              "y": -2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 3,
+              "y": -4
+            },
+            {
+              "x": 8,
+              "y": -4
+            }
+          ]
+        }
+      ],
+      "junctions": [
+        {
+          "x": 0,
+          "y": -2
+        },
+        {
+          "x": 5,
+          "y": -4
+        }
+      ]
+    },
+    "analysis": {
+      "mode": "transient",
+      "t_stop": 0.005,
+      "h_max": 1e-05,
+      "dc_start": false
+    },
+    "sweep": {
+      "symbol": "R1",
+      "parameter": "r",
+      "values": [
+        500.0,
+        1000.0,
+        2000.0
+      ]
+    }
+  },
+  "simulation": {
+    "mode": "analytic"
+  }
+}

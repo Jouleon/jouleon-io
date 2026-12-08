@@ -174,12 +174,12 @@ impl Project {
                 },
                 schematic: l.schematic,
                 junction_temperature: None,
-                sweep: None,
             },
             simulation: Simulation::default(),
             load_profile: None,
             optimizer: None,
             transformer: None,
+            sweep: None,
         })
     }
 }

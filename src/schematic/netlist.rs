@@ -14,6 +14,8 @@ pub(super) struct Analysis {
     pub pin_node: Vec<Vec<Option<NodeId>>>,
     /// Node names; `nodes[k]` names `NodeId(k + 1)`.
     pub nodes: Vec<String>,
+    /// Connectivity of every wire, pin and junction ([`super::SchematicNets`]).
+    pub nets: super::SchematicNets,
 }
 
 struct UnionFind(Vec<usize>);
@@ -215,6 +217,43 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
         }
     }
     let ground_root = ground_item.map(|g| uf.find(g));
+
+    // --- Net index of every wire, pin and junction (dense, by first item).
+    let nets = {
+        let mut dense: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut net_of = |uf: &mut UnionFind, item: usize| {
+            let root = uf.find(item);
+            let next = dense.len();
+            *dense.entry(root).or_insert(next)
+        };
+        let wires: Vec<usize> = (0..n_w).map(|w| net_of(&mut uf, w)).collect();
+        let pins: Vec<Vec<usize>> = pins
+            .iter()
+            .enumerate()
+            .map(|(k, p)| {
+                (0..p.len())
+                    .map(|j| net_of(&mut uf, pin_item[k] + j))
+                    .collect()
+            })
+            .collect();
+        let junctions: Vec<Option<usize>> = s
+            .junctions
+            .iter()
+            .map(|&j| {
+                let item = pin_at
+                    .get(&j)
+                    .and_then(|v| v.first().copied())
+                    .or_else(|| wires_at(j).first().copied())?;
+                Some(net_of(&mut uf, item))
+            })
+            .collect();
+        super::SchematicNets {
+            count: dense.len(),
+            wires,
+            pins,
+            junctions,
+        }
+    };
 
     // --- Element pins per net.
     let is_el: Vec<bool> = s.symbols.iter().map(|y| y.kind().is_element()).collect();
@@ -585,5 +624,6 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
         diags,
         pin_node,
         nodes,
+        nets,
     }
 }

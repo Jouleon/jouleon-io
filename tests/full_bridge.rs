@@ -78,7 +78,6 @@ fn stored_schematic_gives_the_template_mode3_losses() {
                 dc_start: false,
             },
             junction_temperature: Some(T_J),
-            sweep: None,
         },
         ..project.clone()
     };

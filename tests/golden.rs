@@ -30,10 +30,10 @@ const GOLDEN: [(u32, &str); 8] = [
 const V7: &str = include_str!("golden/v7.jouleon");
 const V8: &str = include_str!("golden/v8.jouleon");
 
-/// `text` with its `"format_version": 7` replaced by the current version 12: the migrations
-/// v7 → v8 → … → v12 change nothing else.
+/// `text` with its `"format_version": 7` replaced by the current version 13: the migrations
+/// v7 → v8 → … → v13 change nothing else.
 fn as_v8(text: &str) -> String {
-    let s = text.replacen("\"format_version\": 7,", "\"format_version\": 12,", 1);
+    let s = text.replacen("\"format_version\": 7,", "\"format_version\": 13,", 1);
     assert_ne!(s, text);
     s
 }
@@ -75,7 +75,7 @@ fn check_reference_case(r: &ProjectResult, file: &str) {
 
 #[test]
 fn golden_files_have_their_version() {
-    assert_eq!(FORMAT_VERSION, 12);
+    assert_eq!(FORMAT_VERSION, 13);
     for (version, text) in GOLDEN {
         let v: Value = serde_json::from_str(text).unwrap();
         assert_eq!(v["format_version"], version);
@@ -93,10 +93,10 @@ fn every_golden_file_loads_migrates_and_evaluates_to_the_reference_case() {
         assert_eq!(r.devices[1].part, "low_side");
         check_reference_case(&r, &file);
 
-        // Migrated to the current version: written as version 12, read back equal, and
+        // Migrated to the current version: written as version 13, read back equal, and
         // written again byte for byte.
         let s = doc.to_json().unwrap();
-        assert!(s.starts_with("{\n  \"format_version\": 12,"), "{file}");
+        assert!(s.starts_with("{\n  \"format_version\": 13,"), "{file}");
         let again = ProjectDocument::from_json(&s).unwrap();
         assert_eq!(again, doc, "{file}");
         assert_eq!(again.to_json().unwrap(), s, "{file}");
@@ -166,7 +166,7 @@ fn v7_round_trip_is_byte_stable() {
     let v8 = ProjectDocument::from_json(V8).unwrap();
     assert_eq!(
         v8.to_json().unwrap(),
-        V8.replacen("\"format_version\": 8,", "\"format_version\": 12,", 1)
+        V8.replacen("\"format_version\": 8,", "\"format_version\": 13,", 1)
     );
     assert!(v8.project.load_profile.is_some() && v8.project.optimizer.is_some());
     let mut stripped = v8.clone();
@@ -262,7 +262,7 @@ fn project_from_json_refuses_to_drop_embedded_components() {
 
 #[test]
 fn newer_version_is_a_typed_error() {
-    for v in [13_u64, 1000] {
+    for v in [14_u64, 1000] {
         let text = V8.replacen(
             "\"format_version\": 8,",
             &format!("\"format_version\": {v},"),

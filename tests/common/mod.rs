@@ -62,6 +62,7 @@ pub fn buck() -> Project {
         load_profile: None,
         optimizer: None,
         transformer: None,
+        sweep: None,
     }
 }
 
@@ -91,6 +92,7 @@ pub fn half_bridge() -> Project {
         load_profile: None,
         optimizer: None,
         transformer: None,
+        sweep: None,
     }
 }
 
@@ -146,6 +148,7 @@ pub fn b6() -> Project {
         load_profile: None,
         optimizer: None,
         transformer: None,
+        sweep: None,
     }
 }
 
