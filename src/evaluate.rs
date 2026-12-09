@@ -212,6 +212,70 @@ pub fn loss_warning_message(w: &LossWarning) -> String {
     }
 }
 
+/// Structured form of a core loss-model warning for machine consumers (tool results:
+/// `warning_details`), the counterpart of [`loss_warning_message`]. The numbers are the core's
+/// raw values (no rounding, no arithmetic); the keys carry their SI unit:
+///
+/// - `OutsideSteinmetzFitRange` → `{"code": "outside_steinmetz_fit_range", "quantity":
+///   "frequency" | "flux_density_peak" | "temperature", "unit": "Hz" | "T" | "°C", "value",
+///   "min", "max"}` (`value`, `min`, `max` in `unit`; `min` / `max` `null` when the bound is
+///   not stated);
+/// - `BuckDiscontinuousConduction` → `{"code": "buck_discontinuous_conduction", "i_out_a",
+///   "half_ripple_a"}` (A);
+/// - `DcBiasNotModelled` → `{"code": "dc_bias_not_modelled", "b_dc_t", "delta_b_t"}` (T; signed
+///   DC flux density and peak-to-peak AC swing);
+/// - `FluxDensityAboveSaturation` → `{"code": "flux_density_above_saturation", "b_max_t",
+///   "b_sat_t"}` (T);
+/// - `JunctionTemperatureAboveMaximum` → `{"code": "junction_temperature_above_maximum",
+///   "t_j_c", "t_j_max_c"}` (°C).
+///
+/// The codes and keys are a contract (additive changes only).
+pub fn loss_warning_json(w: &LossWarning) -> serde_json::Value {
+    use serde_json::json;
+    match *w {
+        LossWarning::OutsideSteinmetzFitRange {
+            quantity,
+            value,
+            min,
+            max,
+        } => {
+            let (quantity, unit) = match quantity {
+                FitQuantity::Frequency => ("frequency", "Hz"),
+                FitQuantity::FluxDensityPeak => ("flux_density_peak", "T"),
+                FitQuantity::Temperature => ("temperature", "°C"),
+            };
+            json!({
+                "code": "outside_steinmetz_fit_range",
+                "quantity": quantity,
+                "unit": unit,
+                "value": value,
+                "min": min,
+                "max": max,
+            })
+        }
+        LossWarning::BuckDiscontinuousConduction { i_out, half_ripple } => json!({
+            "code": "buck_discontinuous_conduction",
+            "i_out_a": i_out,
+            "half_ripple_a": half_ripple,
+        }),
+        LossWarning::DcBiasNotModelled { b_dc, delta_b } => json!({
+            "code": "dc_bias_not_modelled",
+            "b_dc_t": b_dc,
+            "delta_b_t": delta_b,
+        }),
+        LossWarning::FluxDensityAboveSaturation { b_max, b_sat } => json!({
+            "code": "flux_density_above_saturation",
+            "b_max_t": b_max,
+            "b_sat_t": b_sat,
+        }),
+        LossWarning::JunctionTemperatureAboveMaximum { t_j, t_j_max } => json!({
+            "code": "junction_temperature_above_maximum",
+            "t_j_c": t_j,
+            "t_j_max_c": t_j_max,
+        }),
+    }
+}
+
 /// Maximum junction temperature T_j,max in °C of the component `library_id` (project
 /// component first, then built-in; MOSFET or IGBT record), `None` when unknown or not stated.
 pub fn part_t_j_max(components: &Library, library_id: &str) -> Option<f64> {
@@ -1958,5 +2022,82 @@ mod sig4_tests {
         assert_eq!(sig4(1.23456), "1.235");
         assert_eq!(sig4(0.000123456), "0.0001235");
         assert_eq!(sig4(0.0), "0");
+    }
+}
+
+#[cfg(test)]
+mod loss_warning_json_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Every `LossWarning` variant maps to its code and fields, raw values, same units.
+    #[test]
+    fn every_variant_maps_to_its_code_and_fields() {
+        let cases = [
+            (
+                LossWarning::OutsideSteinmetzFitRange {
+                    quantity: FitQuantity::Frequency,
+                    value: 625e3,
+                    min: Some(20e3),
+                    max: Some(500e3),
+                },
+                json!({"code": "outside_steinmetz_fit_range", "quantity": "frequency",
+                       "unit": "Hz", "value": 625e3, "min": 20e3, "max": 500e3}),
+            ),
+            (
+                LossWarning::OutsideSteinmetzFitRange {
+                    quantity: FitQuantity::FluxDensityPeak,
+                    value: 0.35,
+                    min: None,
+                    max: Some(0.3),
+                },
+                json!({"code": "outside_steinmetz_fit_range", "quantity": "flux_density_peak",
+                       "unit": "T", "value": 0.35, "min": null, "max": 0.3}),
+            ),
+            (
+                LossWarning::OutsideSteinmetzFitRange {
+                    quantity: FitQuantity::Temperature,
+                    value: -10.0,
+                    min: Some(0.0),
+                    max: None,
+                },
+                json!({"code": "outside_steinmetz_fit_range", "quantity": "temperature",
+                       "unit": "°C", "value": -10.0, "min": 0.0, "max": null}),
+            ),
+            (
+                LossWarning::BuckDiscontinuousConduction {
+                    i_out: 1.5,
+                    half_ripple: 2.0,
+                },
+                json!({"code": "buck_discontinuous_conduction", "i_out_a": 1.5,
+                       "half_ripple_a": 2.0}),
+            ),
+            (
+                LossWarning::DcBiasNotModelled {
+                    b_dc: -0.45,
+                    delta_b: 0.09,
+                },
+                json!({"code": "dc_bias_not_modelled", "b_dc_t": -0.45, "delta_b_t": 0.09}),
+            ),
+            (
+                LossWarning::FluxDensityAboveSaturation {
+                    b_max: 0.44999999999999996,
+                    b_sat: 0.39,
+                },
+                json!({"code": "flux_density_above_saturation",
+                       "b_max_t": 0.44999999999999996, "b_sat_t": 0.39}),
+            ),
+            (
+                LossWarning::JunctionTemperatureAboveMaximum {
+                    t_j: 176.0,
+                    t_j_max: 175.0,
+                },
+                json!({"code": "junction_temperature_above_maximum", "t_j_c": 176.0,
+                       "t_j_max_c": 175.0}),
+            ),
+        ];
+        for (w, want) in cases {
+            assert_eq!(loss_warning_json(&w), want, "{w:?}");
+        }
     }
 }
