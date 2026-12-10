@@ -43,6 +43,9 @@
 //! [`schematic`] is the schematic editor's file format (`*.jsch.json`): symbols on a grid,
 //! wires and net labels, net extraction to a `Circuit`, automatic placement of a netlist and
 //! SPICE export.
+//!
+//! With the feature `surrogate` (off by default), [`surrogate_optimize`] runs the
+//! surrogate-assisted optimisation of `jouleon-surrogate` with [`evaluate_point`] as kernel.
 
 mod circuit;
 mod circuit_project;
@@ -60,6 +63,8 @@ pub mod registry;
 mod resonant;
 pub mod schematic;
 pub mod spice;
+#[cfg(feature = "surrogate")]
+mod surrogate;
 mod sweep;
 mod transformer;
 mod v1;
@@ -114,6 +119,8 @@ pub use registry::{
     template_value, template_values, templates, TemplateChoice, TemplateGroup, TemplateInfo,
     TemplateParameter, TemplateRole, TemplateTopology,
 };
+#[cfg(feature = "surrogate")]
+pub use surrogate::{surrogate_optimize, ProjectSurrogateRun};
 pub use sweep::{
     check_project_sweep, sweep_project, sweep_project_with, ProjectSweep, ProjectSweepAxis,
     ProjectSweepPoint, ProjectSweepRun, SweepOutput, SweepPointResult, SweepRange, SweepSpacing,
