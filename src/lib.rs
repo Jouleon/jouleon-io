@@ -54,6 +54,7 @@ mod isolated;
 mod magnetics;
 mod mission;
 mod optimizer;
+pub mod parallel;
 mod params;
 pub mod registry;
 mod resonant;
