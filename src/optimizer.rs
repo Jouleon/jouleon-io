@@ -432,7 +432,10 @@ pub fn sweep_run(
 }
 
 /// Every parameter can be set on the project (fails early instead of at every point).
-fn check_parameters(project: &Project, settings: &OptimizerSettings) -> Result<(), IoError> {
+pub(crate) fn check_parameters(
+    project: &Project,
+    settings: &OptimizerSettings,
+) -> Result<(), IoError> {
     let mut p = project.clone();
     for q in &settings.parameters {
         let value = if q.parameter.is_integer() {

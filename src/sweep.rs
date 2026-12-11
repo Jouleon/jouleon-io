@@ -407,33 +407,76 @@ pub(crate) fn sweep_components(
     run_observer: &mut dyn FnMut(Progress) -> Control,
     observer: &mut dyn FnMut(OptimizeProgress) -> Control,
 ) -> Result<ProjectSweepRun, IoError> {
+    sweep_components_threads(
+        project,
+        components,
+        sweep,
+        optimizer,
+        crate::parallel::threads(),
+        run_observer,
+        observer,
+    )
+}
+
+/// [`sweep_components`] on `threads` worker threads (1: serial, in grid order).
+pub(crate) fn sweep_components_threads(
+    project: &Project,
+    components: &Library,
+    sweep: &ProjectSweep,
+    optimizer: Option<&OptimizerSettings>,
+    threads: usize,
+    run_observer: &mut dyn FnMut(Progress) -> Control,
+    observer: &mut dyn FnMut(OptimizeProgress) -> Control,
+) -> Result<ProjectSweepRun, IoError> {
     check_project_sweep(project, sweep)?;
     let axis_values = sweep.axis_values()?;
     let circuit = matches!(project.study, Study::Circuit { .. });
     let optimizer = optimizer.filter(|_| !circuit);
-    let mut side: Vec<PointRecord> = Vec::new();
-    let cancelled = std::cell::Cell::new(false);
-    let mut objective = |x: &[f64]| -> jouleon_core::Result<Evaluation> {
-        let rec = evaluate(project, components, &sweep.axes, x, optimizer, run_observer);
-        let out = match &rec.outcome {
-            Outcome::Cancelled => {
-                cancelled.set(true);
-                Err(jouleon_core::Error::Cancelled)
+    // The grid in row-major order (last axis fastest), as `grid_sweep_values` walks it.
+    let total = axis_values.iter().map(Vec::len).product::<usize>();
+    let mut grid: Vec<Vec<f64>> = Vec::with_capacity(total);
+    let mut digit = vec![0usize; axis_values.len()];
+    for _ in 0..total {
+        grid.push(digit.iter().zip(&axis_values).map(|(&d, v)| v[d]).collect());
+        for k in (0..digit.len()).rev() {
+            digit[k] += 1;
+            if digit[k] < axis_values[k].len() {
+                break;
             }
+            digit[k] = 0;
+        }
+    }
+    // The kernel runs, in parallel (`crate::parallel`); results in grid order.
+    let mut failed = 0;
+    let side = crate::parallel::map_points(
+        &grid,
+        threads,
+        |x: &Vec<f64>, obs: &mut dyn FnMut(Progress) -> Control| {
+            evaluate(project, components, &sweep.axes, x, optimizer, obs)
+        },
+        &|r: &PointRecord| matches!(r.outcome, Outcome::Cancelled),
+        run_observer,
+        &mut |n, total, r: &PointRecord| {
+            if r.failed() {
+                failed += 1;
+            }
+            observer(OptimizeProgress::new(n, Some(total), failed, None))
+        },
+    )
+    .ok_or(IoError::Calculation(jouleon_core::Error::Cancelled))?;
+    // The core's bookkeeping (records, failure checks) over the finished points, in order.
+    let mut k = 0;
+    let mut objective = |_: &[f64]| -> jouleon_core::Result<Evaluation> {
+        let out = match &side[k].outcome {
+            Outcome::Cancelled => Err(jouleon_core::Error::Cancelled),
             Outcome::Failed(f) => Err(f.core.clone()),
             Outcome::Done(ev) => ev.clone(),
         };
-        side.push(rec);
+        k += 1;
         out
     };
-    let records = grid_sweep_values(&axis_values, &mut objective, &mut |p| {
-        if cancelled.get() {
-            Control::Stop
-        } else {
-            observer(p)
-        }
-    })
-    .map_err(IoError::Calculation)?;
+    let records = grid_sweep_values(&axis_values, &mut objective, &mut |_| Control::Continue)
+        .map_err(IoError::Calculation)?;
     let mut outputs: Vec<SweepOutput> = Vec::new();
     for rec in &side {
         for (key, unit, _) in &rec.values {
@@ -513,6 +556,21 @@ struct PointRecord {
     values: Vec<(String, String, Option<f64>)>,
     outcome: Outcome,
     result: Option<SweepPointResult>,
+}
+
+impl PointRecord {
+    /// Whether the core records the point as failed (run or objective error, or a
+    /// non-finite objective or constraint value).
+    fn failed(&self) -> bool {
+        match &self.outcome {
+            Outcome::Done(Ok(ev)) => ev
+                .objectives
+                .iter()
+                .chain(&ev.constraints)
+                .any(|v| !v.is_finite()),
+            _ => true,
+        }
+    }
 }
 
 fn failed(f: PointFail) -> PointRecord {
@@ -655,5 +713,141 @@ fn evaluate(
         values,
         outcome,
         result: Some(SweepPointResult::Template(r)),
+    }
+}
+
+#[cfg(test)]
+mod parallel_tests {
+    use super::*;
+    use crate::ProjectDocument;
+
+    const BUCK: &str = include_str!("../../../examples/projects/buck-optimizer.jouleon");
+    const CIRCUIT: &str = include_str!("../tests/data/v12_circuit_sweep.jouleon");
+
+    fn run(
+        project: &Project,
+        components: &Library,
+        sweep: &ProjectSweep,
+        optimizer: Option<&OptimizerSettings>,
+        threads: usize,
+    ) -> (ProjectSweepRun, Vec<OptimizeProgress>) {
+        let mut seen = Vec::new();
+        let r = sweep_components_threads(
+            project,
+            components,
+            sweep,
+            optimizer,
+            threads,
+            &mut |_| Control::Continue,
+            &mut |p| {
+                seen.push(p);
+                Control::Continue
+            },
+        )
+        .unwrap();
+        (r, seen)
+    }
+
+    /// Parallel and serial sweeps give the same points bit for bit, including failed ones,
+    /// and the same final progress.
+    #[test]
+    fn parallel_equals_serial() {
+        let doc = ProjectDocument::from_json(BUCK).unwrap();
+        let sw = ProjectSweep {
+            axes: vec![
+                ProjectSweepAxis {
+                    target: SweepTarget::Project(ProjectParameter::LoadCurrent),
+                    // -5 A fails in the kernel: failed points must line up too.
+                    range: SweepRange::Values(vec![-5.0, 5.0, 10.0, 15.0, 20.0]),
+                },
+                ProjectSweepAxis {
+                    target: SweepTarget::Project(ProjectParameter::SwitchingFrequency),
+                    range: SweepRange::Grid {
+                        lower: 5e4,
+                        upper: 4e5,
+                        points: 4,
+                        spacing: SweepSpacing::Log,
+                    },
+                },
+            ],
+            outputs: Vec::new(),
+        };
+        let opt = doc.project.optimizer.clone();
+        let (serial, p1) = run(&doc.project, &doc.components, &sw, opt.as_ref(), 1);
+        for threads in [2, 4, 7] {
+            let (par, p2) = run(&doc.project, &doc.components, &sw, opt.as_ref(), threads);
+            assert_eq!(par, serial, "threads = {threads}");
+            assert_eq!(p2.len(), p1.len());
+            assert_eq!(p2.last(), p1.last());
+            let counts: Vec<usize> = p2.iter().map(|p| p.evaluations).collect();
+            assert_eq!(counts, (1..=20).collect::<Vec<_>>());
+        }
+        assert!(serial.failed() >= 1, "the -5 A row should fail");
+        assert_eq!(p1.last().unwrap().failed, serial.records.failed());
+
+        let c = Project::from_json(CIRCUIT).unwrap();
+        let csw = ProjectSweep::circuit_values("R1", "r", vec![500.0, 1000.0, 2000.0, 4000.0]);
+        let lib = Library::default();
+        let (serial, _) = run(&c, &lib, &csw, None, 1);
+        let (par, _) = run(&c, &lib, &csw, None, 3);
+        assert_eq!(par, serial);
+    }
+
+    #[test]
+    fn parallel_cancel() {
+        let doc = ProjectDocument::from_json(BUCK).unwrap();
+        let sw = ProjectSweep {
+            axes: vec![ProjectSweepAxis {
+                target: SweepTarget::Project(ProjectParameter::LoadCurrent),
+                range: SweepRange::Values(vec![5.0, 10.0, 15.0, 20.0, 25.0, 30.0]),
+            }],
+            outputs: Vec::new(),
+        };
+        for threads in [1, 3] {
+            let e = sweep_components_threads(
+                &doc.project,
+                &doc.components,
+                &sw,
+                None,
+                threads,
+                &mut |_| Control::Continue,
+                &mut |p| {
+                    if p.evaluations >= 2 {
+                        Control::Stop
+                    } else {
+                        Control::Continue
+                    }
+                },
+            )
+            .unwrap_err();
+            assert!(
+                matches!(e, IoError::Calculation(jouleon_core::Error::Cancelled)),
+                "{e:?}"
+            );
+        }
+        // A stop from the observer of the single runs (forwarded from the workers).
+        let c = Project::from_json(CIRCUIT).unwrap();
+        let csw = ProjectSweep::circuit_values("R1", "r", vec![500.0, 1000.0, 2000.0, 4000.0]);
+        for threads in [1, 3] {
+            let mut seen = 0;
+            let e = sweep_components_threads(
+                &c,
+                &Library::default(),
+                &csw,
+                None,
+                threads,
+                &mut |_| {
+                    seen += 1;
+                    Control::Stop
+                },
+                &mut |_| Control::Continue,
+            )
+            .unwrap_err();
+            assert!(seen >= 1);
+            assert!(
+                matches!(e, IoError::Calculation(jouleon_core::Error::Cancelled)),
+                "{e:?}"
+            );
+        }
     }
 }

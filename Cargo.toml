@@ -15,6 +15,14 @@ jouleon-library = { workspace = true }
 jouleon-fem2d = { path = "../jouleon-fem2d" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# Surrogate-assisted optimisation (feature `surrogate`, v2.13.0). Workspace crate (AGPL, like
+# this one); pulls burn (MIT OR Apache-2.0, pure Rust). Optional so that the default build of
+# jouleon-io and its users does not compile burn.
+jouleon-surrogate = { workspace = true, optional = true }
+
+[features]
+default = []
+surrogate = ["dep:jouleon-surrogate"]
 
 [dev-dependencies]
 # Cross-check of `evaluate` against the AI tool results. jouleon-ai depends on jouleon-io

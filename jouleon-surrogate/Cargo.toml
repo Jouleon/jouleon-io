@@ -1,0 +1,15 @@
+[package]
+name = "jouleon-surrogate"
+description = "Jouleon surrogate models (RBF, MLP ensemble) and surrogate-assisted optimisation (no physics, no I/O)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+jouleon-core = { workspace = true }
+# MLP ensemble training (Flex CPU backend with autodiff). MIT OR Apache-2.0, pure Rust, builds
+# for aarch64-linux-android and wasm32; see the workspace entry for the feature choice.
+burn = { workspace = true }
+serde = { workspace = true }
