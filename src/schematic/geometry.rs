@@ -31,6 +31,15 @@ pub enum SymbolKind {
     /// `ElementKind::Winding`s, `Circuit::transformer`); pins `a1`, `b1`, `a2`, `b2`
     /// (, `a3`, `b3` (, `a4`, `b4`)), the `a` pin of each winding is its dotted end.
     Transformer,
+    /// Voltage-controlled voltage source (`ElementKind::Vcvs`): output pins `plus`, `minus`,
+    /// control pins `ctrl_plus`, `ctrl_minus`.
+    Vcvs,
+    /// Voltage-controlled current source (`ElementKind::Vccs`): output pins `a`, `b` (the
+    /// current flows a → b through the source), control pins `ctrl_plus`, `ctrl_minus`.
+    Vccs,
+    /// Ideal operational amplifier (`ElementKind::OpAmp`, nullor): pins `out`, `ref` (output
+    /// reference, usually ground), `in_plus`, `in_minus`.
+    OpAmp,
     /// Ground: its pin is node 0.
     Ground,
     /// Net label: every pin on a net label with the same name is one net.
@@ -41,7 +50,7 @@ pub enum SymbolKind {
 
 impl SymbolKind {
     /// Every symbol kind, in the order of this enum.
-    pub const ALL: [SymbolKind; 13] = [
+    pub const ALL: [SymbolKind; 16] = [
         SymbolKind::Resistor,
         SymbolKind::Capacitor,
         SymbolKind::Inductor,
@@ -52,6 +61,9 @@ impl SymbolKind {
         SymbolKind::Mosfet,
         SymbolKind::Igbt,
         SymbolKind::Transformer,
+        SymbolKind::Vcvs,
+        SymbolKind::Vccs,
+        SymbolKind::OpAmp,
         SymbolKind::Ground,
         SymbolKind::NetLabel,
         SymbolKind::Probe,
@@ -62,6 +74,16 @@ impl SymbolKind {
         !matches!(
             self,
             SymbolKind::Ground | SymbolKind::NetLabel | SymbolKind::Probe
+        )
+    }
+
+    /// True for the controlled kinds (VCVS, VCCS, operational amplifier): pins 1 and 2 are
+    /// the output (terminals `a`, `b`), pins 3 and 4 the control nodes, which carry no
+    /// current.
+    pub fn is_controlled(self) -> bool {
+        matches!(
+            self,
+            SymbolKind::Vcvs | SymbolKind::Vccs | SymbolKind::OpAmp
         )
     }
 }
@@ -117,6 +139,28 @@ const TRANSFORMER_4: [PinDef; 8] = [
     pin("a4", 2, 2),
     pin("b4", 2, 4),
 ];
+/// Controlled source: output on the vertical axis as a voltage source, control pins on the
+/// left.
+const VCVS: [PinDef; 4] = [
+    pin("plus", 0, -2),
+    pin("minus", 0, 2),
+    pin("ctrl_plus", -2, -1),
+    pin("ctrl_minus", -2, 1),
+];
+const VCCS: [PinDef; 4] = [
+    pin("a", 0, -2),
+    pin("b", 0, 2),
+    pin("ctrl_plus", -2, -1),
+    pin("ctrl_minus", -2, 1),
+];
+/// Operational amplifier: triangle pointing right, inputs on the left (inverting on top),
+/// output on the right, output reference below.
+const OP_AMP: [PinDef; 4] = [
+    pin("out", 3, 0),
+    pin("ref", 0, 2),
+    pin("in_plus", -3, 1),
+    pin("in_minus", -3, -1),
+];
 const GROUND: [PinDef; 1] = [pin("gnd", 0, 0)];
 const NET_LABEL: [PinDef; 1] = [pin("net", 0, 0)];
 const PROBE: [PinDef; 1] = [pin("p", 0, 0)];
@@ -134,6 +178,16 @@ const PROBE: [PinDef; 1] = [pin("p", 0, 0)];
 /// | diode | `anode` | `cathode` |
 /// | MOSFET (body diode anode at `source`) | `drain` | `source` |
 /// | IGBT (diode anode at `emitter`) | `collector` | `emitter` |
+///
+/// The controlled kinds have four pins: the output (terminals `a`, `b` of the core element)
+/// first, then the control nodes [cp, cn] (the inputs [non-inverting, inverting] of an
+/// amplifier):
+///
+/// | Kind | Pins |
+/// |------|------|
+/// | VCVS (v_plus − v_minus = gain·(v_ctrl_plus − v_ctrl_minus)) | `plus` (0, −2), `minus` (0, 2), `ctrl_plus` (−2, −1), `ctrl_minus` (−2, 1) |
+/// | VCCS (gm·(v_ctrl_plus − v_ctrl_minus) flows a → b) | `a` (0, −2), `b` (0, 2), `ctrl_plus` (−2, −1), `ctrl_minus` (−2, 1) |
+/// | operational amplifier | `out` (3, 0), `ref` (0, 2), `in_plus` (−3, 1), `in_minus` (−3, −1) |
 ///
 /// Ground (`gnd`), net label (`net`) and probe (`p`) have one pin at (0, 0). The gate of a
 /// switch, MOSFET or IGBT is a PWM parameter, not a pin.
@@ -159,6 +213,9 @@ pub fn pin_offsets(kind: SymbolKind) -> &'static [PinDef] {
         SymbolKind::Mosfet => &MOSFET,
         SymbolKind::Igbt => &IGBT,
         SymbolKind::Transformer => &TRANSFORMER_2,
+        SymbolKind::Vcvs => &VCVS,
+        SymbolKind::Vccs => &VCCS,
+        SymbolKind::OpAmp => &OP_AMP,
         SymbolKind::Ground => &GROUND,
         SymbolKind::NetLabel => &NET_LABEL,
         SymbolKind::Probe => &PROBE,

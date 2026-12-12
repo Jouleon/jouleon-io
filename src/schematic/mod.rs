@@ -261,6 +261,23 @@ pub enum SymbolData {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         core: Option<TransformerCore>,
     },
+    /// Voltage-controlled voltage source (`ElementKind::Vcvs`, SPICE `E`): v_plus − v_minus =
+    /// `gain`·(v_ctrl_plus − v_ctrl_minus); no current flows into the control pins.
+    Vcvs {
+        /// Voltage gain in V/V (finite).
+        gain: f64,
+    },
+    /// Voltage-controlled current source (`ElementKind::Vccs`, SPICE `G`): the current
+    /// `gm`·(v_ctrl_plus − v_ctrl_minus) flows from `a` through the source into `b`; no
+    /// current flows into the control pins.
+    Vccs {
+        /// Transconductance g_m in S (A/V, finite).
+        gm: f64,
+    },
+    /// Ideal operational amplifier (`ElementKind::OpAmp`, nullor): the output `out` against
+    /// `ref` supplies whatever current makes v_in_plus = v_in_minus; no current flows into
+    /// the inputs. Needs a feedback path from the output to the inputs. No parameters.
+    OpAmp,
     /// Ground (node 0).
     Ground,
     /// Net label naming the net under its pin.
@@ -286,6 +303,9 @@ impl SymbolData {
             SymbolData::Mosfet { .. } => SymbolKind::Mosfet,
             SymbolData::Igbt { .. } => SymbolKind::Igbt,
             SymbolData::Transformer { .. } => SymbolKind::Transformer,
+            SymbolData::Vcvs { .. } => SymbolKind::Vcvs,
+            SymbolData::Vccs { .. } => SymbolKind::Vccs,
+            SymbolData::OpAmp => SymbolKind::OpAmp,
             SymbolData::Ground => SymbolKind::Ground,
             SymbolData::NetLabel { .. } => SymbolKind::NetLabel,
             SymbolData::Probe => SymbolKind::Probe,
@@ -328,13 +348,40 @@ impl SymbolData {
                 c.transformer(name, *l_m, &ws, core.clone());
                 c.elements
             }
+            SymbolData::Vcvs { gain } => vec![Element {
+                name: name.to_string(),
+                a: node(0),
+                b: node(1),
+                kind: ElementKind::Vcvs {
+                    gain: *gain,
+                    control: [node(2), node(3)],
+                },
+            }],
+            SymbolData::Vccs { gm } => vec![Element {
+                name: name.to_string(),
+                a: node(0),
+                b: node(1),
+                kind: ElementKind::Vccs {
+                    gm: *gm,
+                    control: [node(2), node(3)],
+                },
+            }],
+            SymbolData::OpAmp => vec![Element {
+                name: name.to_string(),
+                a: node(0),
+                b: node(1),
+                kind: ElementKind::OpAmp {
+                    inputs: [node(2), node(3)],
+                },
+            }],
             d => d.elements(name, node(0), node(1)),
         }
     }
 
     /// The core elements of a two-pin symbol `name` between `a` and `b` (empty for ground,
     /// net label and probe). A transformer gets `a`, `b` for winding 1 and ground for the
-    /// other pins; use [`Self::elements_at`] for it.
+    /// other pins, a controlled kind ground for its control pins; use [`Self::elements_at`]
+    /// for them.
     pub fn elements(&self, name: &str, a: NodeId, b: NodeId) -> Vec<Element> {
         let el = |name: &str, a, b, kind| Element {
             name: name.to_string(),
@@ -420,7 +467,10 @@ impl SymbolData {
                 v.extend(diode.iter().map(|d| anti("diode", *r_off, d)));
                 v
             }
-            SymbolData::Transformer { .. } => self.elements_at(name, &[a, b]),
+            SymbolData::Transformer { .. }
+            | SymbolData::Vcvs { .. }
+            | SymbolData::Vccs { .. }
+            | SymbolData::OpAmp => self.elements_at(name, &[a, b]),
             SymbolData::Ground | SymbolData::NetLabel { .. } | SymbolData::Probe => Vec::new(),
         }
     }

@@ -39,8 +39,9 @@ fn gate_keys(g: &Pwm) -> Vec<&'static str> {
 /// editor's order. A diode, MOSFET or IGBT symbol with a library part ([`Symbol::part`]) has
 /// no on-state keys (`r_on`, `v_f0`, `v_ce0`, `body_*`, `diode_*`): the part's model sets
 /// them. A transformer has `l_m` (H) and per winding k `w{k}_turns`, `w{k}_r` (Ω),
-/// `w{k}_l_leak` (H), `w{k}_i0` (A) (no core keys). Ground, net label, probe and
-/// piecewise-linear sources have none.
+/// `w{k}_l_leak` (H), `w{k}_i0` (A) (no core keys). A VCVS has `gain` (V/V), a VCCS `gm`
+/// (S). Operational amplifier, ground, net label, probe and piecewise-linear sources have
+/// none.
 pub fn symbol_parameters(symbol: &Symbol) -> Vec<&'static str> {
     let part = symbol.part.is_some();
     let on = |keys: &[&'static str]| -> Vec<&'static str> {
@@ -97,7 +98,12 @@ pub fn symbol_parameters(symbol: &Symbol) -> Vec<&'static str> {
         SymbolData::Transformer { windings, .. } => std::iter::once("l_m")
             .chain(WINDING.iter().take(windings.len()).flatten().copied())
             .collect(),
-        SymbolData::Ground | SymbolData::NetLabel { .. } | SymbolData::Probe => Vec::new(),
+        SymbolData::Vcvs { .. } => vec!["gain"],
+        SymbolData::Vccs { .. } => vec!["gm"],
+        SymbolData::OpAmp
+        | SymbolData::Ground
+        | SymbolData::NetLabel { .. }
+        | SymbolData::Probe => Vec::new(),
     }
 }
 
@@ -203,7 +209,12 @@ fn field<'a>(data: &'a mut SymbolData, key: &str) -> Option<&'a mut f64> {
                 _ => &mut w.i0,
             })
         }
-        SymbolData::Ground | SymbolData::NetLabel { .. } | SymbolData::Probe => None,
+        SymbolData::Vcvs { gain } => (key == "gain").then_some(gain),
+        SymbolData::Vccs { gm } => (key == "gm").then_some(gm),
+        SymbolData::OpAmp
+        | SymbolData::Ground
+        | SymbolData::NetLabel { .. }
+        | SymbolData::Probe => None,
     }
 }
 
@@ -306,6 +317,8 @@ mod tests {
                 ],
                 core: None,
             },
+            SymbolData::Vcvs { gain: 10.0 },
+            SymbolData::Vccs { gm: 1e-3 },
         ];
         for data in all {
             let mut s = sym(data);
