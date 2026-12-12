@@ -40,7 +40,8 @@ fn gate_keys(g: &Pwm) -> Vec<&'static str> {
 /// no on-state keys (`r_on`, `v_f0`, `v_ce0`, `body_*`, `diode_*`): the part's model sets
 /// them. A transformer has `l_m` (H) and per winding k `w{k}_turns`, `w{k}_r` (Ω),
 /// `w{k}_l_leak` (H), `w{k}_i0` (A) (no core keys). A VCVS has `gain` (V/V), a VCCS `gm`
-/// (S). Operational amplifier, ground, net label, probe and piecewise-linear sources have
+/// (S), an operational amplifier with a single-pole model `a_ol` (V/V), `gbw` (Hz) and
+/// `r_out` (Ω). The ideal operational amplifier, ground, net label, probe and piecewise-linear sources have
 /// none.
 pub fn symbol_parameters(symbol: &Symbol) -> Vec<&'static str> {
     let part = symbol.part.is_some();
@@ -100,7 +101,8 @@ pub fn symbol_parameters(symbol: &Symbol) -> Vec<&'static str> {
             .collect(),
         SymbolData::Vcvs { .. } => vec!["gain"],
         SymbolData::Vccs { .. } => vec!["gm"],
-        SymbolData::OpAmp
+        SymbolData::OpAmp { model: Some(_) } => vec!["a_ol", "gbw", "r_out"],
+        SymbolData::OpAmp { model: None }
         | SymbolData::Ground
         | SymbolData::NetLabel { .. }
         | SymbolData::Probe => Vec::new(),
@@ -211,7 +213,13 @@ fn field<'a>(data: &'a mut SymbolData, key: &str) -> Option<&'a mut f64> {
         }
         SymbolData::Vcvs { gain } => (key == "gain").then_some(gain),
         SymbolData::Vccs { gm } => (key == "gm").then_some(gm),
-        SymbolData::OpAmp
+        SymbolData::OpAmp { model: Some(m) } => match key {
+            "a_ol" => Some(&mut m.a_ol),
+            "gbw" => Some(&mut m.gbw),
+            "r_out" => Some(&mut m.r_out),
+            _ => None,
+        },
+        SymbolData::OpAmp { model: None }
         | SymbolData::Ground
         | SymbolData::NetLabel { .. }
         | SymbolData::Probe => None,
@@ -319,6 +327,13 @@ mod tests {
             },
             SymbolData::Vcvs { gain: 10.0 },
             SymbolData::Vccs { gm: 1e-3 },
+            SymbolData::OpAmp {
+                model: Some(jouleon_core::circuit::OpAmpModel {
+                    a_ol: 1e5,
+                    gbw: 1e6,
+                    r_out: 10.0,
+                }),
+            },
         ];
         for data in all {
             let mut s = sym(data);

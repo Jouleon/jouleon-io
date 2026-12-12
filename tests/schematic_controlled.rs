@@ -2,7 +2,7 @@
 //! extraction into the core's controlled elements, the DC operating point of drawn circuits
 //! against closed forms, the design-rule checks of the control pins and the JSON round trip.
 
-use jouleon_core::circuit::{ElementKind, NodeId, Waveform};
+use jouleon_core::circuit::{ElementKind, NodeId, OpAmpModel, Waveform};
 use jouleon_io::schematic::{
     GridPoint, Rotation, Schematic, Severity, Symbol, SymbolData, SymbolKind, Wire,
 };
@@ -58,7 +58,7 @@ fn inverting(v_in: f64, r1: f64, r2: f64) -> Schematic {
     Schematic {
         title: "inverting amplifier".into(),
         symbols: vec![
-            sym("U1", SymbolData::OpAmp, 0, 0, Rotation::R0),
+            sym("U1", SymbolData::OpAmp { model: None }, 0, 0, Rotation::R0),
             ground(0, 2),
             ground(-3, 1),
             dc("V1", v_in, -10, 2),
@@ -253,4 +253,67 @@ fn json_round_trip_and_kinds() {
     assert_eq!(jouleon_io::schematic::symbol_parameters(e1), vec!["gain"]);
     let g1 = s.symbols.iter().find(|y| y.name == "G1").unwrap();
     assert_eq!(jouleon_io::schematic::symbol_parameters(g1), vec!["gm"]);
+}
+
+/// The single-pole amplifier through the schematic: with the finite open-loop gain A the
+/// inverting amplifier gives v_out = −(R2/R1)·v_in / (1 + (1 + R2/R1)/A) at DC (Sedra & Smith,
+/// Microelectronic Circuits, 7th ed., eq. 2.5), and its parts and internal node belong to the
+/// symbol.
+#[test]
+fn single_pole_amplifier_has_the_finite_gain_closed_form() {
+    let mut s = inverting(1.0, 1e3, 1e4);
+    s.symbols[0].data = SymbolData::OpAmp {
+        model: Some(OpAmpModel {
+            a_ol: 100.0,
+            gbw: 1e6,
+            r_out: 0.0,
+        }),
+    };
+    assert!(errors_of(&s).is_empty(), "{:?}", errors_of(&s));
+    let n = s.to_circuit().unwrap();
+    for part in ["U1.gm", "U1.r", "U1.c", "U1.buf"] {
+        assert!(n.circuit.elements.iter().any(|e| e.name == part), "{part}");
+    }
+    assert!(n.circuit.nodes.iter().any(|x| x == "U1.x"));
+    let expected = -10.0 / (1.0 + 11.0 / 100.0);
+    let v = probe_voltage(&s, "out");
+    assert!((v - expected).abs() < 1e-9, "{v} vs {expected}");
+    // The ideal amplifier would give −10 V: the model is really used.
+    assert!((v + 10.0).abs() > 0.5);
+
+    // Round trip of the model and its sweep keys.
+    assert_eq!(Schematic::from_json(&s.to_json()).unwrap(), s);
+    assert_eq!(
+        jouleon_io::schematic::symbol_parameters(&s.symbols[0]),
+        vec!["a_ol", "gbw", "r_out"]
+    );
+
+    // A model out of range and a net label on an internal node are errors at the symbol.
+    let mut bad = s.clone();
+    bad.symbols[0].data = SymbolData::OpAmp {
+        model: Some(OpAmpModel {
+            a_ol: 100.0,
+            gbw: 0.0,
+            r_out: 0.0,
+        }),
+    };
+    let e = errors_of(&bad);
+    assert!(
+        e.iter().any(|(k, m)| *k == Some(0) && m.contains("gbw")),
+        "{e:?}"
+    );
+    let mut clash = s.clone();
+    clash.symbols.push(sym(
+        "",
+        SymbolData::NetLabel { net: "U1.x".into() },
+        3,
+        0,
+        Rotation::R0,
+    ));
+    let e = errors_of(&clash);
+    assert!(
+        e.iter()
+            .any(|(k, m)| *k == Some(0) && m.contains("internal node")),
+        "{e:?}"
+    );
 }

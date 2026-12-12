@@ -81,7 +81,8 @@ impl CircuitAnalysis {
 /// Average absorbed power of one circuit element over the averaging window.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CircuitElementPower {
-    /// Element name (the symbol name, or `<name>.body` / `<name>.diode` for the antiparallel
+    /// Element name (the symbol name, `<name>.gm`, `.r`, `.c`, `.buf`, `.ro` for the parts of a
+    /// single-pole amplifier, or `<name>.body` / `<name>.diode` for the antiparallel
     /// diode of a MOSFET / IGBT).
     pub element: String,
     /// Index of the symbol it belongs to in [`Schematic::symbols`] (`None` if not found).
@@ -304,9 +305,13 @@ fn element_power(
                 symbol: s.symbols.iter().position(|y| {
                     y.kind().is_element()
                         && (e.name == y.name
-                            || e.name
-                                .strip_prefix(y.name.as_str())
-                                .is_some_and(|r| r == ".body" || r == ".diode"))
+                            || e.name.strip_prefix(y.name.as_str()).is_some_and(|r| {
+                                r == ".body"
+                                        || r == ".diode"
+                                        // Elements of a single-pole amplifier.
+                                        || (y.kind() == crate::schematic::SymbolKind::OpAmp
+                                            && [".gm", ".r", ".c", ".buf", ".ro"].contains(&r))
+                            }))
                 }),
                 p: w.average_power(c, j, t_a, t_b)
                     .map_err(CircuitRunError::Solver)?,

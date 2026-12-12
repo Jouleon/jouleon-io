@@ -70,7 +70,7 @@ fn kind_name(d: &SymbolData) -> &'static str {
         SymbolData::VoltageSource { .. } => "voltage source",
         SymbolData::CurrentSource { .. } => "current source",
         SymbolData::Vcvs { .. } | SymbolData::Vccs { .. } => "controlled source",
-        SymbolData::OpAmp => "amplifier output",
+        SymbolData::OpAmp { .. } => "amplifier output",
         _ => "part",
     }
 }
@@ -426,7 +426,29 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
         // schematic.
         let n_pins = pins[k].len();
         let local: Vec<NodeId> = (1..=n_pins).map(NodeId).collect();
-        let generated = y.data.elements_at(&y.name, &local);
+        // The elements of this symbol alone, on local nodes p1 … pn (plus the internal nodes
+        // of a single-pole amplifier); a parameter error of the model is reported below.
+        let mut one = Circuit {
+            nodes: (1..=n_pins).map(|j| format!("p{j}")).collect(),
+            elements: Vec::new(),
+        };
+        let built = y.data.add_to(&mut one, &y.name, &local);
+        let generated = one.elements.clone();
+        // Internal nodes of a single-pole amplifier must not be net label names.
+        for internal in one.nodes.iter().skip(n_pins) {
+            if label_names.contains(internal.as_str()) {
+                sym_diag(
+                    &mut diags,
+                    Severity::Error,
+                    k,
+                    None,
+                    format!(
+                        "{label}: the net label \"{internal}\" is the name of an internal node \
+                         of this amplifier; rename the label"
+                    ),
+                );
+            }
+        }
         if let SymbolData::Transformer { windings, .. } = &y.data {
             if !(2..=4).contains(&windings.len()) {
                 sym_diag(
@@ -468,11 +490,7 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
                 }
             }
             // Parameters: the core check of these elements alone.
-            let one = Circuit {
-                nodes: (1..=n_pins).map(|j| format!("p{j}")).collect(),
-                elements: generated,
-            };
-            if let Err(e) = one.validate() {
+            if let Err(e) = built.and_then(|()| one.validate()) {
                 let m = match e {
                     jouleon_core::Error::InvalidParameter(p) => p,
                     e => e.to_string(),
@@ -603,7 +621,7 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
         // Voltage sources, VCVS and amplifier outputs fix the voltage of their branch.
         if !matches!(
             s.symbols[k].data,
-            SymbolData::VoltageSource { .. } | SymbolData::Vcvs { .. } | SymbolData::OpAmp
+            SymbolData::VoltageSource { .. } | SymbolData::Vcvs { .. } | SymbolData::OpAmp { .. }
         ) {
             continue;
         }
