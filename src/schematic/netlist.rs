@@ -69,6 +69,8 @@ fn kind_name(d: &SymbolData) -> &'static str {
     match d {
         SymbolData::VoltageSource { .. } => "voltage source",
         SymbolData::CurrentSource { .. } => "current source",
+        SymbolData::Vcvs { .. } | SymbolData::Vccs { .. } => "controlled source",
+        SymbolData::OpAmp { .. } => "amplifier output",
         _ => "part",
     }
 }
@@ -366,6 +368,9 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
     // Magnetic links between the windings of a transformer (node of winding 1, node of
     // winding k): an isolated winding circuit is referenced through them.
     let mut links: Vec<(usize, usize)> = Vec::new();
+    // Control pins of the controlled kinds (symbol, pin, node): they carry no current, so
+    // their nets need a path to ground through other parts.
+    let mut controls: Vec<(usize, usize, usize)> = Vec::new();
     for (k, y) in s.symbols.iter().enumerate() {
         let label = y.label();
         match &y.data {
@@ -421,7 +426,29 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
         // schematic.
         let n_pins = pins[k].len();
         let local: Vec<NodeId> = (1..=n_pins).map(NodeId).collect();
-        let generated = y.data.elements_at(&y.name, &local);
+        // The elements of this symbol alone, on local nodes p1 … pn (plus the internal nodes
+        // of a single-pole amplifier); a parameter error of the model is reported below.
+        let mut one = Circuit {
+            nodes: (1..=n_pins).map(|j| format!("p{j}")).collect(),
+            elements: Vec::new(),
+        };
+        let built = y.data.add_to(&mut one, &y.name, &local);
+        let generated = one.elements.clone();
+        // Internal nodes of a single-pole amplifier must not be net label names.
+        for internal in one.nodes.iter().skip(n_pins) {
+            if label_names.contains(internal.as_str()) {
+                sym_diag(
+                    &mut diags,
+                    Severity::Error,
+                    k,
+                    None,
+                    format!(
+                        "{label}: the net label \"{internal}\" is the name of an internal node \
+                         of this amplifier; rename the label"
+                    ),
+                );
+            }
+        }
         if let SymbolData::Transformer { windings, .. } = &y.data {
             if !(2..=4).contains(&windings.len()) {
                 sym_diag(
@@ -463,11 +490,7 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
                 }
             }
             // Parameters: the core check of these elements alone.
-            let one = Circuit {
-                nodes: (1..=n_pins).map(|j| format!("p{j}")).collect(),
-                elements: generated,
-            };
-            if let Err(e) = one.validate() {
+            if let Err(e) = built.and_then(|()| one.validate()) {
                 let m = match e {
                     jouleon_core::Error::InvalidParameter(p) => p,
                     e => e.to_string(),
@@ -484,9 +507,30 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
         // Topology, per pin pair (one pair per winding of a transformer).
         let pin_names = y.data.pin_offsets();
         let roots: Vec<usize> = (0..n_pins).map(|j| uf.find(pin_item[k] + j)).collect();
-        let pairs: Vec<(usize, usize)> = (0..n_pins / 2).map(|w| (2 * w, 2 * w + 1)).collect();
+        let controlled = y.kind().is_controlled();
+        // A controlled kind has one current-carrying pair (the output); its control pins are
+        // checked on their own.
+        let pairs: Vec<(usize, usize)> = if controlled {
+            vec![(0, 1)]
+        } else {
+            (0..n_pins / 2).map(|w| (2 * w, 2 * w + 1)).collect()
+        };
 
         let mut shorted = false;
+        if controlled && n_pins == 4 && roots[2] == roots[3] {
+            shorted = true;
+            sym_diag(
+                &mut diags,
+                Severity::Error,
+                k,
+                None,
+                format!(
+                    "{label}: pins {} and {} are on the same net (the control voltage is \
+                     always zero)",
+                    pin_names[2].name, pin_names[3].name
+                ),
+            );
+        }
         for (w, &(p, q)) in pairs.iter().enumerate() {
             if roots[p] == roots[q] {
                 shorted = true;
@@ -544,10 +588,17 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
             for (w, &(p, q)) in pairs.iter().enumerate() {
                 if let (Some(a), Some(b)) = (pin_node[k][p], pin_node[k][q]) {
                     edges.push((k, a.0, b.0));
-                    if w > 0 {
+                    if w > 0 && matches!(y.data, SymbolData::Transformer { .. }) {
                         if let Some(a1) = pin_node[k][0] {
                             links.push((a1.0, a.0));
                         }
+                    }
+                }
+            }
+            if controlled {
+                for (j, n) in pin_node[k].iter().enumerate().skip(2) {
+                    if let Some(n) = n {
+                        controls.push((k, j, n.0));
                     }
                 }
             }
@@ -567,7 +618,11 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
     let mut vloop = UnionFind::new(nodes.len() + 1);
     let mut first_source: BTreeMap<usize, usize> = BTreeMap::new();
     for &(k, a, b) in &edges {
-        if !matches!(s.symbols[k].data, SymbolData::VoltageSource { .. }) {
+        // Voltage sources, VCVS and amplifier outputs fix the voltage of their branch.
+        if !matches!(
+            s.symbols[k].data,
+            SymbolData::VoltageSource { .. } | SymbolData::Vcvs { .. } | SymbolData::OpAmp { .. }
+        ) {
             continue;
         }
         let (ra, rb) = (vloop.find(a), vloop.find(b));
@@ -613,6 +668,24 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
                     format!(
                         "{}: this part of the circuit has no path to ground",
                         s.symbols[k].label()
+                    ),
+                );
+            }
+        }
+        for &(k, j, n) in &controls {
+            let r = conn.find(n);
+            if r != conn.find(0) && reported.insert(r) {
+                let y = &s.symbols[k];
+                sym_diag(
+                    &mut diags,
+                    Severity::Error,
+                    k,
+                    Some(pins[k][j]),
+                    format!(
+                        "{}: the net at pin {} has no path to ground (the control pins carry \
+                         no current)",
+                        y.label(),
+                        y.data.pin_offsets()[j].name
                     ),
                 );
             }

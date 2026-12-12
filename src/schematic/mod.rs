@@ -76,7 +76,8 @@ mod spice_out;
 pub mod templates;
 
 use jouleon_core::circuit::{
-    Circuit, Element, ElementKind, NodeId, Pwm, TransformerCore, TransformerWinding, Waveform,
+    Circuit, Element, ElementKind, NodeId, OpAmpModel, Pwm, TransformerCore, TransformerWinding,
+    Waveform,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -261,6 +262,40 @@ pub enum SymbolData {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         core: Option<TransformerCore>,
     },
+    /// Voltage-controlled voltage source (`ElementKind::Vcvs`, SPICE `E`): v_plus − v_minus =
+    /// `gain`·(v_ctrl_plus − v_ctrl_minus); no current flows into the control pins.
+    Vcvs {
+        /// Voltage gain in V/V (finite).
+        gain: f64,
+    },
+    /// Voltage-controlled current source (`ElementKind::Vccs`, SPICE `G`): the current
+    /// `gm`·(v_ctrl_plus − v_ctrl_minus) flows from `a` through the source into `b`; no
+    /// current flows into the control pins.
+    Vccs {
+        /// Transconductance g_m in S (A/V, finite).
+        gm: f64,
+    },
+    /// Operational amplifier, pins `out`, `ref`, `in_plus`, `in_minus`. No current flows into
+    /// the inputs; it needs a feedback path from the output to the inputs.
+    ///
+    /// Without `model` (`"params": {}`) the ideal amplifier (`ElementKind::OpAmp`, nullor):
+    /// the output against `ref` supplies whatever current makes v_in_plus = v_in_minus. With
+    /// `model` the amplifier with finite open-loop gain, one pole and an output resistance
+    /// (`Circuit::op_amp_single_pole`): it adds the elements `{name}.gm`, `{name}.r`,
+    /// `{name}.c`, `{name}.buf` (and `{name}.ro` for r_out > 0) and the internal nodes
+    /// `{name}.x` (and `{name}.o`).
+    ///
+    /// ```json
+    /// { "name": "U1", "kind": "op_amp",
+    ///   "params": { "model": { "a_ol": 1e5, "gbw": 1e6, "r_out": 0.0 } },
+    ///   "position": { "x": 0, "y": 0 } }
+    /// ```
+    OpAmp {
+        /// Open-loop gain A_OL (V/V), gain-bandwidth product GBW (Hz) and output resistance
+        /// (Ω) of the single-pole model; `None` (or absent) for the ideal amplifier.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<OpAmpModel>,
+    },
     /// Ground (node 0).
     Ground,
     /// Net label naming the net under its pin.
@@ -286,6 +321,9 @@ impl SymbolData {
             SymbolData::Mosfet { .. } => SymbolKind::Mosfet,
             SymbolData::Igbt { .. } => SymbolKind::Igbt,
             SymbolData::Transformer { .. } => SymbolKind::Transformer,
+            SymbolData::Vcvs { .. } => SymbolKind::Vcvs,
+            SymbolData::Vccs { .. } => SymbolKind::Vccs,
+            SymbolData::OpAmp { .. } => SymbolKind::OpAmp,
             SymbolData::Ground => SymbolKind::Ground,
             SymbolData::NetLabel { .. } => SymbolKind::NetLabel,
             SymbolData::Probe => SymbolKind::Probe,
@@ -301,9 +339,34 @@ impl SymbolData {
         }
     }
 
+    /// Adds the core elements of a symbol `name` with the node of each pin in `nodes` (in
+    /// [`Self::pin_offsets`] order; missing pins are ground) to `circuit`: those of
+    /// [`Self::elements_at`], and for an operational amplifier with a single-pole model the
+    /// elements and internal nodes of `Circuit::op_amp_single_pole`.
+    ///
+    /// # Errors
+    ///
+    /// The core's [`jouleon_core::Error::InvalidParameter`] for a single-pole model out of
+    /// range.
+    pub fn add_to(
+        &self,
+        circuit: &mut Circuit,
+        name: &str,
+        nodes: &[NodeId],
+    ) -> Result<(), jouleon_core::Error> {
+        let node = |j: usize| nodes.get(j).copied().unwrap_or(NodeId::GROUND);
+        if let SymbolData::OpAmp { model: Some(m) } = self {
+            circuit.op_amp_single_pole(name, node(0), node(1), [node(2), node(3)], m)?;
+        } else {
+            circuit.elements.extend(self.elements_at(name, nodes));
+        }
+        Ok(())
+    }
+
     /// The core elements of a symbol `name` with the node of each pin in `nodes` (in
     /// [`Self::pin_offsets`] order; missing pins are ground). Empty for ground, net label and
-    /// probe.
+    /// probe. An operational amplifier is always the ideal one here; [`Self::add_to`] builds
+    /// its single-pole model.
     pub fn elements_at(&self, name: &str, nodes: &[NodeId]) -> Vec<Element> {
         let node = |j: usize| nodes.get(j).copied().unwrap_or(NodeId::GROUND);
         match self {
@@ -328,13 +391,41 @@ impl SymbolData {
                 c.transformer(name, *l_m, &ws, core.clone());
                 c.elements
             }
+            SymbolData::Vcvs { gain } => vec![Element {
+                name: name.to_string(),
+                a: node(0),
+                b: node(1),
+                kind: ElementKind::Vcvs {
+                    gain: *gain,
+                    control: [node(2), node(3)],
+                },
+            }],
+            SymbolData::Vccs { gm } => vec![Element {
+                name: name.to_string(),
+                a: node(0),
+                b: node(1),
+                kind: ElementKind::Vccs {
+                    gm: *gm,
+                    control: [node(2), node(3)],
+                },
+            }],
+            // The single-pole model adds internal nodes: only `Self::add_to` builds it.
+            SymbolData::OpAmp { .. } => vec![Element {
+                name: name.to_string(),
+                a: node(0),
+                b: node(1),
+                kind: ElementKind::OpAmp {
+                    inputs: [node(2), node(3)],
+                },
+            }],
             d => d.elements(name, node(0), node(1)),
         }
     }
 
     /// The core elements of a two-pin symbol `name` between `a` and `b` (empty for ground,
     /// net label and probe). A transformer gets `a`, `b` for winding 1 and ground for the
-    /// other pins; use [`Self::elements_at`] for it.
+    /// other pins, a controlled kind ground for its control pins; use [`Self::elements_at`]
+    /// for them.
     pub fn elements(&self, name: &str, a: NodeId, b: NodeId) -> Vec<Element> {
         let el = |name: &str, a, b, kind| Element {
             name: name.to_string(),
@@ -420,7 +511,10 @@ impl SymbolData {
                 v.extend(diode.iter().map(|d| anti("diode", *r_off, d)));
                 v
             }
-            SymbolData::Transformer { .. } => self.elements_at(name, &[a, b]),
+            SymbolData::Transformer { .. }
+            | SymbolData::Vcvs { .. }
+            | SymbolData::Vccs { .. }
+            | SymbolData::OpAmp { .. } => self.elements_at(name, &[a, b]),
             SymbolData::Ground | SymbolData::NetLabel { .. } | SymbolData::Probe => Vec::new(),
         }
     }
@@ -736,7 +830,16 @@ impl Schematic {
                     let Some(nodes) = pins.iter().copied().collect::<Option<Vec<NodeId>>>() else {
                         continue;
                     };
-                    circuit.elements.extend(s.data.elements_at(&s.name, &nodes));
+                    // Parameters were checked by the validation above.
+                    if let Err(e) = s.data.add_to(&mut circuit, &s.name, &nodes) {
+                        return Err(SchematicError::Invalid(vec![Diagnostic {
+                            severity: Severity::Error,
+                            symbol: None,
+                            wire: None,
+                            at: None,
+                            message: format!("{}: {e}", s.label()),
+                        }]));
+                    }
                 }
                 _ => {}
             }

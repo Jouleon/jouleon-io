@@ -131,11 +131,31 @@ fn pin_positions_for_all_rotations_and_mirror() {
         assert_eq!(transform(p(1, -2), rotation, mirror), want);
     }
     // Every kind: element symbols have two pins 4 units apart, the others one pin at (0, 0);
-    // the transformer has two pins per winding (tests/transformer.rs).
+    // the transformer has two pins per winding (tests/transformer.rs); the controlled kinds
+    // have the output pair and the control pair (tests/schematic_controlled.rs), the VCVS and
+    // VCCS output on the same axis as a source, the amplifier output to the right.
     for k in SymbolKind::ALL {
         let pins = pin_offsets(k);
         if k == SymbolKind::Transformer {
             assert_eq!(pins.len(), 4);
+        } else if k == SymbolKind::OpAmp {
+            let at: Vec<_> = pins.iter().map(|q| (q.name, q.x, q.y)).collect();
+            assert_eq!(
+                at,
+                vec![
+                    ("out", 3, 0),
+                    ("ref", 0, 2),
+                    ("in_plus", -3, 1),
+                    ("in_minus", -3, -1)
+                ]
+            );
+        } else if k.is_controlled() {
+            assert_eq!(pins.len(), 4);
+            assert_eq!((pins[0].x, pins[0].y, pins[1].x, pins[1].y), (0, -2, 0, 2));
+            assert_eq!(
+                (pins[2].x, pins[2].y, pins[3].x, pins[3].y),
+                (-2, -1, -2, 1)
+            );
         } else if k.is_element() {
             assert_eq!((pins[0].x, pins[0].y, pins[1].x, pins[1].y), (0, -2, 0, 2));
         } else {
