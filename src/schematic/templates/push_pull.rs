@@ -13,6 +13,24 @@
 //! The switches and the rectifiers name the study's parts; their own on-state values are
 //! ideal (r_on = 0 Ω, V_F0 = 0 V) and replaced by the part model in a project run. The output
 //! capacitor is drawn with [`C_OUT_DRAWN`] (the template takes `simulation.c_out`).
+//!
+//! Layout (grid units, x right, y down): the transformer at (18, 10). Primary side, from the
+//! left: V_cl (x = 0), the clamp diodes on the `cl` column (x = 4), V_in (x = 8) fed from the
+//! primary centre tap, the switches (x = 12) on the `da` rail (y = 2) and the `db` rail
+//! (y = 18). Secondary side: the rectifiers on the `sb` rail (y = 2) and the `sa` rail
+//! (y = 18), joined by the vertical `p` wire at x = 26; the centre tap `m` is the output
+//! return along y = 12 and crosses the `p` wire without a connection (no vertex at the
+//! crossing). The snubber, the output inductor along y = 2, the output capacitor and the
+//! load follow to the right:
+//!
+//! ```text
+//!       ┌─[|<]─── da ─┬───┐    ┌── sb ─[>|]─┬────┬──[~~]── out ─┬───────┐
+//!       │  D_cla      S_a │ T  │      D_b   │   R_sn L_out      │       │
+//!  V_cl─┤ cl       in ────┤   ├── m ───────┼────C_sn ─────── C_out  I_load
+//!       │  D_clb  V_in    │    │      D_a   │                   │       │
+//!       └─[|<]─── db ─┬───┘    └── sa ─[>|]─┘                   └───────┘
+//!                     S_b
+//! ```
 
 use jouleon_core::circuit::templates::{
     PushPullTemplate, TemplateDevice, TemplateWinding, TEMPLATE_R_OFF,
@@ -20,7 +38,7 @@ use jouleon_core::circuit::templates::{
 use jouleon_core::circuit::Waveform;
 use jouleon_core::losses::{DiodeParams, MosfetParams};
 
-use super::super::{GridPoint, Rotation, Schematic, Symbol, SymbolData, SymbolWinding};
+use super::super::{GridPoint, Rotation, Schematic, Symbol, SymbolData, SymbolWinding, Wire};
 use crate::{IoError, Study};
 
 /// Output capacitance drawn in the schematic, in F (the template uses `simulation.c_out`).
@@ -49,6 +67,12 @@ fn label(net: &str, x: i32, y: i32) -> Symbol {
 
 fn ground(x: i32, y: i32) -> Symbol {
     sym("", SymbolData::Ground, x, y, Rotation::R0)
+}
+
+fn wire(points: &[(i32, i32)]) -> Wire {
+    Wire {
+        points: points.iter().map(|&(x, y)| GridPoint::new(x, y)).collect(),
+    }
 }
 
 /// Ideal placeholder devices for building the template (only its circuit values are read).
@@ -96,7 +120,7 @@ pub(super) fn schematic(study: &Study) -> Result<Schematic, IoError> {
         r_off: TEMPLATE_R_OFF,
         v_f0: 0.0,
     };
-    let fet = |name: &str, gate, x, part: &String| {
+    let fet = |name: &str, gate, y, part: &String| {
         let mut s = sym(
             name,
             SymbolData::Mosfet {
@@ -106,15 +130,16 @@ pub(super) fn schematic(study: &Study) -> Result<Schematic, IoError> {
                 body_diode: None,
                 synchronous_rectifier: false,
             },
-            x,
-            14,
+            12,
+            y,
             Rotation::R0,
         );
         s.part = Some(part.clone());
         s
     };
-    let rect = |name: &str, x, part: &String| {
-        let mut s = sym(name, ideal_diode(), x, 4, Rotation::R0);
+    // Rectifiers (270°): anode on the left, cathode on the right.
+    let rect = |name: &str, y, part: &String| {
+        let mut s = sym(name, ideal_diode(), 24, y, Rotation::R270);
         s.part = Some(part.clone());
         s
     };
@@ -125,18 +150,18 @@ pub(super) fn schematic(study: &Study) -> Result<Schematic, IoError> {
         i0: w.i0,
     };
     let symbols = vec![
-        // Input source: plus = in (0, 2), minus = ground (0, 6).
+        // Input source: plus = in (8, 10), minus = ground (8, 14).
         sym(
             "V_in",
             SymbolData::VoltageSource {
                 waveform: dc(t.v_in),
             },
-            0,
-            4,
+            8,
+            12,
             Rotation::R0,
         ),
-        // Transformer: a1 = da (6, 0), b1 = in (6, 2), a2 = in (6, 6), b2 = db (6, 8);
-        // a3 = sb (10, 0), b3 = m (10, 2), a4 = m (10, 6), b4 = sa (10, 8).
+        // Transformer: a1 = da (16, 6), b1 = in (16, 8), a2 = in (16, 12), b2 = db (16, 14);
+        // a3 = sb (20, 6), b3 = m (20, 8), a4 = m (20, 12), b4 = sa (20, 14).
         sym(
             "T",
             SymbolData::Transformer {
@@ -144,34 +169,37 @@ pub(super) fn schematic(study: &Study) -> Result<Schematic, IoError> {
                 windings: t.windings().into_iter().map(winding).collect(),
                 core: None,
             },
-            8,
-            4,
+            18,
+            10,
             Rotation::R0,
         ),
-        // Primary switches: drain = da (4, 12) / db (8, 12), source = ground (4, 16) / (8, 16).
+        // Primary switches: drain = da (12, 2) / db (12, 18), source = ground (12, 6) /
+        // (12, 22).
         fet("S_a", gate_a, 4, &switches[0]),
-        fet("S_b", gate_b, 8, &switches[1]),
-        // Clamp diodes (180°): anode = da (2, −4) / db (6, −4), cathode = cl (2, −8) / (6, −8).
-        sym("D_cla", ideal_diode(), 2, -6, Rotation::R180),
-        sym("D_clb", ideal_diode(), 6, -6, Rotation::R180),
-        // Clamp voltage: plus = cl (−2, −8), minus = ground (−2, −4).
+        fet("S_b", gate_b, 20, &switches[1]),
+        // Clamp diodes: D_cla anode = da (4, 2), cathode = cl (4, 6); D_clb (180°) anode = db
+        // (4, 18), cathode = cl (4, 14).
+        sym("D_cla", ideal_diode(), 4, 4, Rotation::R0),
+        sym("D_clb", ideal_diode(), 4, 16, Rotation::R180),
+        // Clamp voltage: plus = cl (0, 8), minus = ground (0, 12).
         sym(
             "V_cl",
             SymbolData::VoltageSource {
                 waveform: dc(t.v_clamp),
             },
-            -2,
-            -6,
+            0,
+            10,
             Rotation::R0,
         ),
-        // Rectifiers: anode = sa (14, 2) / sb (18, 2), cathode = p (14, 6) / (18, 6).
-        rect("D_a", 14, &rectifier[0]),
-        rect("D_b", 18, &rectifier[1]),
-        // Rectifier snubber: R_sn from p (22, 2) to x (22, 6), C_sn from x (26, 2) to m (26, 6).
+        // Rectifiers: anode = sa (22, 18) / sb (22, 2), cathode = p (26, 18) / (26, 2).
+        rect("D_a", 18, &rectifier[0]),
+        rect("D_b", 2, &rectifier[1]),
+        // Rectifier snubber: R_sn from p (30, 2) to x (30, 6), C_sn from x (30, 8) to m
+        // (30, 12).
         sym(
             "R_sn",
             SymbolData::Resistor { r: t.r_snubber },
-            22,
+            30,
             4,
             Rotation::R0,
         ),
@@ -181,81 +209,103 @@ pub(super) fn schematic(study: &Study) -> Result<Schematic, IoError> {
                 c: t.c_snubber,
                 v0: 0.0,
             },
-            26,
-            4,
+            30,
+            10,
             Rotation::R0,
         ),
-        // Output inductor: p (30, 2) to out (30, 6), starting at the valley current.
+        // Output inductor (270°): p (34, 2) to out (38, 2), starting at the valley current.
         sym(
             "L_out",
             SymbolData::Inductor {
                 l: t.l_out,
                 i0: i_v,
             },
-            30,
-            4,
-            Rotation::R0,
+            36,
+            2,
+            Rotation::R270,
         ),
-        // Output capacitor: out (34, 2) to m (34, 6).
+        // Output capacitor: out (42, 5) to m (42, 9).
         sym(
             "C_out",
             SymbolData::Capacitor {
                 c: C_OUT_DRAWN,
                 v0: op.v_out,
             },
-            34,
-            4,
+            42,
+            7,
             Rotation::R0,
         ),
-        // Load: current sink from out (38, 2) to m (38, 6).
+        // Load: current sink from out (46, 5) to m (46, 9).
         sym(
             "I_load",
             SymbolData::CurrentSource {
                 waveform: dc(t.i_load),
             },
-            38,
-            4,
+            46,
+            7,
             Rotation::R0,
         ),
-        label("in", 0, 2),
-        ground(0, 6),
-        label("da", 6, 0),
-        label("in", 6, 2),
-        label("in", 6, 6),
-        label("db", 6, 8),
-        label("sb", 10, 0),
-        label("m", 10, 2),
-        label("m", 10, 6),
-        label("sa", 10, 8),
-        label("da", 4, 12),
-        ground(4, 16),
-        label("db", 8, 12),
-        ground(8, 16),
-        label("da", 2, -4),
-        label("cl", 2, -8),
-        label("db", 6, -4),
-        label("cl", 6, -8),
-        label("cl", -2, -8),
-        ground(-2, -4),
-        label("sa", 14, 2),
-        label("p", 14, 6),
-        label("sb", 18, 2),
-        label("p", 18, 6),
-        label("p", 22, 2),
-        label("x", 22, 6),
-        label("x", 26, 2),
-        label("m", 26, 6),
-        label("p", 30, 2),
-        label("out", 30, 6),
-        label("out", 34, 2),
-        label("m", 34, 6),
-        label("out", 38, 2),
-        label("m", 38, 6),
+        ground(8, 14),
+        ground(12, 6),
+        ground(12, 22),
+        ground(0, 12),
+        label("in", 12, 10),
+        label("da", 8, 2),
+        label("db", 8, 18),
+        label("cl", 4, 10),
+        label("sb", 20, 4),
+        label("sa", 20, 16),
+        label("m", 23, 12),
+        label("p", 26, 8),
+        label("x", 30, 7),
+        label("out", 40, 2),
+    ];
+    let wires = vec![
+        // Primary centre tap and the input source.
+        wire(&[(16, 8), (16, 12)]),
+        wire(&[(16, 10), (8, 10)]),
+        // da: dotted end of winding 1, S_a and D_cla.
+        wire(&[(16, 6), (16, 2), (12, 2)]),
+        wire(&[(12, 2), (4, 2)]),
+        // db: end of winding 2, S_b and D_clb.
+        wire(&[(16, 14), (16, 18), (12, 18)]),
+        wire(&[(12, 18), (4, 18)]),
+        // cl: clamp diodes and clamp voltage.
+        wire(&[(4, 6), (4, 14)]),
+        wire(&[(4, 8), (0, 8)]),
+        // Secondary centre tap m and the output return (crosses p at (26, 12) unconnected).
+        wire(&[(20, 8), (20, 12)]),
+        wire(&[(20, 12), (46, 12), (46, 9)]),
+        wire(&[(42, 9), (42, 12)]),
+        // sb and sa: winding ends to the rectifiers.
+        wire(&[(20, 6), (20, 2), (22, 2)]),
+        wire(&[(20, 14), (20, 18), (22, 18)]),
+        // p: rectifier cathodes, snubber and output inductor.
+        wire(&[(26, 2), (26, 18)]),
+        wire(&[(26, 2), (34, 2)]),
+        // x: snubber midpoint.
+        wire(&[(30, 6), (30, 8)]),
+        // out: output inductor, output capacitor and load.
+        wire(&[(38, 2), (46, 2), (46, 5)]),
+        wire(&[(42, 2), (42, 5)]),
     ];
     Ok(Schematic {
         title: "Push-pull converter".into(),
         symbols,
-        wires: Vec::new(),
-        junctions: Vec::new(),
+        wires,
+        junctions: [
+            (16, 10),
+            (12, 2),
+            (12, 18),
+            (4, 8),
+            (26, 2),
+            (30, 2),
+            (30, 12),
+            (42, 2),
+            (42, 12),
+        ]
+        .into_iter()
+        .map(|(x, y)| GridPoint::new(x, y))
+        .collect(),
     })
 }
