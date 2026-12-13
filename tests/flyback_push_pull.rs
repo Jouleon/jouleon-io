@@ -269,7 +269,10 @@ fn flyback_and_push_pull_schematics_are_wired() {
         })
     };
     for (topology, nodes) in [
-        (TemplateTopology::Flyback, &["in", "d", "cl", "s", "out"][..]),
+        (
+            TemplateTopology::Flyback,
+            &["in", "d", "cl", "s", "out"][..],
+        ),
         (
             TemplateTopology::PushPull,
             &["in", "da", "db", "sb", "m", "sa", "cl", "p", "x", "out"][..],
