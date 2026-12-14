@@ -252,3 +252,76 @@ fn push_pull_schematic_builds_the_template_circuit() {
         &["S_a", "S_b", "D_a", "D_b", "C_out"],
     );
 }
+
+/// The flyback and push-pull layouts are drawn with wires (not only net labels): the
+/// schematic is valid without warnings, every element pin sits on a wire or a ground symbol
+/// (no part is connected by a net label alone), the element symbols do not overlap, and the nets keep the
+/// node names of the template circuit. The connectivity and the mode-3 losses against the
+/// core template are checked by the `*_schematic_builds_the_template_circuit` tests above.
+#[test]
+fn flyback_and_push_pull_schematics_are_wired() {
+    use jouleon_io::schematic::{GridPoint, Severity, SymbolKind, Wire};
+    let on_wire = |w: &Wire, p: GridPoint| {
+        w.points.windows(2).any(|s| {
+            let (a, b) = (s[0], s[1]);
+            (a.x == b.x && p.x == a.x && p.y >= a.y.min(b.y) && p.y <= a.y.max(b.y))
+                || (a.y == b.y && p.y == a.y && p.x >= a.x.min(b.x) && p.x <= a.x.max(b.x))
+        })
+    };
+    for (topology, nodes) in [
+        (
+            TemplateTopology::Flyback,
+            &["in", "d", "cl", "s", "out"][..],
+        ),
+        (
+            TemplateTopology::PushPull,
+            &["in", "da", "db", "sb", "m", "sa", "cl", "p", "x", "out"][..],
+        ),
+    ] {
+        let p = template_default_project(topology);
+        let s = template_schematic(&p.study).unwrap();
+        assert!(!s.wires.is_empty(), "{topology}: no wires");
+        let diags = s.validate();
+        assert!(diags.is_empty(), "{topology}: {diags:?}");
+        assert!(diags.iter().all(|d| d.severity != Severity::Error));
+        let nl = s.to_circuit().unwrap();
+        assert!(nl.warnings.is_empty(), "{topology}: {:?}", nl.warnings);
+        for node in nodes {
+            assert!(nl.circuit.node(node).is_some(), "{topology}: node {node}");
+        }
+        let elements: Vec<_> = s.symbols.iter().filter(|y| y.kind().is_element()).collect();
+        let grounds: Vec<GridPoint> = s
+            .symbols
+            .iter()
+            .filter(|y| y.kind() == SymbolKind::Ground)
+            .map(|y| y.position)
+            .collect();
+        for e in &elements {
+            for pin in e.pins() {
+                assert!(
+                    s.wires.iter().any(|w| on_wire(w, pin)) || grounds.contains(&pin),
+                    "{topology}: pin {pin} of {} is not on a wire or ground",
+                    e.name
+                );
+            }
+        }
+        // Bounding boxes of the element bodies: the pins plus one grid unit on each side.
+        let boxes: Vec<_> = elements
+            .iter()
+            .map(|e| {
+                let pins = e.pins();
+                let x0 = pins.iter().map(|p| p.x).min().unwrap() - 1;
+                let x1 = pins.iter().map(|p| p.x).max().unwrap() + 1;
+                let y0 = pins.iter().map(|p| p.y).min().unwrap() - 1;
+                let y1 = pins.iter().map(|p| p.y).max().unwrap() + 1;
+                (e.name.as_str(), x0, x1, y0, y1)
+            })
+            .collect();
+        for (i, a) in boxes.iter().enumerate() {
+            for b in &boxes[i + 1..] {
+                let overlap = a.1 < b.2 && b.1 < a.2 && a.3 < b.4 && b.3 < a.4;
+                assert!(!overlap, "{topology}: {} overlaps {}", a.0, b.0);
+            }
+        }
+    }
+}
