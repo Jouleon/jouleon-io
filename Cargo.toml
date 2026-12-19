@@ -6,13 +6,16 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+readme = "README.md"
+keywords = ["power-electronics", "project-file", "spice", "simulation", "import-export"]
+categories = ["science", "simulation", "parser-implementations"]
 
 [dependencies]
 jouleon-core = { workspace = true }
 jouleon-library = { workspace = true }
 # F_R(f) of an inductor winding given as a field-solver template (`AcFactor::Fem2d`), re-computed
 # on evaluate by `rac_sweep`. Workspace crate, pure Rust (MIT), builds for mobile and wasm32.
-jouleon-fem2d = { path = "../jouleon-fem2d" }
+jouleon-fem2d = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # Surrogate-assisted optimisation (feature `surrogate`, v2.13.0). Workspace crate (AGPL, like
@@ -23,8 +26,3 @@ jouleon-surrogate = { workspace = true, optional = true }
 [features]
 default = []
 surrogate = ["dep:jouleon-surrogate"]
-
-[dev-dependencies]
-# Cross-check of `evaluate` against the AI tool results. jouleon-ai depends on jouleon-io
-# (project tools); this test-only edge back is a dev-dependency cycle, which cargo allows.
-jouleon-ai = { workspace = true }
