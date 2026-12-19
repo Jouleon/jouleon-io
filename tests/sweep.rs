@@ -11,7 +11,7 @@ use jouleon_io::{
 };
 
 const V12_CIRCUIT_SWEEP: &str = include_str!("data/v12_circuit_sweep.jouleon");
-const BUCK_OPTIMIZER: &str = include_str!("../../../examples/projects/buck-optimizer.jouleon");
+const BUCK_OPTIMIZER: &str = include_str!("shared/examples/projects/buck-optimizer.jouleon");
 
 fn buck() -> ProjectDocument {
     ProjectDocument::from_json(BUCK_OPTIMIZER).unwrap()

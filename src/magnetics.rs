@@ -267,7 +267,8 @@ mod tests {
     use crate::evaluate_document;
     use jouleon_core::losses::{DesignWarning, LossWarning};
 
-    const EXAMPLE: &str = include_str!("../../../examples/projects/buck-inductor-design.jouleon");
+    const EXAMPLE: &str =
+        include_str!("../tests/shared/examples/projects/buck-inductor-design.jouleon");
 
     /// Review #201 finding 9: the stored loss balance (mode 1) and the design inputs of the
     /// example model the same inductor. Hand values: round wire d = 2.1 mm (2.2 mm insulated),

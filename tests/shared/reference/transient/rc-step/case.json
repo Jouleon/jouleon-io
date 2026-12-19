@@ -1,0 +1,120 @@
+{
+  "id": "transient/rc-step",
+  "description": "RC charging: 10 V DC source switched on at t = 0 (element initial conditions, no DC operating point), R = 1 kOhm, C = 1 uF (tau = 1 ms), v_c(0) = 0: v_c(t) = V·(1 - exp(-t/tau)), i_r(t) = V/R·exp(-t/tau), at dt_max = tau/100.",
+  "source": "closed form, derivation in README.md, oracle.py (independent of the Rust implementation)",
+  "status": "active",
+  "tool": "transient_simulate",
+  "input": {
+    "circuit": {
+      "elements": [
+        {
+          "kind": "voltage_source",
+          "name": "V1",
+          "nodes": [
+            "in",
+            "0"
+          ],
+          "v": 10.0
+        },
+        {
+          "kind": "resistor",
+          "name": "R1",
+          "nodes": [
+            "in",
+            "out"
+          ],
+          "r": 1000.0
+        },
+        {
+          "kind": "capacitor",
+          "name": "C1",
+          "nodes": [
+            "out",
+            "0"
+          ],
+          "c": 1e-06,
+          "v0": 0.0
+        }
+      ]
+    },
+    "initial_state": "element_ic",
+    "t_stop": 0.005,
+    "dt_max": 1e-05,
+    "probes": [
+      {
+        "name": "v_c",
+        "kind": "voltage",
+        "nodes": [
+          "out",
+          "0"
+        ]
+      },
+      {
+        "name": "i_r",
+        "kind": "current",
+        "element": "R1"
+      }
+    ],
+    "sample_times": [
+      0.0,
+      0.0001,
+      0.0005,
+      0.001,
+      0.002,
+      0.005
+    ]
+  },
+  "expected": [
+    {
+      "path": "/samples/v_c/0",
+      "value": 0.0,
+      "abs_tol": 1e-09
+    },
+    {
+      "path": "/samples/v_c/1",
+      "value": 0.9516258196404048,
+      "rel_tol": 0.0001
+    },
+    {
+      "path": "/samples/v_c/2",
+      "value": 3.9346934028736658,
+      "rel_tol": 0.0001
+    },
+    {
+      "path": "/samples/v_c/3",
+      "value": 6.321205588285577,
+      "rel_tol": 0.0001
+    },
+    {
+      "path": "/samples/v_c/4",
+      "value": 8.646647167633873,
+      "rel_tol": 0.0001
+    },
+    {
+      "path": "/samples/v_c/5",
+      "value": 9.932620530009146,
+      "rel_tol": 0.0001
+    },
+    {
+      "path": "/samples/i_r/1",
+      "value": 0.009048374180359595,
+      "rel_tol": 0.0001
+    },
+    {
+      "path": "/samples/i_r/2",
+      "value": 0.006065306597126334,
+      "rel_tol": 0.0001
+    },
+    {
+      "path": "/samples/i_r/3",
+      "value": 0.0036787944117144234,
+      "rel_tol": 0.0001
+    },
+    {
+      "path": "/samples/i_r/4",
+      "value": 0.0013533528323661271,
+      "rel_tol": 0.0001
+    }
+  ],
+  "slow": false
+}

@@ -27,7 +27,7 @@ use jouleon_io::{
 };
 use serde_json::{json, Value};
 
-const EXAMPLE: &str = include_str!("../../../examples/projects/buck-optimizer.jouleon");
+const EXAMPLE: &str = include_str!("shared/examples/projects/buck-optimizer.jouleon");
 
 fn f_sw_settings(objective: OptimizerObjective) -> OptimizerSettings {
     OptimizerSettings {

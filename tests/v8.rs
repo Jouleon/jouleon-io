@@ -24,15 +24,15 @@ const V6: &str = include_str!("data/v6_buck_inductance_fit_range.jouleon");
 const EXAMPLES: [(&str, &str); 3] = [
     (
         "buck-drive-cycle",
-        include_str!("../../../examples/projects/buck-drive-cycle.jouleon"),
+        include_str!("shared/examples/projects/buck-drive-cycle.jouleon"),
     ),
     (
         "buck-optimizer",
-        include_str!("../../../examples/projects/buck-optimizer.jouleon"),
+        include_str!("shared/examples/projects/buck-optimizer.jouleon"),
     ),
     (
         "buck-inductor-design",
-        include_str!("../../../examples/projects/buck-inductor-design.jouleon"),
+        include_str!("shared/examples/projects/buck-inductor-design.jouleon"),
     ),
 ];
 const DESIGN: &str = EXAMPLES[2].1;

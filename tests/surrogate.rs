@@ -24,7 +24,7 @@ use jouleon_io::{
 };
 use jouleon_surrogate::{ModelKind, SurrogateOptions, SurrogatePhase};
 
-const EXAMPLE: &str = include_str!("../../../examples/projects/buck-optimizer.jouleon");
+const EXAMPLE: &str = include_str!("shared/examples/projects/buck-optimizer.jouleon");
 
 fn doc() -> ProjectDocument {
     ProjectDocument::from_json(EXAMPLE).unwrap()

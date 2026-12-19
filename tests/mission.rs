@@ -23,8 +23,8 @@ use serde_json::{json, Value};
 const V8: &str = include_str!("golden/v8.jouleon");
 const V2_SHARED: &str = include_str!("data/v2_buck_shared_heatsink.jouleon");
 const V3_B6: &str = include_str!("data/v3_b6_shared_heatsink.jouleon");
-const BUCK_INDUCTOR: &str = include_str!("../../../examples/projects/buck-inductor.jouleon");
-const DRIVE_CYCLE: &str = include_str!("../../../examples/projects/buck-drive-cycle.jouleon");
+const BUCK_INDUCTOR: &str = include_str!("shared/examples/projects/buck-inductor.jouleon");
+const DRIVE_CYCLE: &str = include_str!("shared/examples/projects/buck-drive-cycle.jouleon");
 
 /// Reference case `topology/buck-48v-12v-20a-si` junction temperatures in °C.
 const T_J_HS: f64 = 60.06561080656477;

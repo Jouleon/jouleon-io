@@ -37,8 +37,8 @@ fn as_v8(text: &str) -> String {
     assert_ne!(s, text);
     s
 }
-const CASE: &str = include_str!("../../../tests/reference/topology/buck-48v-12v-20a-si/case.json");
-const EXAMPLE: &str = include_str!("../../../examples/projects/user-component.jouleon");
+const CASE: &str = include_str!("shared/reference/topology/buck-48v-12v-20a-si/case.json");
+const EXAMPLE: &str = include_str!("shared/examples/projects/user-component.jouleon");
 
 /// The result in the shape of the reference case's expected paths.
 fn view(r: &ProjectResult) -> Value {

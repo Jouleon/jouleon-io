@@ -25,9 +25,9 @@ const V4_ANALYTIC: &str = include_str!("data/v4_buck_analytic.jouleon");
 const V4_SWITCHING: &str = include_str!("data/v4_buck_switching.jouleon");
 const V4_SHOOTING: &str = include_str!("data/v4_half_bridge_shooting.jouleon");
 const EXAMPLE_BUCK: &str =
-    include_str!("../../../examples/claude-code/projects/buck-48v-12v-20a.jouleon");
+    include_str!("shared/examples/claude-code/projects/buck-48v-12v-20a.jouleon");
 const EXAMPLE_B6: &str =
-    include_str!("../../../examples/claude-code/projects/b6-shared-heatsink.jouleon");
+    include_str!("shared/examples/claude-code/projects/b6-shared-heatsink.jouleon");
 
 fn assert_rel(name: &str, got: f64, want: f64, rel: f64) {
     assert!(
