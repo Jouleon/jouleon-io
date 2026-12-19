@@ -19,7 +19,7 @@ use jouleon_core::losses::LossWarning;
 use jouleon_io::{evaluate, Project};
 use serde_json::{json, Value};
 
-const EXAMPLE: &str = include_str!("../../../examples/projects/buck-inductor.jouleon");
+const EXAMPLE: &str = include_str!("shared/examples/projects/buck-inductor.jouleon");
 
 fn project(i_out: f64, t_ambient: f64) -> Project {
     let mut v: Value = serde_json::from_str(EXAMPLE).unwrap();

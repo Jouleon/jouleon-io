@@ -8,7 +8,7 @@ use jouleon_core::circuit::{
 use jouleon_io::spice::{parse, parse_value, SpiceError, Tran};
 use serde_json::Value;
 
-const RC_CASE: &str = include_str!("../../../tests/reference/transient/rc-step/case.json");
+const RC_CASE: &str = include_str!("shared/reference/transient/rc-step/case.json");
 
 fn err(text: &str) -> SpiceError {
     parse(text).unwrap_err()

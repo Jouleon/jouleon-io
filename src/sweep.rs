@@ -721,7 +721,7 @@ mod parallel_tests {
     use super::*;
     use crate::ProjectDocument;
 
-    const BUCK: &str = include_str!("../../../examples/projects/buck-optimizer.jouleon");
+    const BUCK: &str = include_str!("../tests/shared/examples/projects/buck-optimizer.jouleon");
     const CIRCUIT: &str = include_str!("../tests/data/v12_circuit_sweep.jouleon");
 
     fn run(

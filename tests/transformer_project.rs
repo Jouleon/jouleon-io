@@ -11,7 +11,7 @@ use jouleon_io::{
     ProjectDocument, TemplateTopology, FORMAT_VERSION,
 };
 
-const DRIVE_CYCLE: &str = include_str!("../../../examples/projects/buck-drive-cycle.jouleon");
+const DRIVE_CYCLE: &str = include_str!("shared/examples/projects/buck-drive-cycle.jouleon");
 
 fn with_transformer() -> Project {
     let mut p = template_default_project(TemplateTopology::Buck);

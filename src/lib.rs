@@ -1783,7 +1783,8 @@ mod size_limit_tests {
     #[test]
     fn oversized_files_are_refused_before_parsing() {
         // Whitespace is valid JSON padding, so only the size check can refuse it.
-        let mut text = include_str!("../../../examples/projects/buck-inductor.jouleon").to_string();
+        let mut text =
+            include_str!("../tests/shared/examples/projects/buck-inductor.jouleon").to_string();
         text.push_str(&" ".repeat(MAX_FILE_BYTES as usize + 1 - text.len()));
         assert_eq!(text.len() as u64, MAX_FILE_BYTES + 1);
         let e = Project::from_json(&text).unwrap_err();
