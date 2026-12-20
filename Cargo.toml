@@ -1,3 +1,83 @@
+# jouleon-io repository: the project file format crate `jouleon-io` (repository root) and the
+# surrogate models `jouleon-surrogate` (folder jouleon-surrogate/), which only sweeps and
+# optimisers use (multi-repo split R4, jouleon/jouleon#323). Both share one version and one tag
+# vX.Y.Z (release-plz.toml).
+[workspace]
+resolver = "2"
+members = [".", "jouleon-surrogate"]
+
+[workspace.package]
+version = "3.0.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/jouleon/jouleon-io"
+homepage = "https://github.com/jouleon/jouleon"
+rust-version = "1.95"
+
+[workspace.dependencies]
+# Git tags of the public repos (stage A of the multi-repo plan); the `version` makes the switch
+# to crates.io (stage B) a one-line change. Local work across repos: `[patch]` written by
+# `scripts/workspace.sh` in the umbrella repo jouleon/jouleon.
+jouleon-core = { git = "https://github.com/jouleon/jouleon-core", tag = "v3.0.0", version = "3.0.0" }
+jouleon-library = { git = "https://github.com/jouleon/jouleon-library", tag = "v3.0.0", version = "3.0.0" }
+jouleon-fem2d = { git = "https://github.com/jouleon/jouleon-fem2d", tag = "v3.0.0", version = "3.0.0" }
+jouleon-surrogate = { path = "jouleon-surrogate", version = "3.0.0" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Neural-network training for the surrogate models (jouleon-surrogate only, v2.13.0). MIT OR
+# Apache-2.0, pure Rust, builds for aarch64-linux-android and wasm32. Pinned: the 0.22 API is
+# new and changes between minor versions. Needs rustc >= 1.95 (workspace MSRV). No default
+# features: `std` pulls the MPL-2.0 crate `colored` (rejected by deny.toml) and `burn-optim`
+# does not build without it, so jouleon-surrogate writes Adam itself. `flex` is the CPU
+# backend, `autodiff` the gradients.
+burn = { version = "=0.22.1", default-features = false, features = ["flex", "autodiff"] }
+
+# The MLP training of jouleon-surrogate runs inside burn and its matrix kernels (gemm, pulp);
+# unoptimised it is about 20x slower (measured: 15 s instead of 1 s for 1000 Adam steps on 300
+# points), which made the debug test suite take minutes. Optimise these crates and
+# jouleon-surrogate also in dev builds; the rest of the debug build is unchanged. gemm-f16 also
+# needs it for aarch64 (Android): unoptimised, its fp16 inline assembly fails to assemble
+# ("instruction requires: fullfp16") in a debug `cargo build --target aarch64-linux-android`.
+# Dependencies without debug info in dev and test builds (v2.13.0): with burn and gemm linked into
+# every test binary of jouleon-io, jouleon-ai and jouleon-ffi, a jouleon-io test binary was 304 MB
+# (78 MB without dependency debug info) and the CI runner's disk ran full (linker bus error).
+# Jouleon's own crates keep full debug info.
+[profile.dev.package."*"]
+debug = false
+
+[profile.dev.package.jouleon-surrogate]
+opt-level = 3
+[profile.dev.package.burn-flex]
+opt-level = 3
+[profile.dev.package.burn-autodiff]
+opt-level = 3
+[profile.dev.package.burn-backend]
+opt-level = 3
+[profile.dev.package.burn-tensor]
+opt-level = 3
+[profile.dev.package.burn-dispatch]
+opt-level = 3
+[profile.dev.package.burn-std]
+opt-level = 3
+[profile.dev.package.burn-ir]
+opt-level = 3
+[profile.dev.package.gemm]
+opt-level = 3
+[profile.dev.package.gemm-common]
+opt-level = 3
+[profile.dev.package.gemm-f32]
+opt-level = 3
+[profile.dev.package.pulp]
+opt-level = 3
+[profile.dev.package.half]
+opt-level = 3
+[profile.dev.package.num-traits]
+opt-level = 3
+[profile.dev.package.bytemuck]
+opt-level = 3
+[profile.dev.package.gemm-f16]
+opt-level = 3
+
 [package]
 name = "jouleon-io"
 description = "Jouleon project file format (.jouleon) and import/export"
@@ -5,6 +85,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 rust-version.workspace = true
 readme = "README.md"
 keywords = ["power-electronics", "project-file", "spice", "simulation", "import-export"]
@@ -14,11 +95,11 @@ categories = ["science", "simulation", "parser-implementations"]
 jouleon-core = { workspace = true }
 jouleon-library = { workspace = true }
 # F_R(f) of an inductor winding given as a field-solver template (`AcFactor::Fem2d`), re-computed
-# on evaluate by `rac_sweep`. Workspace crate, pure Rust (MIT), builds for mobile and wasm32.
+# on evaluate by `rac_sweep`. Repo jouleon-fem2d, pure Rust (AGPL), builds for mobile and wasm32.
 jouleon-fem2d = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-# Surrogate-assisted optimisation (feature `surrogate`, v2.13.0). Workspace crate (AGPL, like
+# Surrogate-assisted optimisation (feature `surrogate`, v2.13.0). Crate in this repo (AGPL, like
 # this one); pulls burn (MIT OR Apache-2.0, pure Rust). Optional so that the default build of
 # jouleon-io and its users does not compile burn.
 jouleon-surrogate = { workspace = true, optional = true }
