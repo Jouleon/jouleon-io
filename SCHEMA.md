@@ -1,7 +1,7 @@
 # `.jouleon` project file schema
 
 The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, version 12 the v2.10.0 transformer and lifetime keys, and version 13 the multi-parameter sweep, below), every field with units and the compatibility promise:
-[`docs/project-format.md`](../../docs/project-format.md). This file is the development
+[`docs/project-format.md`](https://github.com/jouleon/jouleon/blob/main/docs/project-format.md). This file is the development
 history of each version.
 
 A project file is UTF-8 JSON (later: `project.json` inside a ZIP container). The top-level
@@ -57,7 +57,7 @@ Version 13 is version 12 plus the optional top-level `sweep` section (milestone 
 Version 12 is version 11 plus magnetics and lifetime keys (milestone v2.10.0, #282–#284). All
 new keys are optional; a file of version 1 to 11 that uses one is `IoError::Invalid` ("… added
 in version 12; set format_version to 12 to keep it"). Field list:
-[`docs/project-format.md`](../../docs/project-format.md#version-12-additions-jouleon-210).
+[`docs/project-format.md`](https://github.com/jouleon/jouleon/blob/main/docs/project-format.md#version-12-additions-jouleon-210).
 
 ```jsonc
 "transformer": {                  // optional top-level section (src/transformer.rs)
@@ -101,7 +101,7 @@ Nothing but the version.
 
 Version 11 is version 10 plus seven template studies and an optional stored schematic on
 every template study (V23-INT-01). Field list and conventions:
-[`docs/project-format.md`](../../docs/project-format.md#version-11-additions-jouleon-23); the
+[`docs/project-format.md`](https://github.com/jouleon/jouleon/blob/main/docs/project-format.md#version-11-additions-jouleon-23); the
 authoritative field set is the template registry (`src/registry.rs`).
 
 ```jsonc

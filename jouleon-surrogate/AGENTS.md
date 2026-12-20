@@ -1,6 +1,6 @@
 # jouleon-surrogate – agent notes
 
-Owner role: `core-solver` · Method and defaults: [docs/surrogate.md](../../docs/surrogate.md)
+Owner role: `core-solver` · Method and defaults: [docs/surrogate.md](https://github.com/jouleon/jouleon/blob/main/docs/surrogate.md)
 
 - Surrogate models of an expensive kernel (RBF interpolation, Burn MLP ensemble) and the
   surrogate-assisted minimisation loop. **No physics**: the kernel is a caller-supplied batch
@@ -15,4 +15,4 @@ Owner role: `core-solver` · Method and defaults: [docs/surrogate.md](../../docs
 - Every model or loop change is verified against closed-form test functions with known minima
   (`tests/`).
 
-Repository-wide rules: [AGENTS.md](../../AGENTS.md).
+Repository-wide rules: [AGENTS.md](https://github.com/jouleon/jouleon/blob/main/AGENTS.md).
