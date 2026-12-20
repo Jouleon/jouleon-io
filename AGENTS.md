@@ -9,5 +9,11 @@ Owner role: `library-io` · Full instructions: [docs/agents/implementation/libra
 - Template registry (`src/registry.rs`): one entry per template study; its parameter keys and
   roles must match the `Study` variant (tests in `registry.rs`). A topology task changes only
   its own entry, its operating point in `jouleon-core` and its `schematic/templates/<x>.rs`.
+- Git workspace (`src/workspace.rs`, Git support G1/G2 jouleon/jouleon#352, #353): layout
+  constants, manifest `jouleon-workspace.json`, `.gitignore`/`.gitattributes`, readable diff
+  (`diff_files`, units by key in `unit_of_key`) and semantic merge (`merge_file`, engine in
+  `jouleon_library::merge`). Project files stay format 13: they hold inputs only, and
+  `ProjectDocument::to_json` is canonical (save → load → save identical for every example,
+  `tests/workspace.rs` with 20 hand-written merge cases).
 
 Repository-wide rules: [AGENTS.md](https://github.com/jouleon/jouleon/blob/main/AGENTS.md).
