@@ -4,6 +4,15 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0] - 2026-12-20
+
+### Added
+
+- Module `workspace` (Git support G1/G2, jouleon/jouleon#352, #353): Git workspace layout,
+  manifest `jouleon-workspace.json` with pinned library workspaces, `.gitignore` and
+  `.gitattributes` contents, readable diff with units (`diff_files`) and the semantic merge of
+  project, library record and manifest files (`merge_file`). Project files stay format 13.
+
 ## [3.0.0] - 2026-12-20
 
 ### Changed
