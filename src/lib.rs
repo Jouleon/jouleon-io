@@ -71,6 +71,7 @@ mod v1;
 mod v2;
 mod v3;
 mod v4;
+pub mod workspace;
 
 pub use circuit::{
     simulate_schematic, CircuitAnalysis, CircuitAnalysisMode, CircuitElementPower, CircuitRun,
