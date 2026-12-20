@@ -45,8 +45,9 @@ pub const GITIGNORE: &str =
 *.tmp\n\
 *.jouleon.bak\n";
 /// Content of the `.gitattributes` that a new workspace gets: the semantic merge as Git merge
-/// driver `jouleon` (`jouleon merge %O %A %B`, configured per clone by the app or by
-/// `git config merge.jouleon.driver "jouleon merge %O %A %B"`).
+/// driver `jouleon` for users of command-line Git, who register it once per clone with
+/// `git config merge.jouleon.driver "jouleon merge %O %A %B --path %P"` (the app merges by
+/// meaning itself and needs no driver).
 pub const GITATTRIBUTES: &str =
     "# Written by Jouleon: merge by meaning (`jouleon merge`), not line by line; LF line\n\
 # endings on every system, so the files stay canonical (same content, same bytes).\n\
