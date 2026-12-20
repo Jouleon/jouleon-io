@@ -48,10 +48,11 @@ pub const GITIGNORE: &str =
 /// driver `jouleon` (`jouleon merge %O %A %B`, configured per clone by the app or by
 /// `git config merge.jouleon.driver "jouleon merge %O %A %B"`).
 pub const GITATTRIBUTES: &str =
-    "# Written by Jouleon: merge by meaning (`jouleon merge`), not line by line.\n\
-*.jouleon merge=jouleon\n\
-library/**/*.json merge=jouleon\n\
-jouleon-workspace.json merge=jouleon\n";
+    "# Written by Jouleon: merge by meaning (`jouleon merge`), not line by line; LF line\n\
+# endings on every system, so the files stay canonical (same content, same bytes).\n\
+*.jouleon text eol=lf merge=jouleon\n\
+library/**/*.json text eol=lf merge=jouleon\n\
+jouleon-workspace.json text eol=lf merge=jouleon\n";
 
 /// Manifest of a workspace (`jouleon-workspace.json`).
 ///
