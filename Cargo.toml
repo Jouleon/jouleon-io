@@ -4,7 +4,8 @@
 # vX.Y.Z (release-plz.toml).
 [workspace]
 resolver = "2"
-members = [".", "jouleon-surrogate"]
+# The root package is a member on its own; listing "." here breaks Dependabot ("No Cargo.toml!").
+members = ["jouleon-surrogate"]
 
 [workspace.package]
 version = "3.0.0"
