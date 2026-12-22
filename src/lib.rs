@@ -51,6 +51,7 @@ mod circuit;
 mod circuit_project;
 mod dab;
 mod document;
+mod edit;
 mod evaluate;
 mod inductor;
 mod isolated;
@@ -86,6 +87,10 @@ pub use circuit_project::{
 pub use document::{
     resolve_component, validate_components, ComponentOrigin, ProjectDocument, ResolvedComponent,
     COMPONENTS_LIBRARY_VERSION,
+};
+pub use edit::{
+    apply_edits, changed_parameters, editable_parameters, find_parameter, new_circuit_project,
+    new_project, AppliedEdit, Edit, EditOutcome, EditValue, EditableParameter, MAX_EDITS,
 };
 pub use evaluate::{
     evaluate, evaluate_document, evaluate_document_with_waveforms,

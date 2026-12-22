@@ -4,6 +4,20 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.0] - 2026-12-22
+
+### Added
+
+- Module `edit` (jouleon/jouleon#380): `editable_parameters` lists what can be changed in a
+  project (value, SI unit, range), `apply_edits` applies `(parameter, value)` pairs all or
+  nothing and reports every changed value with old and new value, `new_project` starts from a
+  template, `new_circuit_project` from a SPICE netlist, and `find_parameter` /
+  `changed_parameters` look up a name and compare two states. Used by the app actions of the
+  assistant and by typed commands. Project files stay format 13.
+- `schematic::symbol_parameter` and `schematic::symbol_parameter_unit`: read one value of a
+  symbol by key, the counterpart of `set_symbol_parameter`.
+- `DeviceResult::total`: total loss of a device in W, as `CircuitDeviceResult::total`.
+
 ## [3.1.1] - 2026-12-20
 
 ### Changed
