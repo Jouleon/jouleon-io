@@ -226,6 +226,50 @@ fn field<'a>(data: &'a mut SymbolData, key: &str) -> Option<&'a mut f64> {
     }
 }
 
+/// The value of the numeric parameter `key` (one of [`symbol_parameters`]) of `symbol` in its
+/// SI unit ([`symbol_parameter_unit`]); `None` for a key the symbol does not have (or that its
+/// library part sets).
+pub fn symbol_parameter(symbol: &Symbol, key: &str) -> Option<f64> {
+    if !symbol_parameters(symbol).contains(&key) {
+        return None;
+    }
+    field(&mut symbol.data.clone(), key).map(|x| *x)
+}
+
+/// SI unit symbol of the parameter `key` of `symbol`: that of the source for the levels of a
+/// waveform (`"V"` or `"A"`), `"1"` for a dimensionless value (duty, phase of a gate as a
+/// fraction of the period, turns, gain).
+pub fn symbol_parameter_unit(symbol: &Symbol, key: &str) -> &'static str {
+    let source = match &symbol.data {
+        SymbolData::VoltageSource { .. } => Some("V"),
+        SymbolData::CurrentSource { .. } => Some("A"),
+        _ => None,
+    };
+    if let Some(level) = source {
+        return match key {
+            "t0" | "delay" | "width" | "period" => "s",
+            "f" => "Hz",
+            "phase" => "rad",
+            _ => level,
+        };
+    }
+    match key {
+        "r" | "r_on" | "r_off" | "r_out" | "body_r_on" | "diode_r_on" => "Ω",
+        "c" => "F",
+        "l" | "l_m" => "H",
+        "v0" | "v_f0" | "v_ce0" | "body_v_f0" | "diode_v_f0" => "V",
+        "i0" => "A",
+        "f_sw" | "sine_f_m" | "gbw" => "Hz",
+        "t_dead" => "s",
+        "sine_angle" => "rad",
+        "gm" => "S",
+        k if k.ends_with("_l_leak") => "H",
+        k if k.ends_with("_i0") => "A",
+        k if k.starts_with('w') && k.ends_with("_r") => "Ω",
+        _ => "1",
+    }
+}
+
 /// Sets the numeric parameter `key` (one of [`symbol_parameters`]) of `symbol` to `value`
 /// (SI unit of the key, finite). Ranges are checked when the circuit is built
 /// ([`super::Schematic::validate`]).
@@ -341,6 +385,7 @@ mod tests {
                 set_symbol_parameter(&mut s, key, 0.123).unwrap();
                 let v = field(&mut s.data, key).unwrap();
                 assert_eq!(*v, 0.123, "{key}");
+                assert_eq!(symbol_parameter(&s, key), Some(0.123), "{key}");
             }
         }
     }

@@ -83,7 +83,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use geometry::{pin_offsets, transform, transformer_pin_offsets, PinDef, Rotation, SymbolKind};
-pub use params::{set_symbol_parameter, symbol_parameters};
+pub use params::{
+    set_symbol_parameter, symbol_parameter, symbol_parameter_unit, symbol_parameters,
+};
 pub use spice_out::write_spice;
 
 use crate::spice::SpiceError;

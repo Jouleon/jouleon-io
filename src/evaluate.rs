@@ -68,6 +68,11 @@ pub struct DeviceResult {
 }
 
 impl DeviceResult {
+    /// Total loss of the device in W: conduction, switching and reverse recovery.
+    pub fn total(&self) -> f64 {
+        self.conduction + self.switching + self.reverse_recovery
+    }
+
     /// `true` when the junction temperature exceeds the part's T_j,max (show the row as an
     /// error). The comparison itself is the core's `junction_temperature_warning`; this only
     /// reads its outcome for display.
