@@ -287,6 +287,8 @@ fn script_errors_name_their_place() {
 #[test]
 fn a_hostile_script_is_stopped() {
     let s = schematic();
+    // Every array, map and text is as large as allowed, and every operation copies one.
+    let copies = "let a = []; a.pad(999, 1.5); loop { let b = a; b[0] = 2; }";
     for body in [
         "let a = []; loop { a.push(1); }",
         "let a = \"x\"; loop { a += a; }",
@@ -295,10 +297,91 @@ fn a_hostile_script_is_stopped() {
         "import \"x\" as y; 0.5",
         "open_file(\"/etc/passwd\")",
         "let a = []; for i in 0..100 { a.push(a); } 0.5",
+        "let a = []; loop { a = [a]; }",
+        "let a = #{}; loop { a = #{ a: a }; }",
+        copies,
+        "let a = []; a.pad(999, 1.5); loop { a.sort(); a.reverse(); }",
+        // No waiting, no way out, no function values.
+        "sleep(1); 0.5",
+        "sleep(0.5); 0.5",
+        "exit(0.5)",
+        "let f = Fn(\"control\"); 0.5",
+        "let f = |x| x; 0.5",
+        "let f = || 1; 0.5",
+        // The state grows over the run, or within one call.
+        "let a = []; a.pad(900, 1.5); this[m.t.to_string()] = a; 0.5",
+        "let a = []; a.pad(900, 1.5); let i = 0; loop { this[i.to_string()] = a; i += 1; }",
+        "let a = [1]; for i in 0..30 { a = [a]; } this.a = a; 0.5",
     ] {
         let start = std::time::Instant::now();
         script_error(&s, &format!("fn control(m, p) {{ {body} }}"));
-        assert!(start.elapsed().as_secs() < 20, "{body}");
+        let t = start.elapsed().as_secs_f64();
+        assert!(t < 20.0, "{body}");
+    }
+}
+
+/// The deepest scripts that compile run on a small stack, also in a debug build: a stack
+/// overflow would end the whole program. Worker threads have 2 MB, the web demo has 1 MB; an
+/// optimised build needs less than a quarter of that, a debug build about 1.3 MB.
+#[test]
+fn the_deepest_script_fits_on_a_small_stack() {
+    let stack = if cfg!(debug_assertions) {
+        3 << 19
+    } else {
+        1 << 18
+    };
+    let run_on_small_stack = |script: String| {
+        let work = move || {
+            let s = schematic();
+            let mut c = pi(&s);
+            c.script = script;
+            run(&s, Some(c), 20e-6).map(|_| ())
+        };
+        std::thread::Builder::new()
+            .stack_size(stack)
+            .spawn(work)
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    let nest = |open: &str, core: &str, close: &str, n: usize| {
+        format!("{}{core}{}", open.repeat(n), close.repeat(n))
+    };
+    // Shapes of nesting around a recursive call; for each the deepest one that compiles.
+    let shapes: [(&str, &str); 6] = [
+        ("if n > 99 { 1.0 } else ", ""),
+        ("(1.0 + ", ")"),
+        ("abs(", ")"),
+        ("if true { ", " } else { 0.0 }"),
+        ("[", "][0]"),
+        ("#{ a: ", " }.a"),
+    ];
+    for (open, close) in shapes {
+        let script = |n: usize| {
+            format!(
+                "fn f(n) {{ if n <= 0 {{ 0.0 }} else {{ {} }} }} fn control(m, p) {{ f(3); 0.5 }}",
+                nest(open, "{ f(n - 1) }", close, n)
+            )
+        };
+        let s = schematic();
+        let deepest = (1..64)
+            .take_while(|&n| {
+                let mut c = pi(&s);
+                c.script = script(n);
+                c.check(&s).is_ok()
+            })
+            .last()
+            .unwrap();
+        assert!(deepest >= 6, "{open}: {deepest}");
+        run_on_small_stack(script(deepest)).unwrap();
+        // One call more than allowed is an error, not a crash.
+        let over = script(deepest).replace("f(3)", "f(60)");
+        assert!(run_on_small_stack(over).is_err());
+    }
+    // A text that nests without end is refused while it is read.
+    for (open, close) in shapes {
+        let over = format!("fn control(m, p) {{ {} }}", nest(open, "1.0", close, 2_000));
+        assert!(run_on_small_stack(over).is_err());
     }
 }
 

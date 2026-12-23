@@ -28,9 +28,15 @@
 //!   signal of the controller, to be plotted.
 //! - `clamp(x, lo, hi)` is added to Rhai's own functions (`abs`, `min`, `max`, `sqrt`, `sin`, …).
 //!
-//! A script reads and writes nothing outside its arguments: no files, no network, no clock, no
-//! other modules. A call that runs for more than [`MAX_OPERATIONS`] operations is stopped with
-//! an error, so a project from somebody else cannot hang or read anything.
+//! # A script from somebody else
+//!
+//! A project file can come from anywhere, so its script is not trusted. It reads and writes
+//! nothing outside its arguments: no files, no network, no clock, no waiting, no other modules.
+//! It gets only the functions for numbers, logic, text, arrays and maps ([`engine`]), and no
+//! function values. One call is limited in operations ([`MAX_OPERATIONS`]), in the size of every
+//! value and in nesting, which bounds its time (order of a second at worst, a normal one takes
+//! microseconds), memory (order of 100 MB at worst) and stack; what `this` keeps is limited to [`MAX_STATE`] values. Between
+//! two calls the observer of the run can stop it.
 
 use std::cell::RefCell;
 
@@ -38,17 +44,31 @@ use jouleon_core::circuit::{
     Circuit, Control, ControlTrace, NodeId, Progress, SwitchingOptions, SwitchingResult,
 };
 use jouleon_core::circuit::{ControlLoop, ControlSample, ControlSignal, Controller, DutyOutput};
-use rhai::{CallFnOptions, Dynamic, Engine, EvalAltResult, Map, Position, Scope, AST, INT};
+use rhai::packages::{
+    ArithmeticPackage, BasicArrayPackage, BasicIteratorPackage, BasicMapPackage, BasicMathPackage,
+    BasicStringPackage, LogicPackage, Package,
+};
+use rhai::{
+    Array, CallFnOptions, Dynamic, Engine, EvalAltResult, ImmutableString, Map, Position, Scope,
+    AST, INT,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::circuit::CircuitRunError;
 use crate::schematic::{Schematic, SchematicNetlist, Symbol, SymbolData};
 
 /// Largest number of Rhai operations of one call of `init` or `control` (count).
-pub const MAX_OPERATIONS: u64 = 1_000_000;
+pub const MAX_OPERATIONS: u64 = 100_000;
 
 /// Largest length of a script in bytes.
 pub const MAX_SCRIPT_BYTES: usize = 65_536;
+
+/// Largest number of values in the state `this` after a call (count, nested ones included; 64
+/// bytes of text count as one).
+pub const MAX_STATE: usize = 4_000;
+
+/// Deepest nesting of arrays and maps in the state (levels).
+const MAX_STATE_DEPTH: usize = 16;
 
 /// Largest number of inputs, of outputs and of parameters (count, each).
 pub const MAX_CONTROLLER_ENTRIES: usize = 32;
@@ -311,7 +331,8 @@ pub fn controller_gates(schematic: &Schematic) -> Vec<String> {
 }
 
 /// The signals that can be named in [`ControllerInput::signal`] without knowing the netlist: the
-/// voltages of labelled and probed nets, then the element currents. Empty names are left out.
+/// voltages of labelled and probed nets, then the element currents. Empty names are left out, and
+/// nets with a comma, which separates the two nets of a differential voltage.
 pub fn controller_signals(schematic: &Schematic) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut add = |s: String| {
@@ -321,10 +342,14 @@ pub fn controller_signals(schematic: &Schematic) -> Vec<String> {
     };
     for s in &schematic.symbols {
         match &s.data {
-            SymbolData::NetLabel { net } if !is_ground(net) && !net.trim().is_empty() => {
+            SymbolData::NetLabel { net }
+                if !is_ground(net) && !net.trim().is_empty() && !net.contains(',') =>
+            {
                 add(format!("v({net})"));
             }
-            SymbolData::Probe if !s.name.is_empty() => add(format!("v({})", s.name)),
+            SymbolData::Probe if !s.name.is_empty() && !s.name.contains(',') => {
+                add(format!("v({})", s.name))
+            }
             _ => {}
         }
     }
@@ -472,7 +497,18 @@ impl CircuitController {
             "parameter",
             self.parameters.iter().map(|x| x.name.as_str()).collect(),
             // `t_s` is in `p` anyway; the others are keys of `crate::edit`.
-            &["t_s", "script", "inputs", "outputs", "t_sample", "t_delay"],
+            &[
+                "t_s",
+                "script",
+                "inputs",
+                "outputs",
+                "t_sample",
+                "t_delay",
+                "t_offset",
+                "enabled",
+                "parameters",
+                "initial",
+            ],
         )?;
         for p in &self.parameters {
             if !p.value.is_finite() {
@@ -623,16 +659,30 @@ fn number(x: &Dynamic) -> Option<f64> {
 type RhaiResult<T> = Result<T, Box<EvalAltResult>>;
 
 /// The script engine: Rhai without access to anything outside the script, with limits.
+///
+/// It starts from the bare engine and takes the packages it needs, so that a function that Rhai
+/// adds to its core package (`sleep` is one) does not appear here by itself.
 fn engine() -> Engine {
-    let mut e = Engine::new();
+    let mut e = Engine::new_raw();
+    e.register_global_module(ArithmeticPackage::new().as_shared_module())
+        .register_global_module(LogicPackage::new().as_shared_module())
+        .register_global_module(BasicMathPackage::new().as_shared_module())
+        .register_global_module(BasicStringPackage::new().as_shared_module())
+        .register_global_module(BasicIteratorPackage::new().as_shared_module())
+        .register_global_module(BasicArrayPackage::new().as_shared_module())
+        .register_global_module(BasicMapPackage::new().as_shared_module());
     e.set_max_operations(MAX_OPERATIONS)
-        .set_max_call_levels(32)
-        .set_max_expr_depths(64, 64)
-        .set_max_string_size(10_000)
-        .set_max_array_size(10_000)
-        .set_max_map_size(1_000)
+        .set_max_call_levels(5)
+        .set_max_expr_depths(48, 32)
+        .set_max_variables(64)
+        .set_max_functions(64)
+        .set_max_string_size(1_000)
+        .set_max_array_size(1_000)
+        .set_max_map_size(200)
         .set_strict_variables(true)
         .set_fail_on_invalid_map_property(true)
+        .set_allow_anonymous_fn(false)
+        .disable_symbol("Fn")
         .disable_symbol("eval")
         .on_print(|_| {})
         .on_debug(|_, _, _| {});
@@ -652,6 +702,37 @@ fn engine() -> Engine {
     // like only for decimals.
     e.register_fn("sqrt", |x: INT| (x as f64).sqrt());
     e
+}
+
+/// Checks what the script keeps from sample to sample: only data, of limited size and nesting.
+/// The limits of the engine hold for single values within one call, this one for all of them
+/// over the whole run.
+fn check_state(state: &Dynamic) -> Result<(), ControllerError> {
+    fn count(x: &Dynamic, depth: usize, left: &mut usize) -> Result<(), &'static str> {
+        const TOO_LARGE: &str = "the state (this) is too large";
+        let mut take = |n: usize| {
+            *left = left.checked_sub(n).ok_or(TOO_LARGE)?;
+            Ok(())
+        };
+        if depth > MAX_STATE_DEPTH {
+            return Err("the state (this) is nested too deep");
+        }
+        if let Some(m) = x.read_lock::<Map>() {
+            take(1)?;
+            m.values().try_for_each(|v| count(v, depth + 1, left))
+        } else if let Some(a) = x.read_lock::<Array>() {
+            take(1)?;
+            a.iter().try_for_each(|v| count(v, depth + 1, left))
+        } else if let Some(s) = x.read_lock::<ImmutableString>() {
+            take(1 + s.len() / 64)
+        } else if number(x).is_some() || x.is_unit() || x.is_char() {
+            take(1)
+        } else {
+            Err("the state (this) can hold numbers, texts, arrays and maps only")
+        }
+    }
+    let mut left = MAX_STATE;
+    count(state, 0, &mut left).map_err(ControllerError::new)
 }
 
 /// Compiles `script` and checks that it has the functions.
@@ -807,6 +888,7 @@ impl ScriptController {
                 }
                 Err(e) => return Err(fail(error, runtime_error(&e))),
             };
+            check_state(&state).map_err(|e| fail(error, e))?;
         }
         Ok(ScriptRun {
             c: self,
@@ -880,6 +962,7 @@ impl ScriptRun<'_> {
             })?;
         let names = &self.c.names_out;
         let bad = |m: String| ControllerError::new(format!("{m} (at t = {:.6e} s)", s.t));
+        check_state(&self.state).map_err(|e| bad(e.message))?;
         if let (Some(x), [_]) = (number(&r), names.as_slice()) {
             duty[0] = finite(&names[0], x).map_err(bad)?;
             return self.record(&Map::new(), s.index).map_err(bad);
