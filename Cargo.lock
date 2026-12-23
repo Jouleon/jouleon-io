@@ -1516,7 +1516,7 @@ dependencies = [
 
 [[package]]
 name = "jouleon-io"
-version = "3.2.0"
+version = "3.2.1"
 dependencies = [
  "jouleon-core",
  "jouleon-fem2d",
@@ -1539,7 +1539,7 @@ dependencies = [
 
 [[package]]
 name = "jouleon-surrogate"
-version = "3.2.0"
+version = "3.2.1"
 dependencies = [
  "burn",
  "jouleon-core",

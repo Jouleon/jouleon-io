@@ -160,18 +160,13 @@ fn bad_template_studies_are_rejected() {
 }
 
 /// Every template of the registry is implemented: the registry's flag agrees with the
-/// evaluation (the default project of every template but the B6 evaluates in the analytic mode 1 to a finite loss and an
-/// efficiency in (0, 1]) and with the stored schematic layout.
+/// evaluation (the default project of every template evaluates in the analytic mode 1 to a finite loss and
+/// an efficiency in (0, 1]) and with the stored schematic layout.
 #[test]
 fn every_template_default_project_evaluates_in_mode_1() {
     for t in TemplateTopology::ALL {
         let info = t.info();
         assert!(info.implemented && info.task.is_none(), "{t}");
-        if t == TemplateTopology::B6 {
-            // The analytic B6 needs a shared heat sink (the default project has per-device
-            // paths); it is evaluated in `b6_inverter.rs` and the reference cases.
-            continue;
-        }
         let p = Project {
             simulation: Simulation {
                 mode: SimulationMode::Analytic,
