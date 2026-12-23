@@ -336,12 +336,53 @@ pub fn diff_files(
     Ok(merge::diff(&a, &b)
         .into_iter()
         .filter(|c| c.path.to_string() != "format_version")
-        .map(|c| FileChange {
-            path: c.path.to_string(),
-            old: c.old.as_ref().map(|v| format_value(&c.path, v)),
-            new: c.new.as_ref().map(|v| format_value(&c.path, v)),
+        .map(|c| {
+            let lines = match (&c.old, &c.new) {
+                (Some(a), Some(b)) => changed_lines(a, b),
+                _ => None,
+            };
+            let (old, new) = lines.unwrap_or_else(|| {
+                let f = |v: &Option<Value>| v.as_ref().map(|v| format_value(&c.path, v));
+                (f(&c.old), f(&c.new))
+            });
+            FileChange {
+                path: c.path.to_string(),
+                old,
+                new,
+            }
         })
         .collect())
+}
+
+/// Two texts stored as arrays of lines (the script of a controller), for display: only the part
+/// that differs, each line with its number. `None` if the values are no such texts. Shortened,
+/// the texts would often look the same, because a change is rarely in the first line.
+fn changed_lines(old: &Value, new: &Value) -> Option<(Option<String>, Option<String>)> {
+    const SHOWN: usize = 5;
+    let lines = |v: &Value| -> Option<Vec<String>> {
+        let a = v.as_array()?;
+        a.iter().map(|l| Some(l.as_str()?.to_string())).collect()
+    };
+    let (a, b) = (lines(old)?, lines(new)?);
+    let same = |(x, y): &(&String, &String)| x == y;
+    let head = a.iter().zip(&b).take_while(same).count();
+    let (rest_a, rest_b) = (&a[head..], &b[head..]);
+    let pairs = rest_a.iter().rev().zip(rest_b.iter().rev());
+    let tail = pairs.take_while(same).count();
+    let show = |rest: &[String]| {
+        let changed = &rest[..rest.len() - tail];
+        let mut text: Vec<String> = changed
+            .iter()
+            .take(SHOWN)
+            .enumerate()
+            .map(|(k, l)| format!("line {}: {}", head + k + 1, l.trim()))
+            .collect();
+        if changed.len() > SHOWN {
+            text.push(format!("… and {} more lines", changed.len() - SHOWN));
+        }
+        (!text.is_empty()).then(|| text.join("; "))
+    };
+    Some((show(rest_a), show(rest_b)))
 }
 
 /// Unit of a numeric field by its key (the names of the project and library formats); `None`

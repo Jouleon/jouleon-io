@@ -544,6 +544,7 @@ fn edits_put_in_change_and_remove_a_controller() {
             "inputs" => "w = v(in)".into(),
             "outputs" => "d = S1".into(),
             "script" => "fn control(m, p) { 0.5 }".into(),
+            "t_sample" | "t_offset" | "t_delay" => 1e-6.into(),
             _ => 0.5.into(),
         };
         let (_, changes) = edit(&new, &[(&p.key, value)]).unwrap();
@@ -575,8 +576,139 @@ fn edits_put_in_change_and_remove_a_controller() {
             vec![("controller", "pi".into()), ("controller.x", "a".into())],
             "needs a number",
         ),
+        // A controller that cannot run is refused with its reason and line.
+        (
+            vec![
+                ("controller", "pi".into()),
+                (
+                    "controller.script",
+                    "fn control(m, p) {\n  let x = ;\n}".into(),
+                ),
+            ],
+            "line 2",
+        ),
+        (
+            vec![
+                ("controller", "pi".into()),
+                ("controller.outputs", "duty = S1 + S7".into()),
+            ],
+            "S7",
+        ),
+        (
+            vec![
+                ("controller", "pi".into()),
+                ("controller.inputs", "v_out = v(aus)".into()),
+            ],
+            "aus",
+        ),
+        (
+            vec![
+                ("controller", "pi".into()),
+                ("controller.t_offset", 1.0.into()),
+            ],
+            "t_offset",
+        ),
     ] {
         let e = edit(&doc, &edits).unwrap_err();
         assert!(e.contains(text), "{text}: {e}");
     }
+}
+
+#[test]
+fn a_controller_that_was_broken_before_can_be_edited() {
+    let mut doc = project();
+    let s = schematic();
+    let Study::Circuit { analysis, .. } = &mut doc.project.study else {
+        panic!("own circuit");
+    };
+    let mut c = pi(&s);
+    c.script = "fn control(m, p) { let x = ; }".into();
+    analysis.controller = Some(c);
+    edit(&doc, &[("controller.kp", 0.1.into())]).unwrap();
+    edit(&doc, &[("controller", "off".into())]).unwrap();
+    edit(&doc, &[("t_stop", 5e-5.into())]).unwrap();
+    let (fixed, _) = edit(
+        &doc,
+        &[("controller.script", "fn control(m, p) { 0.5 }".into())],
+    )
+    .unwrap();
+    controller(&fixed).unwrap().check(&s).unwrap();
+}
+
+#[test]
+fn a_switch_may_have_a_plus_in_its_name() {
+    let mut doc = project();
+    let Study::Circuit { schematic: s, .. } = &mut doc.project.study else {
+        panic!("own circuit");
+    };
+    for (old, new) in [("S1", "P_a+"), ("S2", "P_a-")] {
+        let x = s.symbols.iter_mut().find(|x| x.name == old).unwrap();
+        x.name = new.into();
+    }
+    for (text, gates) in [
+        ("duty = P_a+ + P_a-", vec!["P_a+", "P_a-"]),
+        ("duty = P_a+", vec!["P_a+"]),
+    ] {
+        let (new, _) = edit(
+            &doc,
+            &[
+                ("controller", "pi".into()),
+                ("controller.outputs", text.into()),
+            ],
+        )
+        .unwrap();
+        assert_eq!(controller(&new).unwrap().outputs[0].gates, gates);
+    }
+    let (tight, _) = edit(
+        &project(),
+        &[
+            ("controller", "pi".into()),
+            ("controller.outputs", "duty = S1+S2".into()),
+        ],
+    )
+    .unwrap();
+    assert_eq!(controller(&tight).unwrap().outputs[0].gates, ["S1", "S2"]);
+}
+
+/// `v13_boost.jouleon` is the boost example as release 3.5.0 has it.
+#[test]
+fn a_stored_v13_file_opens_and_is_written_as_version_14() {
+    let text = include_str!("data/v13_boost.jouleon");
+    let current = text.replacen("\"format_version\": 13,", "\"format_version\": 14,", 1);
+    assert_ne!(current, text);
+    let doc = ProjectDocument::from_json(text).unwrap();
+    assert_eq!(doc.to_json().unwrap(), current);
+}
+
+#[test]
+fn the_difference_of_two_scripts_shows_the_changed_lines() {
+    let s = schematic();
+    let text = |script: &str| {
+        let mut doc = project();
+        let Study::Circuit { analysis, .. } = &mut doc.project.study else {
+            panic!("own circuit");
+        };
+        let mut c = pi(&s);
+        c.script = script.into();
+        analysis.controller = Some(c);
+        doc.to_json().unwrap()
+    };
+    let changes = |a: &str, b: &str| {
+        let kind = jouleon_io::workspace::WorkspaceFileKind::Project;
+        let d = jouleon_io::workspace::diff_files(kind, &text(a), &text(b)).unwrap();
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert!(d[0].path.ends_with("script"), "{d:?}");
+        (d[0].old.clone(), d[0].new.clone())
+    };
+    let base = "// A long first line that is the same on both sides of the comparison, as usual\n\
+                fn control(m, p) {\n    0.5\n}\n";
+    let (old, new) = changes(base, &base.replace("0.5", "0.25"));
+    assert_eq!(old.as_deref(), Some("line 3: 0.5"));
+    assert_eq!(new.as_deref(), Some("line 3: 0.25"));
+    let (old, new) = changes(
+        base,
+        &base.replace("    0.5\n", "    let a = 1;\n    0.5\n"),
+    );
+    assert_eq!(old, None);
+    assert_eq!(new.as_deref(), Some("line 3: let a = 1;"));
 }

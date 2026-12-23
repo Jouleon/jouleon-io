@@ -18,7 +18,8 @@ All notable changes to `jouleon-io` are listed here. The format follows
   solver options of the caller. New dependency `rhai` (MIT OR Apache-2.0).
 - `apply_edits` for own circuits: the analysis (`mode`, `t_stop`, `h_max`, `period`) and the
   controller (`controller`, `controller.script`, `controller.inputs`, `controller.outputs`,
-  `controller.t_sample`, `controller.t_delay`, `controller.<parameter>`).
+  `controller.t_sample`, `controller.t_offset`, `controller.t_delay`, `controller.<parameter>`).
+  A controller that could not run is refused with the reason and the line of the script.
 
 ### Changed
 

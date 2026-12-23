@@ -27,7 +27,7 @@
 //! | `controller` | controller of an own circuit: `none`, `on`, `off`; `pi` and `pid` put in a ready-made one ([`crate::new_controller`]) |
 //! | `controller.script` | its Rhai script ([`crate::CircuitController`]) |
 //! | `controller.inputs`, `controller.outputs` | its connections as text: `v_out = v(out), i_l = i(L1)` and `duty = S1 + S2` |
-//! | `controller.t_sample`, `controller.t_delay` | its sampling period and delay in s |
+//! | `controller.t_sample`, `controller.t_offset`, `controller.t_delay` | its sampling period, first sample and delay in s |
 //! | `controller.<name>` | a parameter of the script; a new name adds one |
 //!
 //! `controller` acts before the other edits of a call, so one call can put in a controller and
@@ -48,11 +48,12 @@ use crate::schematic::{
 };
 use crate::workspace::format_quantity;
 use crate::{
-    new_controller, set_parameter, set_template_choice, set_template_value, template_choice,
-    template_default_project, template_parts, template_value, CircuitAnalysis, CircuitAnalysisMode,
-    CircuitController, ControllerInput, ControllerOutput, ControllerParameter, ControllerTemplate,
-    IoError, JunctionCase, PartKind, Project, ProjectDocument, ProjectParameter, Simulation,
-    SimulationMode, Study, TemplateTopology, ThermalSetup, UnitSystem,
+    controller_gates, new_controller, set_parameter, set_template_choice, set_template_value,
+    template_choice, template_default_project, template_parts, template_value, CircuitAnalysis,
+    CircuitAnalysisMode, CircuitController, ControllerInput, ControllerOutput, ControllerParameter,
+    ControllerTemplate, IoError, JunctionCase, PartKind, Project, ProjectDocument,
+    ProjectParameter, Simulation, SimulationMode, Study, TemplateTopology, ThermalSetup,
+    UnitSystem,
 };
 
 /// Largest number of edits of one [`apply_edits`] call (count).
@@ -227,6 +228,7 @@ enum ControllerTarget {
     Inputs,
     Outputs,
     Sample,
+    Offset,
     Delay,
     /// Script parameter by name; it need not exist yet.
     Parameter(String),
@@ -486,6 +488,12 @@ fn controller_atoms(c: Option<&CircuitController>, out: &mut Vec<Atom>) {
             POSITIVE,
             c.t_sample,
             ControllerTarget::Sample,
+        ),
+        (
+            "controller.t_offset",
+            NON_NEGATIVE,
+            Some(c.t_offset),
+            ControllerTarget::Offset,
         ),
         (
             "controller.t_delay",
@@ -969,15 +977,15 @@ pub fn apply_edits(
         let _ = doc.refresh_template_schematic();
     }
     doc.validate()?;
-    check_symbols(
-        &document.project,
-        &doc.project,
+    let edited = || {
         before
             .iter()
             .zip(&seen)
-            .filter(|(_, s)| **s)
-            .map(|(a, _)| a),
-    )?;
+            .filter(|(a, s)| **s || (state_given && is_state(a)))
+            .map(|(a, _)| a)
+    };
+    check_symbols(&document.project, &doc.project, edited())?;
+    check_controller(&document.project, &doc.project, edited())?;
     let mut changes = changes(&start, &atoms(&doc.project));
     changes.extend(junction_case_changes(&document.project, &doc.project));
     Ok(EditOutcome {
@@ -1077,6 +1085,25 @@ fn pairs<'a>(key: &str, text: &'a str) -> Result<Vec<(&'a str, &'a str)>, IoErro
     .collect()
 }
 
+/// The switches of an output, joined by `+`. A name may contain a `+` itself (`P_a+`), so the
+/// names of the drawing (`known`) decide where to split: at ` + ` with spaces, as the text is
+/// written, unless only the split at every `+` gives names that exist.
+fn gate_names(text: &str, known: &[String]) -> Vec<String> {
+    let split = |at: &str| -> Vec<String> {
+        text.split(at)
+            .map(|g| g.trim().to_string())
+            .filter(|g| !g.is_empty())
+            .collect()
+    };
+    let exist = |names: &[String]| names.iter().all(|n| known.contains(n));
+    let (spaced, tight) = (split(" + "), split("+"));
+    if exist(&spaced) || !exist(&tight) {
+        spaced
+    } else {
+        tight
+    }
+}
+
 /// Sets a text value of the controller, or puts one in, switches it or takes it out.
 fn set_controller_text(
     project: &mut Project,
@@ -1126,17 +1153,14 @@ fn set_controller_text(
                 .collect();
         }
         ControllerTarget::Outputs => {
+            let known = controller_gates(schematic);
             // An output keeps its initial duty cycle.
             let old = std::mem::take(&mut c.outputs);
             c.outputs = pairs(key, text)?
                 .into_iter()
                 .map(|(name, gates)| ControllerOutput {
                     name: name.into(),
-                    gates: gates
-                        .split('+')
-                        .map(|g| g.trim().to_string())
-                        .filter(|g| !g.is_empty())
-                        .collect(),
+                    gates: gate_names(gates, &known),
                     initial: old
                         .iter()
                         .find(|o| o.name == name)
@@ -1147,6 +1171,30 @@ fn set_controller_text(
         _ => unreachable!("number values of the controller are written by set"),
     }
     Ok(())
+}
+
+/// Refuses a controller that cannot run after an edit of it: a script that does not compile, a
+/// signal or switch that does not exist. A fault that was there before is not of this edit.
+fn check_controller<'a>(
+    before: &Project,
+    after: &Project,
+    mut edited: impl Iterator<Item = &'a Atom>,
+) -> Result<(), IoError> {
+    if !edited.any(|a| matches!(a.target, Target::Controller(_))) {
+        return Ok(());
+    }
+    let fault = |p: &Project| match &p.study {
+        Study::Circuit {
+            analysis,
+            schematic,
+            ..
+        } => analysis.controller.as_ref()?.check(schematic).err(),
+        _ => None,
+    };
+    match fault(after) {
+        Some(e) if fault(before).as_ref() != Some(&e) => Err(IoError::Invalid(e.to_string())),
+        _ => Ok(()),
+    }
 }
 
 /// Refuses a value of an own circuit that the solver would refuse (`R1.r = -5`): an error at an
@@ -1292,6 +1340,7 @@ fn set(
             if let Some(c) = circuit_controller(project) {
                 match t {
                     ControllerTarget::Sample => c.t_sample = Some(x),
+                    ControllerTarget::Offset => c.t_offset = x,
                     ControllerTarget::Delay => c.t_delay = Some(x),
                     ControllerTarget::Parameter(name) => {
                         match c.parameters.iter_mut().find(|p| p.name == *name) {
