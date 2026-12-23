@@ -7,7 +7,7 @@ resolver = "2"
 members = [".", "jouleon-surrogate"]
 
 [workspace.package]
-version = "3.2.2"
+version = "4.0.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/jouleon/jouleon-io"
@@ -18,10 +18,10 @@ rust-version = "1.95"
 # Git tags of the public repos (stage A of the multi-repo plan); the `version` makes the switch
 # to crates.io (stage B) a one-line change. Local work across repos: `[patch]` written by
 # `scripts/workspace.sh` in the umbrella repo jouleon/jouleon.
-jouleon-core = { git = "https://github.com/jouleon/jouleon-core", tag = "v3.1.0", version = "3.1.0" }
-jouleon-library = { git = "https://github.com/jouleon/jouleon-library", tag = "v3.1.1", version = "3.1.1" }
-jouleon-fem2d = { git = "https://github.com/jouleon/jouleon-fem2d", tag = "v3.0.1", version = "3.0.1" }
-jouleon-surrogate = { path = "jouleon-surrogate", version = "3.2.2" }
+jouleon-core = { git = "https://github.com/jouleon/jouleon-core", tag = "v3.2.0", version = "3.2.0" }
+jouleon-library = { git = "https://github.com/jouleon/jouleon-library", tag = "v3.1.2", version = "3.1.2" }
+jouleon-fem2d = { git = "https://github.com/jouleon/jouleon-fem2d", tag = "v3.0.2", version = "3.0.2" }
+jouleon-surrogate = { path = "jouleon-surrogate", version = "4.0.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Neural-network training for the surrogate models (jouleon-surrogate only, v2.13.0). MIT OR
@@ -99,6 +99,12 @@ jouleon-library = { workspace = true }
 jouleon-fem2d = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# Controller scripts (module `controller`, format version 14): embedded scripting without access to
+# files, network or clock, MIT OR Apache-2.0, pure Rust, builds for Android and wasm32. Features:
+# no `time` and no `module` (nothing outside the script), `compact_str` (MIT) for the identifiers.
+# rhai also names `smartstring` (MPL-2.0+) as a dependency; with `compact_str` no code of it is
+# used, so none is linked (exception with this reason in deny.toml).
+rhai = { version = "1.27", default-features = false, features = ["std", "compact_str", "no_time", "no_module", "no_custom_syntax"] }
 # Surrogate-assisted optimisation (feature `surrogate`, v2.13.0). Crate in this repo (AGPL, like
 # this one); pulls burn (MIT OR Apache-2.0, pure Rust). Optional so that the default build of
 # jouleon-io and its users does not compile burn.

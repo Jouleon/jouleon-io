@@ -4,6 +4,30 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.0.0] - 2026-12-23
+
+### Added
+
+- Controller as a script (project format version 14): `CircuitAnalysis::controller` closes the
+  control loop of an own circuit in the transient analysis. The control law is a Rhai script that
+  is called once per sampling period with the measured voltages and currents and returns duty
+  cycles; it has no access to files, network or clock, and an endless loop is stopped.
+  `new_controller` connects a ready-made PI or PID controller to a drawing, `CircuitController::check`
+  reports errors with line and column, `CircuitRun::controller` has the samples, duty cycles and
+  recorded signals of the run. `simulate_controlled` runs one with
+  solver options of the caller. New dependency `rhai` (MIT OR Apache-2.0).
+- `apply_edits` for own circuits: the analysis (`mode`, `t_stop`, `h_max`, `period`) and the
+  controller (`controller`, `controller.script`, `controller.inputs`, `controller.outputs`,
+  `controller.t_sample`, `controller.t_delay`, `controller.<parameter>`).
+
+### Changed
+
+- **Breaking:** the new public fields `CircuitAnalysis::controller` and `CircuitRun::controller`
+  and the new variant `CircuitRunError::Controller`.
+- `FORMAT_VERSION` is 14. Files of version 1 to 13 open as before.
+- A changed text of several lines is shown as its number of lines.
+- Requires `jouleon-core` 3.2.0.
+
 ## [3.2.2] - 2026-12-23
 
 ### Fixed

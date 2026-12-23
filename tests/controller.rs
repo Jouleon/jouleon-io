@@ -1,0 +1,499 @@
+//! Format version 14: the controller script of an own circuit (`analysis.controller`), its run,
+//! its errors and its edits.
+//!
+//! Independent expected values: the same control law written in Rust and given to the core
+//! directly must give the same samples; an integral controller at rest holds the sampled
+//! voltage at the set point, whatever the losses; and in the averaged buck of ideal switches the
+//! duty cycle at rest is V_ref / V_in.
+
+use jouleon_core::circuit::{
+    Circuit, Control, ControlLoop, ControlSample, ControlSignal, DutyOutput, NodeId, Pwm,
+    SwitchingOptions, Waveform,
+};
+use jouleon_io::schematic::Schematic;
+use jouleon_io::{
+    apply_edits, controller_gates, controller_signals, editable_parameters, new_circuit_project,
+    new_controller, simulate_controlled, simulate_schematic, CircuitAnalysis, CircuitAnalysisMode,
+    CircuitController, CircuitRun, CircuitRunError, ControllerError, ControllerOutput,
+    ControllerParameter, ControllerTemplate, Edit, EditValue, ProjectDocument, Study,
+};
+use jouleon_library::Library;
+
+const V_IN: f64 = 48.0;
+const F_SW: f64 = 200e3;
+
+/// Synchronous buck of ideal switches: 48 V, 4.7 µH, 200 µF, 1.2 Ω, and a second 1.2 Ω that a
+/// slow switch connects after 2 ms.
+fn buck() -> Circuit {
+    let g = NodeId::GROUND;
+    let mut c = Circuit::new();
+    let (vin, sw, out, x) = (
+        c.add_node("in"),
+        c.add_node("sw"),
+        c.add_node("out"),
+        c.add_node("step"),
+    );
+    let pwm = Pwm::new(F_SW, 0.25);
+    let mut load = Pwm::new(250.0, 0.5);
+    load.phase = 0.5;
+    c.voltage_source("Vin", vin, g, Waveform::Dc { value: V_IN })
+        .switch("S1", vin, sw, 2e-3, 1e6, pwm.clone())
+        .switch("S2", sw, g, 2e-3, 1e6, pwm.complement())
+        .inductor("L1", sw, out, 4.7e-6, 0.0)
+        .capacitor("C1", out, g, 200e-6, 0.0)
+        .resistor("R1", out, g, 1.2)
+        .resistor("R2", out, x, 1.2)
+        .switch("S3", x, g, 1e-3, 1e6, load);
+    c
+}
+
+fn schematic() -> Schematic {
+    Schematic::from_circuit(&buck(), "buck").unwrap()
+}
+
+/// The PI template with the gains of the Python example.
+fn pi(s: &Schematic) -> CircuitController {
+    let mut c = new_controller(s, ControllerTemplate::Pi);
+    set(&mut c, "kp", 0.008);
+    set(&mut c, "ki", 60.0);
+    c
+}
+
+fn set(c: &mut CircuitController, name: &str, value: f64) {
+    let p = c.parameters.iter_mut().find(|p| p.name == name);
+    p.unwrap().value = value;
+}
+
+fn run(
+    s: &Schematic,
+    c: Option<CircuitController>,
+    t_stop: f64,
+) -> Result<CircuitRun, CircuitRunError> {
+    let a = CircuitAnalysis {
+        t_stop,
+        h_max: 0.25e-6,
+        controller: c,
+        ..CircuitAnalysis::default()
+    };
+    simulate_schematic(s, &a, &mut |_| Control::Continue)
+}
+
+fn script_error(s: &Schematic, script: &str) -> ControllerError {
+    let mut c = pi(s);
+    c.script = script.into();
+    match run(s, Some(c), 50e-6) {
+        Err(CircuitRunError::Controller(e)) => e,
+        other => panic!("{script}: {other:?}"),
+    }
+}
+
+#[test]
+fn the_template_is_connected_to_the_drawing() {
+    let s = schematic();
+    // S3 switches at another frequency, so it is not part of the phase leg.
+    assert_eq!(controller_gates(&s), ["S1", "S2", "S3"]);
+    let signals = controller_signals(&s);
+    for x in ["v(out)", "v(in)", "i(L1)", "i(Vin)"] {
+        assert!(signals.iter().any(|s| s == x), "{x} in {signals:?}");
+    }
+    for t in ControllerTemplate::ALL {
+        let c = new_controller(&s, t);
+        assert_eq!(c.inputs[0].signal, "v(out)");
+        assert_eq!(c.inputs[1].signal, "i(L1)");
+        assert_eq!(c.outputs[0].gates, ["S1", "S2"]);
+        c.check(&s).unwrap();
+        assert_eq!(ControllerTemplate::from_key(t.key()), Some(t));
+    }
+}
+
+/// Script and Rust closure give the core the same law, so the samples agree to the last bit.
+#[test]
+fn the_script_equals_the_same_law_in_rust() {
+    let s = schematic();
+    let t_stop = 1.4975e-3;
+    let r = run(&s, Some(pi(&s)), t_stop).unwrap();
+    let trace = r.controller.unwrap();
+
+    let t_s = 1.0 / F_SW;
+    let circuit = s.to_circuit().unwrap().circuit;
+    let mut l = ControlLoop::new(t_s);
+    l.t_delay = t_s;
+    l.inputs = vec![ControlSignal::Voltage {
+        a: circuit.node("out").unwrap(),
+        b: NodeId::GROUND,
+    }];
+    l.outputs = vec![DutyOutput {
+        gates: vec!["S1".into(), "S2".into()],
+        initial: Some(0.0),
+    }];
+    let mut integral = 0.0f64;
+    let mut law = |x: &ControlSample, d: &mut [f64]| -> jouleon_core::Result<()> {
+        let e = 12.0 - x.inputs[0];
+        integral = (integral + 60.0 * t_s * e).clamp(0.0, 0.9);
+        d[0] = (integral + 0.008 * e).clamp(0.0, 0.9);
+        Ok(())
+    };
+    let direct = circuit
+        .switching_transient_controlled(
+            &SwitchingOptions::new(t_stop, 0.25e-6),
+            None,
+            &l,
+            &mut law,
+            &mut |_| Control::Continue,
+        )
+        .unwrap()
+        .trace;
+    assert_eq!(trace.times.len(), 300);
+    assert_eq!(trace.times, direct.times);
+    assert_eq!(trace.inputs[0].values, direct.inputs[0]);
+    assert_eq!(trace.outputs[0].values, direct.duties[0]);
+    let names = |s: &[jouleon_io::ControllerSeries]| -> Vec<(String, String)> {
+        s.iter().map(|s| (s.name.clone(), s.unit.clone())).collect()
+    };
+    let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+    assert_eq!(names(&trace.inputs), [pair("v_out", "V"), pair("i_l", "A")]);
+    assert_eq!(names(&trace.outputs), [pair("duty", "1")]);
+    assert_eq!(names(&trace.signals), [pair("error", "")]);
+    for (e, v) in trace.signals[0].values.iter().zip(&trace.inputs[0].values) {
+        assert_eq!(*e, 12.0 - v);
+    }
+}
+
+/// At rest an integral part holds the sampled voltage at the set point, with both templates and their
+/// starting values; the PID controller is at rest before the load step as well. Duty: the
+/// averaged buck with r_on = 2 mΩ in either switch state gives V_in·D = V_ref + I·r_on, so
+/// D = (12 + 2e-3·I)/48 with I = 10 A and 20 A. (The sample at the start of the period is off
+/// the average voltage by less than the ripple.)
+#[test]
+fn an_integral_part_holds_the_set_point_through_a_load_step() {
+    let s = schematic();
+    let step = 400; // 2 ms
+    let runs = [
+        (new_controller(&s, ControllerTemplate::Pi), false),
+        (new_controller(&s, ControllerTemplate::Pid), true),
+    ];
+    for (c, rest_before) in runs {
+        let r = run(&s, Some(c), 4e-3 - 1e-6).unwrap().controller.unwrap();
+        let (v, d) = (&r.inputs[0].values, &r.outputs[0].values);
+        let last = v.len() - 1;
+        let mut at = vec![(last, 20.0)];
+        if rest_before {
+            at.push((step, 10.0));
+            let dip = v[step..].iter().copied().fold(f64::INFINITY, f64::min);
+            assert!(dip < 11.9, "the load step is visible: {dip}");
+        }
+        for (k, i) in at {
+            assert!((v[k] - 12.0).abs() < 0.03, "v[{k}] = {}", v[k]);
+            let expected = (12.0 + 2e-3 * i) / V_IN;
+            assert!((d[k] - expected).abs() < 1.5e-3, "d[{k}] = {}", d[k]);
+        }
+    }
+}
+
+#[test]
+fn own_solver_options_give_the_same_run() {
+    let s = schematic();
+    let n = s.to_circuit().unwrap();
+    let opts = SwitchingOptions::new(100e-6, 0.25e-6);
+    let go = &mut |_| Control::Continue;
+    let (w, trace) = simulate_controlled(&s, &n, &pi(&s), &opts, None, go).unwrap();
+    let r = run(&s, Some(pi(&s)), 100e-6).unwrap();
+    assert_eq!(Some(trace), r.controller);
+    assert_eq!(w.times, r.waveforms.times);
+    let mut bad = pi(&s);
+    bad.script = "fn control(m, p) { m.x }".into();
+    let e = simulate_controlled(&s, &n, &bad, &opts, None, go).unwrap_err();
+    assert!(matches!(e, CircuitRunError::Controller(_)), "{e}");
+}
+
+#[test]
+fn without_or_with_a_disabled_controller_the_run_is_the_open_loop() {
+    let s = schematic();
+    let open = run(&s, None, 100e-6).unwrap();
+    let mut c = pi(&s);
+    c.enabled = false;
+    let off = run(&s, Some(c), 100e-6).unwrap();
+    assert!(open.controller.is_none() && off.controller.is_none());
+    assert_eq!(open.waveforms.times, off.waveforms.times);
+}
+
+#[test]
+fn a_bare_number_two_outputs_and_whole_numbers_work() {
+    let s = schematic();
+    let mut c = pi(&s);
+    c.script = "fn control(m, p) { if m.t < 20e-6 { 0 } else { 1 } }".into();
+    let r = run(&s, Some(c.clone()), 50e-6).unwrap().controller.unwrap();
+    assert_eq!(r.outputs[0].values[0], 0.0);
+    assert_eq!(*r.outputs[0].values.last().unwrap(), 1.0);
+    c.outputs = ["a", "b"]
+        .iter()
+        .zip(["S1", "S2"])
+        .map(|(n, g)| ControllerOutput {
+            name: n.to_string(),
+            gates: vec![g.into()],
+            initial: None,
+        })
+        .collect();
+    c.script = "fn control(m, p) { #{ a: 0.2, b: 0.2, on: m.v_out > 1.0, text: \"x\" } }".into();
+    let r = run(&s, Some(c), 50e-6).unwrap().controller.unwrap();
+    assert_eq!(r.outputs.len(), 2);
+    assert_eq!(r.signals.len(), 1);
+    assert_eq!(r.signals[0].values[0], 0.0);
+}
+
+#[test]
+fn script_errors_name_their_place() {
+    let s = schematic();
+    for (script, line, text) in [
+        ("fn control(m, p) {\n  let x = ;\n}", Some(2), ""),
+        ("fn control(m, p) {\n  m.v_aus\n}", Some(2), "v_aus"),
+        ("fn control(m, p) {\n\n  p.kpp * 2.0\n}", Some(3), "kpp"),
+        ("fn control(m, p) {\n  loop {}\n}", None, "too long"),
+        ("fn control(m, p) { throw \"stop\" }", Some(1), "stop"),
+        ("fn control(m) { 0.5 }", None, "control(m, p)"),
+        ("fn regler(m, p) { 0.5 }", None, "control(m, p)"),
+        (
+            "fn init() { #{} } fn control(m, p) { 0.5 }",
+            None,
+            "init(p)",
+        ),
+        ("fn init(p) { 3 } fn control(m, p) { 0.5 }", None, "init(p)"),
+        ("let k = 2; fn control(m, p) { 0.5 }", None, "outside"),
+        ("fn control(m, p) { \"x\" }", None, "duty"),
+        ("fn control(m, p) { #{ dutty: 0.5 } }", None, "duty"),
+        ("fn control(m, p) { 0.0 / 0.0 }", None, "finite"),
+        (
+            "fn control(m, p) { if m.t > 0.0 { #{ duty: 0.5, x: 1 } } else { 0.5 } }",
+            None,
+            "\"x\" at every sample",
+        ),
+        (
+            "fn control(m, p) { if m.t > 0.0 { 0.5 } else { #{ duty: 0.5, x: 1 } } }",
+            None,
+            "\"x\" at every sample",
+        ),
+        ("fn control(m, p) { eval(\"0.5\") }", Some(1), "eval"),
+        ("fn control(m, p) { clamp(1, 2, 1) }", Some(1), "clamp"),
+    ] {
+        let e = script_error(&s, script);
+        assert!(e.message.contains(text), "{script}: {e:?}");
+        if line.is_some() {
+            assert_eq!(e.line, line, "{script}: {e:?}");
+        }
+    }
+}
+
+/// A project of somebody else can neither hang the program, nor fill the memory, nor read files.
+#[test]
+fn a_hostile_script_is_stopped() {
+    let s = schematic();
+    for body in [
+        "let a = []; loop { a.push(1); }",
+        "let a = \"x\"; loop { a += a; }",
+        "let a = #{}; let i = 0; loop { a[i.to_string()] = 1; i += 1; }",
+        "control(m, p)",
+        "import \"x\" as y; 0.5",
+        "open_file(\"/etc/passwd\")",
+        "let a = []; for i in 0..100 { a.push(a); } 0.5",
+    ] {
+        let start = std::time::Instant::now();
+        script_error(&s, &format!("fn control(m, p) {{ {body} }}"));
+        assert!(start.elapsed().as_secs() < 20, "{body}");
+    }
+}
+
+#[test]
+fn wrong_settings_are_refused() {
+    let s = schematic();
+    type Change = fn(&mut CircuitController);
+    let cases: [(Change, &str); 12] = [
+        (|c| c.inputs[0].signal = "v(aus)".into(), "aus"),
+        (|c| c.inputs[0].signal = "i(L9)".into(), "L9"),
+        (|c| c.inputs[0].signal = "out".into(), "v(net)"),
+        (|c| c.outputs[0].gates = vec!["L1".into()], "L1"),
+        (|c| c.outputs[0].gates.clear(), "at least one switch"),
+        (|c| c.outputs.clear(), "no output"),
+        (|c| c.outputs[0].initial = Some(1.5), "0 to 1"),
+        (|c| c.t_sample = Some(0.0), "t_sample"),
+        (|c| c.inputs[1].name = "v_out".into(), "twice"),
+        (|c| c.inputs[1].name = "t".into(), "taken"),
+        (|c| c.parameters[0].name = "v ref".into(), "letters"),
+        (|c| c.parameters[0].value = f64::NAN, "finite"),
+    ];
+    for (change, text) in cases {
+        let mut c = pi(&s);
+        change(&mut c);
+        let e = c.check(&s).unwrap_err();
+        assert!(e.to_string().contains(text), "{text}: {e}");
+        let run = run(&s, Some(c), 50e-6);
+        assert!(
+            matches!(run, Err(CircuitRunError::Controller(_))),
+            "{text}: {run:?}"
+        );
+    }
+    // The periodic analyses have no controller.
+    let a = CircuitAnalysis {
+        mode: CircuitAnalysisMode::PeriodicShooting,
+        period: Some(5e-6),
+        controller: Some(pi(&s)),
+        ..CircuitAnalysis::default()
+    };
+    let e = simulate_schematic(&s, &a, &mut |_| Control::Continue).unwrap_err();
+    assert!(e.to_string().contains("transient"), "{e}");
+}
+
+fn project() -> ProjectDocument {
+    let mut doc =
+        new_circuit_project("RC\nV1 in 0 DC 1\nR1 in out 1k\nC1 out 0 1u\n", None).unwrap();
+    let Study::Circuit { schematic: s, .. } = &mut doc.project.study else {
+        panic!("own circuit");
+    };
+    *s = schematic();
+    doc
+}
+
+fn controller(doc: &ProjectDocument) -> Option<&CircuitController> {
+    match &doc.project.study {
+        Study::Circuit { analysis, .. } => analysis.controller.as_ref(),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_controller_round_trips_and_needs_version_14() {
+    let mut doc = project();
+    let s = schematic();
+    let Study::Circuit { analysis, .. } = &mut doc.project.study else {
+        panic!("own circuit");
+    };
+    analysis.controller = Some(CircuitController {
+        t_sample: Some(1e-5),
+        t_delay: Some(0.0),
+        ..pi(&s)
+    });
+    let text = doc.to_json().unwrap();
+    let back = ProjectDocument::from_json(&text).unwrap();
+    assert_eq!(back, doc);
+    assert_eq!(back.to_json().unwrap(), text);
+    // One line of the script is one line of the file.
+    assert!(text.contains("\"fn control(m, p) {\",\n"), "{text}");
+    let old = text.replacen("\"format_version\": 14,", "\"format_version\": 13,", 1);
+    let e = ProjectDocument::from_json(&old).unwrap_err().to_string();
+    assert!(e.contains("added in version 14"), "{e}");
+    // The script as one text is read as well, e.g. from an assistant.
+    let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    v["study"]["analysis"]["controller"]["script"] = ControllerTemplate::Pi.script().into();
+    assert_eq!(ProjectDocument::from_json(&v.to_string()).unwrap(), doc);
+}
+
+fn edit(
+    doc: &ProjectDocument,
+    edits: &[(&str, EditValue)],
+) -> Result<(ProjectDocument, Vec<String>), String> {
+    let edits: Vec<Edit> = edits
+        .iter()
+        .map(|(k, v)| Edit::new(*k, v.clone()))
+        .collect();
+    let o = apply_edits(doc, &edits, &Library::default()).map_err(|e| e.to_string())?;
+    let changes = o.changes.iter().map(ToString::to_string).collect();
+    Ok((o.document, changes))
+}
+
+#[test]
+fn edits_put_in_change_and_remove_a_controller() {
+    let mut doc = project();
+    let Study::Circuit { analysis, .. } = &mut doc.project.study else {
+        panic!("own circuit");
+    };
+    analysis.mode = CircuitAnalysisMode::PeriodicShooting;
+    // Everything in one call, in any order, with a new parameter of an own script.
+    let script = "fn control(m, p) {\n  0.1 + p.slope * m.t\n}";
+    let (new, changes) = edit(
+        &doc,
+        &[
+            ("controller.slope", 100.0.into()),
+            ("controller.script", script.into()),
+            ("controller.inputs", "v = v(out, 0), i = i(L1)".into()),
+            ("controller.outputs", "duty = S1 + S2".into()),
+            ("controller.t_sample", 1e-5.into()),
+            ("controller", "pi".into()),
+            ("t_stop", 5e-5.into()),
+        ],
+    )
+    .unwrap();
+    let c = controller(&new).unwrap();
+    assert_eq!(c.script, format!("{script}\n"));
+    assert_eq!(c.inputs[0].signal, "v(out, 0)");
+    assert_eq!(c.t_sample, Some(1e-5));
+    assert_eq!(
+        c.parameters.last(),
+        Some(&ControllerParameter {
+            name: "slope".into(),
+            value: 100.0
+        })
+    );
+    for x in [
+        "mode: periodic_shooting → transient",
+        "controller: none → on",
+        "controller.slope: – → 100",
+        "controller.script: – → 3 lines",
+        "controller.outputs: – → duty = S1 + S2",
+        "t_stop: 1 ms → 50 µs",
+    ] {
+        assert!(changes.iter().any(|c| c == x), "{x} in {changes:#?}");
+    }
+    let Study::Circuit {
+        schematic,
+        analysis,
+        ..
+    } = &new.project.study
+    else {
+        panic!("own circuit");
+    };
+    simulate_schematic(schematic, analysis, &mut |_| Control::Continue).unwrap();
+
+    // Each listed value of the controller can be set alone.
+    for p in editable_parameters(&new.project) {
+        let Some(name) = p.key.strip_prefix("controller.") else {
+            continue;
+        };
+        let value: EditValue = match name {
+            "inputs" => "w = v(in)".into(),
+            "outputs" => "d = S1".into(),
+            "script" => "fn control(m, p) { 0.5 }".into(),
+            _ => 0.5.into(),
+        };
+        let (_, changes) = edit(&new, &[(&p.key, value)]).unwrap();
+        assert_eq!(changes.len(), 1, "{}: {changes:?}", p.key);
+    }
+    let (off, changes) = edit(&new, &[("controller", "off".into())]).unwrap();
+    assert_eq!(changes, ["controller: on → off"]);
+    assert!(!controller(&off).unwrap().enabled);
+    let (none, changes) = edit(&new, &[("controller", "none".into())]).unwrap();
+    assert!(controller(&none).is_none());
+    assert_eq!(changes[0], "controller: on → none");
+    assert!(changes.contains(&"controller.slope: 100 → –".to_string()));
+
+    for (edits, text) in [
+        (vec![("controller.kp", 1.0.into())], "no parameter"),
+        (vec![("controller", "on".into())], "not one of"),
+        (
+            vec![("controller", "pi".into()), ("controller", "pid".into())],
+            "twice",
+        ),
+        (
+            vec![
+                ("controller", "pi".into()),
+                ("controller.a b", EditValue::Number(1.0)),
+            ],
+            "letters",
+        ),
+        (
+            vec![("controller", "pi".into()), ("controller.x", "a".into())],
+            "needs a number",
+        ),
+    ] {
+        let e = edit(&doc, &edits).unwrap_err();
+        assert!(e.contains(text), "{text}: {e}");
+    }
+}

@@ -142,6 +142,9 @@ fn every_listed_parameter_can_be_set() {
     for doc in &docs {
         let name = &doc.project.name;
         for p in editable_parameters(&doc.project) {
+            if p.key == "controller" {
+                continue; // brings its own values with it: tests/controller.rs
+            }
             let value = match &p.value {
                 Some(EditValue::Text(old)) if !p.choices.is_empty() => {
                     text(p.choices.iter().find(|c| *c != old).unwrap())

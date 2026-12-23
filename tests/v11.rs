@@ -18,11 +18,11 @@ const V9_CIRCUIT: &str = include_str!("data/v9_circuit_rc.jouleon");
 
 #[test]
 fn stored_v11_files_open_and_write_back_identically() {
-    assert_eq!(FORMAT_VERSION, 13);
+    assert_eq!(FORMAT_VERSION, 14);
     for text in [V11_DAB, V11_BUCK] {
         let p = Project::from_json(text).unwrap();
         // Written back as the current version (v11 → v12 adds only optional keys).
-        let current = text.replacen("\"format_version\": 11,", "\"format_version\": 13,", 1);
+        let current = text.replacen("\"format_version\": 11,", "\"format_version\": 14,", 1);
         assert_ne!(current, text);
         assert_eq!(p.to_json().unwrap(), current);
     }
@@ -74,7 +74,7 @@ fn v11_features_are_rejected_in_older_versions() {
     let v10 =
         buck.to_json()
             .unwrap()
-            .replacen("\"format_version\": 13,", "\"format_version\": 10,", 1);
+            .replacen("\"format_version\": 14,", "\"format_version\": 10,", 1);
     assert_eq!(Project::from_json(&v10).unwrap(), buck);
 }
 

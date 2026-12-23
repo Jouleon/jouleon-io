@@ -20,8 +20,8 @@ fn with_transformer() -> Project {
 }
 
 fn assert_rejected_in_v11(text: &str, what: &str) {
-    assert!(text.starts_with("{\n  \"format_version\": 13,"));
-    let old = text.replacen("\"format_version\": 13,", "\"format_version\": 11,", 1);
+    assert!(text.starts_with("{\n  \"format_version\": 14,"));
+    let old = text.replacen("\"format_version\": 14,", "\"format_version\": 11,", 1);
     let e = ProjectDocument::from_json(&old).unwrap_err();
     assert!(matches!(e, IoError::Invalid(_)), "{e:?}");
     let msg = e.to_string();
@@ -33,7 +33,7 @@ fn assert_rejected_in_v11(text: &str, what: &str) {
 
 #[test]
 fn transformer_section_round_trips_and_needs_version_12() {
-    assert_eq!(FORMAT_VERSION, 13);
+    assert_eq!(FORMAT_VERSION, 14);
     let p = with_transformer();
     let s = p.to_json().unwrap();
     assert!(s.contains("\"transformer\""));

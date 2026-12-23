@@ -171,6 +171,7 @@ impl Project {
                     h_max: l.h_max,
                     period: Some(l.period),
                     dc_start: false,
+                    controller: None,
                 },
                 schematic: l.schematic,
                 junction_temperature: None,

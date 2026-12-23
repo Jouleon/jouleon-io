@@ -1,6 +1,6 @@
 # `.jouleon` project file schema
 
-The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, version 12 the v2.10.0 transformer and lifetime keys, and version 13 the multi-parameter sweep, below), every field with units and the compatibility promise:
+The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, version 12 the v2.10.0 transformer and lifetime keys, version 13 the multi-parameter sweep, and version 14 the controller script of an own circuit, below), every field with units and the compatibility promise:
 [`docs/project-format.md`](https://github.com/jouleon/jouleon/blob/main/docs/project-format.md). This file is the development
 history of each version.
 
@@ -23,7 +23,38 @@ Rules for every version:
   `jouleon-library`; since version 7 a project may embed further component records (with
   their provenance) in `components`.
 
-## Version 13 (current, Jouleon 2.11)
+## Version 14 (current, Jouleon 3.6)
+
+Version 14 is version 13 plus the optional `controller` object in the `analysis` of an own-circuit
+study, `src/controller.rs`. A file of version 1 to 13 that has one is `IoError::Invalid`
+("… added in version 14; set format_version to 14 to keep it").
+
+```jsonc
+"analysis": {
+  "mode": "transient", "t_stop": 0.004, "h_max": 2.5e-7, "dc_start": false,
+  "controller": {
+    "enabled": true,                  // default true; false: open loop
+    "t_sample": 5e-6,                 // s, optional: default the PWM period of the first gate
+    "t_offset": 0.0,                  // s, default 0: time of the first sample
+    "t_delay": 5e-6,                  // s, optional: default one sampling period
+    "inputs":  [ { "name": "v_out", "signal": "v(out)" },     // V; also v(a, b)
+                 { "name": "i_l", "signal": "i(L1)" } ],      // A
+    "outputs": [ { "name": "duty", "gates": ["S1", "S2"], "initial": 0.0 } ],
+    "parameters": [ { "name": "v_ref", "value": 12.0 } ],
+    "script": [ "fn control(m, p) {", "    …", "}" ]        // Rhai, one entry per line
+  }
+}
+```
+
+- The script's interface and limits are in the module documentation of `src/controller.rs`; timing
+  (sample, delay, duty register) in `jouleon_core::circuit::control`.
+- `script` is read as one text too. It is written as lines so that a Git diff shows the changed
+  lines; the semantic merge treats the whole array as one value.
+- The script is checked when the circuit runs, not when the file opens: a project with an
+  unfinished script can be stored.
+- **Migration v13 → v14:** nothing but the version.
+
+## Version 13 (Jouleon 2.11)
 
 Version 13 is version 12 plus the optional top-level `sweep` section (milestone v2.11.0, #286),
 `src/sweep.rs`. A file of version 1 to 12 that has a top-level `sweep` is `IoError::Invalid`

@@ -7,6 +7,8 @@
 //! integral of v·i (`SwitchingResult::integrate`) over the averaging window, as
 //! `jouleon_core::circuit::templates::simulate_periodic` does for its `element_power`.
 
+use std::cell::RefCell;
+
 use jouleon_core::circuit::electro_thermal::SimulationOutput;
 use jouleon_core::circuit::{
     periodic_steady_state_observed, Circuit, Control, PeriodicMode, PeriodicOptions, Progress,
@@ -14,6 +16,7 @@ use jouleon_core::circuit::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::controller::{CircuitController, ControllerError, ControllerTrace, ScriptController};
 use crate::schematic::{Schematic, SchematicError, SchematicNetlist};
 
 /// Which analysis runs the schematic of an own-circuit study.
@@ -47,6 +50,11 @@ pub struct CircuitAnalysis {
     /// instead of the elements' initial values.
     #[serde(default)]
     pub dc_start: bool,
+    /// Transient: controller that sets the duty cycles while the circuit runs (since format
+    /// version 14, [`CircuitController`]); `None`: the gates follow the values drawn at the
+    /// symbols. The periodic analyses refuse an enabled controller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controller: Option<CircuitController>,
 }
 
 impl Default for CircuitAnalysis {
@@ -59,6 +67,7 @@ impl Default for CircuitAnalysis {
             h_max: 1e-6,
             period: None,
             dc_start: false,
+            controller: None,
         }
     }
 }
@@ -73,6 +82,9 @@ impl CircuitAnalysis {
         positive("h_max", self.h_max)?;
         if let Some(p) = self.period {
             positive("period", p)?;
+        }
+        if let Some(c) = &self.controller {
+            c.validate().map_err(|e| e.to_string())?;
         }
         Ok(())
     }
@@ -110,6 +122,8 @@ pub struct CircuitRun {
     /// Periodic analyses: scaled steady-state residual (dimensionless); `None` for the
     /// transient.
     pub residual: Option<f64>,
+    /// Samples, duty cycles and recorded signals of the controller; `None` without one.
+    pub controller: Option<ControllerTrace>,
 }
 
 /// Error of [`simulate_schematic`].
@@ -124,6 +138,8 @@ pub enum CircuitRunError {
     /// The project's parts or thermal setup do not fit the schematic (an unknown or
     /// wrong-kind part, a missing thermal entry); the text says which.
     Setup(String),
+    /// The controller: its settings, or an error in its script.
+    Controller(ControllerError),
 }
 
 impl std::fmt::Display for CircuitRunError {
@@ -133,6 +149,7 @@ impl std::fmt::Display for CircuitRunError {
             CircuitRunError::Settings(m) => write!(f, "{m}"),
             CircuitRunError::Solver(e) => write!(f, "{e}"),
             CircuitRunError::Setup(m) => write!(f, "{m}"),
+            CircuitRunError::Controller(e) => write!(f, "{e}"),
         }
     }
 }
@@ -147,8 +164,18 @@ fn positive(name: &str, x: f64) -> Result<f64, String> {
     }
 }
 
+/// What a run gives besides waveforms and averaging window.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RunExtra {
+    /// End time of the waveforms in s.
+    pub(crate) t_end: f64,
+    /// Steady-state residual of a periodic analysis.
+    pub(crate) residual: Option<f64>,
+    /// Trace of the controller.
+    pub(crate) controller: Option<ControllerTrace>,
+}
+
 /// The checked settings of one run.
-#[derive(Debug, Clone, Copy)]
 pub(crate) enum Plan {
     /// Transient to `t_stop` (s) with steps ≤ `h_max` (s), averaged from `t_a` (s).
     Transient {
@@ -156,6 +183,9 @@ pub(crate) enum Plan {
         h_max: f64,
         t_a: f64,
         dc_start: bool,
+        controller: Option<Box<ScriptController>>,
+        /// The error that ended the script, for [`Plan::error`].
+        failed: RefCell<Option<ControllerError>>,
     },
     /// Periodic steady state with period `period` (s).
     Periodic {
@@ -166,10 +196,23 @@ pub(crate) enum Plan {
 }
 
 impl Plan {
-    /// Checks `settings` (positive times, a period for the periodic analyses).
-    pub(crate) fn new(settings: &CircuitAnalysis) -> Result<Self, CircuitRunError> {
+    /// Checks `settings` (positive times, a period for the periodic analyses) and prepares the
+    /// controller for `netlist`, the circuit of `schematic`.
+    pub(crate) fn new(
+        settings: &CircuitAnalysis,
+        schematic: &Schematic,
+        netlist: &SchematicNetlist,
+    ) -> Result<Self, CircuitRunError> {
         let set = CircuitRunError::Settings;
         let h_max = positive("h_max", settings.h_max).map_err(set)?;
+        let controller = settings.controller.as_ref().filter(|c| c.enabled);
+        if controller.is_some() && settings.mode != CircuitAnalysisMode::Transient {
+            return Err(CircuitRunError::Settings(
+                "a controller only runs in the transient analysis: choose the transient, or \
+                 switch the controller off"
+                    .into(),
+            ));
+        }
         Ok(match settings.mode {
             CircuitAnalysisMode::Transient => {
                 let t_stop = positive("t_stop", settings.t_stop).map_err(set)?;
@@ -182,6 +225,10 @@ impl Plan {
                     h_max: h_max.min(t_stop),
                     t_a,
                     dc_start: settings.dc_start,
+                    controller: controller
+                        .map(|c| ScriptController::new(c, schematic, netlist).map(Box::new))
+                        .transpose()?,
+                    failed: RefCell::new(None),
                 }
             }
             CircuitAnalysisMode::PeriodicShooting | CircuitAnalysisMode::PeriodicBruteForce => {
@@ -203,19 +250,29 @@ impl Plan {
         })
     }
 
-    /// Integrates `c`: waveforms, averaging window (s) and the extra values (end time in s,
-    /// steady-state residual).
+    /// The error of a run that ended with `e`: that of the controller if its script failed.
+    pub(crate) fn error(&self, e: jouleon_core::Error) -> CircuitRunError {
+        match self {
+            Plan::Transient { failed, .. } => failed.borrow_mut().take(),
+            Plan::Periodic { .. } => None,
+        }
+        .map_or(CircuitRunError::Solver(e), CircuitRunError::Controller)
+    }
+
+    /// Integrates `c`: waveforms, averaging window (s) and the extra values.
     pub(crate) fn integrate(
         &self,
         c: &Circuit,
         observer: &mut dyn FnMut(Progress) -> Control,
-    ) -> jouleon_core::Result<SimulationOutput<(f64, Option<f64>)>> {
+    ) -> jouleon_core::Result<SimulationOutput<RunExtra>> {
         match *self {
             Plan::Transient {
                 t_stop,
                 h_max,
                 t_a,
                 dc_start,
+                ref controller,
+                ref failed,
             } => {
                 let opts = SwitchingOptions::new(t_stop, h_max);
                 let x0 = if dc_start {
@@ -223,8 +280,22 @@ impl Plan {
                 } else {
                     None
                 };
-                let w = c.switching_transient_observed(&opts, x0.as_deref(), observer)?;
-                Ok((w, (t_a, t_stop), (t_stop, None)))
+                let (w, trace) = match controller {
+                    None => (
+                        c.switching_transient_observed(&opts, x0.as_deref(), observer)?,
+                        None,
+                    ),
+                    Some(script) => {
+                        let (w, t) = script.run(c, &opts, x0.as_deref(), failed, observer)?;
+                        (w, Some(t))
+                    }
+                };
+                let extra = RunExtra {
+                    t_end: t_stop,
+                    residual: None,
+                    controller: trace,
+                };
+                Ok((w, (t_a, t_stop), extra))
             }
             Plan::Periodic {
                 period,
@@ -233,7 +304,12 @@ impl Plan {
             } => {
                 let opts = PeriodicOptions::new(mode, h_max);
                 let sol = periodic_steady_state_observed(c, period, None, &opts, observer)?;
-                Ok((sol.waveforms, (0.0, period), (period, Some(sol.residual))))
+                let extra = RunExtra {
+                    t_end: period,
+                    residual: Some(sol.residual),
+                    controller: None,
+                };
+                Ok((sol.waveforms, (0.0, period), extra))
             }
         }
     }
@@ -254,11 +330,11 @@ pub fn simulate_schematic(
     observer: &mut dyn FnMut(Progress) -> Control,
 ) -> Result<CircuitRun, CircuitRunError> {
     let n = schematic.to_circuit().map_err(CircuitRunError::Schematic)?;
-    let plan = Plan::new(settings)?;
-    let (w, window, (t_end, residual)) = plan
+    let plan = Plan::new(settings, schematic, &n)?;
+    let (w, window, extra) = plan
         .integrate(&n.circuit, observer)
-        .map_err(CircuitRunError::Solver)?;
-    CircuitRun::new(schematic, n, w, t_end, window, residual)
+        .map_err(|e| plan.error(e))?;
+    CircuitRun::new(schematic, n, w, window, extra)
 }
 
 impl CircuitRun {
@@ -269,20 +345,20 @@ impl CircuitRun {
         schematic: &Schematic,
         netlist: SchematicNetlist,
         waveforms: SwitchingResult,
-        t_end: f64,
         window: (f64, f64),
-        residual: Option<f64>,
+        extra: RunExtra,
     ) -> Result<Self, CircuitRunError> {
         let element_power =
             element_power(schematic, &netlist.circuit, &waveforms, window.0, window.1)?;
         Ok(CircuitRun {
             netlist,
             waveforms,
-            t_end,
+            t_end: extra.t_end,
             window_start: window.0,
             window_end: window.1,
             element_power,
-            residual,
+            residual: extra.residual,
+            controller: extra.controller,
         })
     }
 }

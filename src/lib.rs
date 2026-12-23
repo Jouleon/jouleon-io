@@ -5,13 +5,13 @@
 //! older versions are migrated on load, newer ones are rejected with a clear error.
 //!
 //! The schema of the 1.x format (version 7) is specified in `docs/project-format.md`; the
-//! current version ([`FORMAT_VERSION`] = 13) adds optional sections (8), the own-circuit
+//! current version ([`FORMAT_VERSION`] = 14) adds optional sections (8), the own-circuit
 //! study (9, [`Study::Circuit`], run by [`simulate_schematic`]), library parts in the
 //! schematic (10), the v2.3.0 converter templates with a stored schematic on every
 //! template study (11, [`registry`]) and the transformer, core-material and lifetime keys
-//! (12, [`evaluate_transformer`]) and the multi-parameter sweep (13, [`sweep_project`]), and
-//! the migration history is in
-//! `crates/jouleon-io/SCHEMA.md`. This crate only stores data: it holds no
+//! (12, [`evaluate_transformer`]), the multi-parameter sweep (13, [`sweep_project`]) and the
+//! controller script of an own circuit (14, [`CircuitController`]); the migration history is in
+//! `SCHEMA.md`. This crate only stores data: it holds no
 //! physics and checks only structure (finite numbers, unique and resolvable ids), never
 //! physical validity, which `jouleon-core` checks when it calculates.
 //!
@@ -49,6 +49,7 @@
 
 mod circuit;
 mod circuit_project;
+mod controller;
 mod dab;
 mod document;
 mod edit;
@@ -83,6 +84,11 @@ pub use circuit_project::{
     sweep_circuit_document, sweep_circuit_project, CircuitDeviceResult, CircuitProjectRun,
     CircuitSweep, CircuitSweepPoint, CircuitSweepRun, CircuitSweepValues, MAX_SWEEP_POINTS,
     SWEEP_T_AMBIENT, SWEEP_T_J,
+};
+pub use controller::{
+    controller_gates, controller_signals, new_controller, simulate_controlled, CircuitController,
+    ControllerError, ControllerInput, ControllerOutput, ControllerParameter, ControllerSeries,
+    ControllerTemplate, ControllerTrace, MAX_CONTROLLER_ENTRIES, MAX_OPERATIONS, MAX_SCRIPT_BYTES,
 };
 pub use document::{
     resolve_component, validate_components, ComponentOrigin, ProjectDocument, ResolvedComponent,
@@ -146,7 +152,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Current project format version, written by [`ProjectFile::to_json`] and [`Project::to_json`].
-pub const FORMAT_VERSION: u32 = 13;
+pub const FORMAT_VERSION: u32 = 14;
 
 /// Oldest project format version that [`Project::from_json`] can still open (and migrate).
 pub const OLDEST_SUPPORTED_VERSION: u32 = 1;
@@ -174,7 +180,7 @@ pub fn check_file_size(bytes: u64) -> Result<(), IoError> {
     }
 }
 
-/// A Jouleon project (format version 13): parts, thermal setup, study, simulation settings and
+/// A Jouleon project (format version 14): parts, thermal setup, study, simulation settings and
 /// the optional load profile and optimizer settings.
 ///
 /// The format version is not a field: it is written by [`Project::to_json`] and checked by
@@ -1054,9 +1060,27 @@ pub(crate) fn read_document(s: &str) -> Result<(Project, Library), IoError> {
         // keys of the load profile (migration v11 → v12: nothing but the version).
         // Version 13 adds the top-level `sweep` section; the own-circuit `study.sweep` of
         // versions 10 to 12 moved there (migration v12 → v13: `migrate_circuit_sweep`).
-        9..=13 => serde_json::from_value::<Project>(value)?,
+        // Version 14 adds `study.analysis.controller` of an own circuit (migration v13 → v14:
+        // nothing but the version).
+        9..=14 => serde_json::from_value::<Project>(value)?,
         v => return Err(IoError::UnsupportedVersion(v)),
     };
+    if version < 14 {
+        if let Study::Circuit {
+            analysis:
+                CircuitAnalysis {
+                    controller: Some(_),
+                    ..
+                },
+            ..
+        } = &project.study
+        {
+            return Err(IoError::Invalid(format!(
+                "format version {version} has no study.analysis.controller (added in version 14); \
+                 set format_version to 14 to keep it"
+            )));
+        }
+    }
     if version < 12 {
         if let Some(what) = v12_feature(&project) {
             return Err(IoError::Invalid(format!(
@@ -1477,7 +1501,7 @@ mod tests {
     fn round_trip_is_lossless() {
         let p = full_project();
         let s = p.to_json().unwrap();
-        assert!(s.trim_start().starts_with("{\n  \"format_version\": 13,"));
+        assert!(s.trim_start().starts_with("{\n  \"format_version\": 14,"));
         let q = Project::from_json(&s).unwrap();
         assert_eq!(q, p);
         // Writing again gives the identical text.
@@ -1512,9 +1536,9 @@ mod tests {
 
     #[test]
     fn newer_version_is_rejected_with_clear_message() {
-        let s = edit(|v| v["format_version"] = 14.into());
+        let s = edit(|v| v["format_version"] = 15.into());
         let e = Project::from_json(&s).unwrap_err();
-        assert!(matches!(e, IoError::UnsupportedVersion(14)));
+        assert!(matches!(e, IoError::UnsupportedVersion(15)));
         assert!(e.is_newer_version());
         assert!(e.to_string().contains("newer"), "{e}");
         assert!(e.to_string().contains("update Jouleon"), "{e}");

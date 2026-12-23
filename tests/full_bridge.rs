@@ -76,6 +76,7 @@ fn stored_schematic_gives_the_template_mode3_losses() {
                 h_max: opts.h_max,
                 period: Some(period),
                 dc_start: false,
+                controller: None,
             },
             junction_temperature: Some(T_J),
         },

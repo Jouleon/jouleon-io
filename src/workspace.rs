@@ -358,7 +358,7 @@ pub fn unit_of_key(key: &str) -> Option<&'static str> {
         "c" | "c_out" | "c_s" | "c_r1" | "c_r2" => "F",
         "c_th" | "c_sink" => "J/K",
         "t_ambient" | "t_j_max" | "t_j_ref" => "°C",
-        "t_dead" | "t_stop" | "tau" => "s",
+        "t_dead" | "t_stop" | "h_max" | "tau" | "t_sample" | "t_offset" | "t_delay" => "s",
         "e_on_ref" | "e_off_ref" | "e_rec_ref" => "J",
         "b_peak_max" | "b_peak_min" | "b_sat" => "T",
         "gap" | "d" | "d_outer" | "thickness" | "insulation" => "m",
