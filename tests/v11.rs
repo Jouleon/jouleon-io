@@ -190,6 +190,17 @@ fn every_template_default_project_evaluates_in_mode_1() {
     }
 }
 
+/// The default B6 is the stored example project: same parts, cooling and operating point.
+#[test]
+fn the_default_b6_is_the_stored_shared_heatsink_project() {
+    let stored =
+        ProjectDocument::from_json(include_str!("data/v3_b6_shared_heatsink.jouleon")).unwrap();
+    let p = template_default_project(TemplateTopology::B6);
+    assert_eq!(p.parts, stored.project.parts);
+    assert_eq!(p.thermal, stored.project.thermal);
+    assert_eq!(p.study, stored.project.study);
+}
+
 #[test]
 fn new_parameters_set_the_registry_fields() {
     let mut p = Project::from_json(V11_DAB).unwrap();

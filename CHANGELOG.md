@@ -10,7 +10,8 @@ All notable changes to `jouleon-io` are listed here. The format follows
 
 - `template_default_project` of the B6 has a shared heat sink (example values of the stored project
   `v3_b6_shared_heatsink`), so that it calculates in the analytic mode. With one thermal path per
-  device it ended in "not supported". The switching modes still need one path per device.
+  device it ended in "not supported". The switching modes still need one path per device. Its parts
+  are named `igbt_a_upper`, `diode_a_upper`, ... as in all B6 files, not `igbts_a_upper`.
 - The default half bridge has 1 K/W from case to ambient, the value the app uses for a new one.
 
 ## [3.2.0] - 2026-12-22

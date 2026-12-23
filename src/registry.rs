@@ -240,14 +240,20 @@ impl TemplateRole {
         self.positions.len().max(1)
     }
 
-    /// Placement ids of a new project: `<key>` for a single part, `<key>_<position>` else.
+    /// Placement ids of a new project: `<key>` for a single part, `<key>_<position>` else. The
+    /// devices of the B6 are `igbt_<position>` and `diode_<position>`, as in all its files.
     pub fn default_part_ids(&self) -> Vec<String> {
+        let device = match self.key {
+            "igbts" => "igbt",
+            "diodes" => "diode",
+            key => key,
+        };
         if self.positions.is_empty() {
-            vec![self.key.to_string()]
+            vec![device.to_string()]
         } else {
             self.positions
                 .iter()
-                .map(|p| format!("{}_{p}", self.key))
+                .map(|p| format!("{device}_{p}"))
                 .collect()
         }
     }
