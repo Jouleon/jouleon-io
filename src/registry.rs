@@ -35,12 +35,10 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_6};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use jouleon_core::thermal::{Foster, FosterElement};
-
 use crate::schematic::Schematic;
 use crate::{
-    DeviceToAmbient, HeatsinkMount, IoError, JunctionCase, PartKind, PartRef, Project,
-    ProjectParameter, Simulation, SimulationMode, Study, ThermalSetup, UnitSystem,
+    DeviceToAmbient, HeatsinkMount, IoError, PartKind, PartRef, Project, ProjectParameter,
+    Simulation, SimulationMode, Study, ThermalSetup, UnitSystem,
 };
 
 /// A converter template: the template studies of a project file (every [`Study`] variant
@@ -893,8 +891,9 @@ pub fn template_default_study(topology: TemplateTopology) -> Study {
 }
 
 /// The cooling of [`template_default_project`]. The heat sink of the B6 has the example values of
-/// the stored project `tests/data/v3_b6_shared_heatsink.jouleon`: R_th,jc 0.2 K/W (IGBT) and 0.35 K/W (diode), 0.05 K/W case
-/// to sink and sink to ambient.
+/// the stored project `tests/data/v3_b6_shared_heatsink.jouleon`: 0.05 K/W case to sink and sink
+/// to ambient. The junction-to-case resistance is the one of the library part, so that another
+/// part brings its own.
 fn default_thermal(topology: TemplateTopology, parts: &[PartRef]) -> ThermalSetup {
     let t_ambient = 40.0;
     if topology == TemplateTopology::B6 {
@@ -903,12 +902,7 @@ fn default_thermal(topology: TemplateTopology, parts: &[PartRef]) -> ThermalSetu
             .map(|p| HeatsinkMount {
                 part: p.id.clone(),
                 r_case_sink: 0.05,
-                junction_case: Some(JunctionCase::Foster(Foster {
-                    elements: vec![FosterElement {
-                        r: if p.kind == PartKind::Igbt { 0.2 } else { 0.35 },
-                        tau: 1.0,
-                    }],
-                })),
+                junction_case: None,
             })
             .collect();
         return ThermalSetup::SharedHeatsink {

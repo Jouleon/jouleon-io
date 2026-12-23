@@ -425,8 +425,11 @@ pub fn format_quantity(x: f64, unit: &str) -> String {
         1
     } else if y.abs() >= 10.0 {
         2
-    } else {
+    } else if y.abs() >= 1.0 || y == 0.0 {
         3
+    } else {
+        // Only a unit without prefix (0.0004 K/W) or a value below 1 p gets here.
+        (3 - y.abs().log10().floor() as i32).clamp(3, 12) as usize
     };
     let mut s = format!("{y:.digits$}");
     if s.contains('.') {
@@ -558,6 +561,8 @@ mod tests {
             (1234.5, "W", "1.234 kW"),
             (40.0, "°C", "40 °C"),
             (0.35, "K/W", "0.35 K/W"),
+            (0.0004, "K/W", "0.0004 K/W"),
+            (0.012345, "K/W", "0.01235 K/W"),
             (0.0, "A", "0 A"),
             (-12.0, "V", "-12 V"),
             (999.99, "V", "1 kV"),
