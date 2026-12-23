@@ -13,7 +13,8 @@ use jouleon_io::schematic::templates::{project_template_schematic, template_sche
 use jouleon_io::schematic::Severity;
 use jouleon_io::{
     periodic_inputs, simulate_circuit_project, simulate_schematic, template_default_project,
-    CircuitAnalysisMode, IoError, Project, Simulation, SimulationMode, Study, TemplateTopology,
+    CircuitAnalysisMode, DeviceToAmbient, IoError, Project, Simulation, SimulationMode, Study,
+    TemplateTopology, ThermalSetup,
 };
 use jouleon_library::Library;
 
@@ -23,9 +24,22 @@ const TOPOLOGIES: [TemplateTopology; 3] = [
     TemplateTopology::B6,
 ];
 
-/// Default project of `t` with the simulation inputs of modes 2/3 set.
+/// Default project of `t` with the simulation inputs of modes 2/3 set. These modes need one thermal
+/// path per device, so the shared heat sink of the default B6 is replaced.
 fn project(t: TemplateTopology) -> Project {
     let mut p = template_default_project(t);
+    p.thermal = ThermalSetup::PerDevice {
+        t_ambient: 40.0,
+        devices: p
+            .parts
+            .iter()
+            .map(|x| DeviceToAmbient {
+                part: x.id.clone(),
+                r_case_ambient: 2.0,
+                junction_case: None,
+            })
+            .collect(),
+    };
     p.simulation = Simulation {
         mode: SimulationMode::Shooting,
         c_out: Some(47e-6),

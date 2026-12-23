@@ -35,10 +35,12 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_6};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use jouleon_core::thermal::{Foster, FosterElement};
+
 use crate::schematic::Schematic;
 use crate::{
-    DeviceToAmbient, IoError, PartKind, PartRef, Project, ProjectParameter, Simulation,
-    SimulationMode, Study, ThermalSetup, UnitSystem,
+    DeviceToAmbient, HeatsinkMount, IoError, JunctionCase, PartKind, PartRef, Project,
+    ProjectParameter, Simulation, SimulationMode, Study, ThermalSetup, UnitSystem,
 };
 
 /// A converter template: the template studies of a project file (every [`Study`] variant
@@ -238,14 +240,20 @@ impl TemplateRole {
         self.positions.len().max(1)
     }
 
-    /// Placement ids of a new project: `<key>` for a single part, `<key>_<position>` else.
+    /// Placement ids of a new project: `<key>` for a single part, `<key>_<position>` else. The
+    /// devices of the B6 are `igbt_<position>` and `diode_<position>`, as in all its files.
     pub fn default_part_ids(&self) -> Vec<String> {
+        let device = match self.key {
+            "igbts" => "igbt",
+            "diodes" => "diode",
+            key => key,
+        };
         if self.positions.is_empty() {
-            vec![self.key.to_string()]
+            vec![device.to_string()]
         } else {
             self.positions
                 .iter()
-                .map(|p| format!("{}_{p}", self.key))
+                .map(|p| format!("{device}_{p}"))
                 .collect()
         }
     }
@@ -884,9 +892,51 @@ pub fn template_default_study(topology: TemplateTopology) -> Study {
     })
 }
 
+/// The cooling of [`template_default_project`]. The heat sink of the B6 has the example values of
+/// the stored project `tests/data/v3_b6_shared_heatsink.jouleon`: R_th,jc 0.2 K/W (IGBT) and 0.35 K/W (diode), 0.05 K/W case
+/// to sink and sink to ambient.
+fn default_thermal(topology: TemplateTopology, parts: &[PartRef]) -> ThermalSetup {
+    let t_ambient = 40.0;
+    if topology == TemplateTopology::B6 {
+        let devices = parts
+            .iter()
+            .map(|p| HeatsinkMount {
+                part: p.id.clone(),
+                r_case_sink: 0.05,
+                junction_case: Some(JunctionCase::Foster(Foster {
+                    elements: vec![FosterElement {
+                        r: if p.kind == PartKind::Igbt { 0.2 } else { 0.35 },
+                        tau: 1.0,
+                    }],
+                })),
+            })
+            .collect();
+        return ThermalSetup::SharedHeatsink {
+            t_ambient,
+            r_sink_ambient: 0.05,
+            devices,
+        };
+    }
+    let r_case_ambient = if topology == TemplateTopology::HalfBridge {
+        1.0
+    } else {
+        2.0
+    };
+    let devices = parts
+        .iter()
+        .map(|p| DeviceToAmbient {
+            part: p.id.clone(),
+            r_case_ambient,
+            junction_case: None,
+        })
+        .collect();
+    ThermalSetup::PerDevice { t_ambient, devices }
+}
+
 /// A new project of `topology` from the registry: [`template_default_study`], one placement
-/// per role position with the role's first kind and default library part, one own thermal
-/// path per device (2 K/W case to ambient, 40 °C ambient), analytic mode.
+/// per role position with the role's first kind and default library part, 40 °C ambient, analytic
+/// mode. Every device has its own thermal path (2 K/W case to ambient, half bridge 1 K/W); the B6
+/// has a shared heat sink, because its analytic mode needs one. The project calculates as it is.
 pub fn template_default_project(topology: TemplateTopology) -> Project {
     let info = topology.info();
     let mut parts = Vec::new();
@@ -899,22 +949,12 @@ pub fn template_default_project(topology: TemplateTopology) -> Project {
             });
         }
     }
-    let devices = parts
-        .iter()
-        .map(|p| DeviceToAmbient {
-            part: p.id.clone(),
-            r_case_ambient: 2.0,
-            junction_case: None,
-        })
-        .collect();
+    let thermal = default_thermal(topology, &parts);
     Project {
         name: info.default_name.into(),
         units: UnitSystem::Si,
         parts,
-        thermal: ThermalSetup::PerDevice {
-            t_ambient: 40.0,
-            devices,
-        },
+        thermal,
         study: template_default_study(topology),
         simulation: Simulation::default(),
         load_profile: None,

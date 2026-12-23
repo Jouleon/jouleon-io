@@ -160,18 +160,13 @@ fn bad_template_studies_are_rejected() {
 }
 
 /// Every template of the registry is implemented: the registry's flag agrees with the
-/// evaluation (the default project of every template but the B6 evaluates in the analytic mode 1 to a finite loss and an
-/// efficiency in (0, 1]) and with the stored schematic layout.
+/// evaluation (the default project of every template evaluates in the analytic mode 1 to a finite loss and
+/// an efficiency in (0, 1]) and with the stored schematic layout.
 #[test]
 fn every_template_default_project_evaluates_in_mode_1() {
     for t in TemplateTopology::ALL {
         let info = t.info();
         assert!(info.implemented && info.task.is_none(), "{t}");
-        if t == TemplateTopology::B6 {
-            // The analytic B6 needs a shared heat sink (the default project has per-device
-            // paths); it is evaluated in `b6_inverter.rs` and the reference cases.
-            continue;
-        }
         let p = Project {
             simulation: Simulation {
                 mode: SimulationMode::Analytic,
@@ -193,6 +188,17 @@ fn every_template_default_project_evaluates_in_mode_1() {
         // The layout of the template schematic exists as well.
         template_schematic(&p.study).unwrap_or_else(|e| panic!("{t}: {e}"));
     }
+}
+
+/// The default B6 is the stored example project: same parts, cooling and operating point.
+#[test]
+fn the_default_b6_is_the_stored_shared_heatsink_project() {
+    let stored =
+        ProjectDocument::from_json(include_str!("data/v3_b6_shared_heatsink.jouleon")).unwrap();
+    let p = template_default_project(TemplateTopology::B6);
+    assert_eq!(p.parts, stored.project.parts);
+    assert_eq!(p.thermal, stored.project.thermal);
+    assert_eq!(p.study, stored.project.study);
 }
 
 #[test]
