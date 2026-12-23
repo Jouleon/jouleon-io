@@ -22,35 +22,48 @@
 //!
 //! - `m`: the measured values, one entry per [`ControllerInput`] (V or A), and `m.t` (s).
 //! - `p`: the [`ControllerParameter`]s, and `p.t_s`, the sampling period (s).
-//! - `this`: the state, any map, kept from sample to sample.
+//! - `this`: the state, named values kept from sample to sample (`this.integral = 0.0`).
 //! - Result: a map with one number per [`ControllerOutput`] (duty cycle, limited to 0 … 1), or
 //!   the bare number if there is one output. Every other number in the map is recorded as a
 //!   signal of the controller, to be plotted.
-//! - `clamp(x, lo, hi)` is added to Rhai's own functions (`abs`, `min`, `max`, `sqrt`, `sin`, …).
+//! - Rhai's functions for numbers and texts (`abs`, `min`, `max`, `sqrt`, `sin`, …), and
+//!   `clamp(x, lo, hi)`. Arrays have `zeros(n)`, `len`, `push`, `pop`, `shift`, `insert`, `remove`
+//!   and `clear`.
 //!
 //! # A script from somebody else
 //!
 //! A project file can come from anywhere, so its script is not trusted. It reads and writes
-//! nothing outside its arguments: no files, no network, no clock, no waiting, no other modules.
-//! It gets only the functions for numbers, logic, text, arrays and maps ([`engine`]), and no
-//! function values. One call is limited in operations ([`MAX_OPERATIONS`]), in the size of every
-//! value and in nesting, which bounds its time (order of a second at worst, a normal one takes
-//! microseconds), memory (order of 100 MB at worst) and stack; what `this` keeps is limited to [`MAX_STATE`] values. Between
-//! two calls the observer of the run can stop it.
+//! nothing outside its arguments: no files, no network, no clock, no waiting, no other modules,
+//! no function values.
+//!
+//! Time, memory and stack of a call are bounded, because three limits hold together:
+//!
+//! - One call has at most [`MAX_OPERATIONS`] operations.
+//! - One operation handles values of limited size and nesting. The size limits of Rhai alone do
+//!   not give that: it checks a value that is put into an array, not the array. So every use of
+//!   a variable checks the whole variable ([`check_value`]), and `this` checks what is stored in
+//!   it ([`State`]).
+//! - Only functions whose work is of the order of the size of their arguments are available. The
+//!   array package of Rhai is not among them (`pad` with an array multiplies sizes), the few
+//!   functions of [`register_arrays`] are.
+//!
+//! The worst scripts found take about a second for a call and some ten MB; a normal call takes
+//! microseconds. Between two calls the observer of the run can stop it.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use jouleon_core::circuit::{
     Circuit, Control, ControlTrace, NodeId, Progress, SwitchingOptions, SwitchingResult,
 };
 use jouleon_core::circuit::{ControlLoop, ControlSample, ControlSignal, Controller, DutyOutput};
 use rhai::packages::{
-    ArithmeticPackage, BasicArrayPackage, BasicIteratorPackage, BasicMapPackage, BasicMathPackage,
-    BasicStringPackage, LogicPackage, Package,
+    ArithmeticPackage, BasicIteratorPackage, BasicMathPackage, BasicStringPackage, LogicPackage,
+    Package,
 };
 use rhai::{
-    Array, CallFnOptions, Dynamic, Engine, EvalAltResult, ImmutableString, Map, Position, Scope,
-    AST, INT,
+    Array, CallFnOptions, Dynamic, Engine, EvalAltResult, FuncRegistration, ImmutableString, Map,
+    Position, Scope, AST, INT,
 };
 use serde::{Deserialize, Serialize};
 
@@ -58,23 +71,29 @@ use crate::circuit::CircuitRunError;
 use crate::schematic::{Schematic, SchematicNetlist, Symbol, SymbolData};
 
 /// Largest number of Rhai operations of one call of `init` or `control` (count).
-pub const MAX_OPERATIONS: u64 = 100_000;
+pub const MAX_OPERATIONS: u64 = 50_000;
+
+/// Largest size of one value of a script: the count of its numbers, texts, arrays and maps, nested
+/// ones included. 16 bytes of text or of a key in a map count as one more.
+pub const MAX_VALUES: usize = 1_000;
 
 /// Largest length of a script in bytes.
 pub const MAX_SCRIPT_BYTES: usize = 65_536;
 
-/// Largest number of values in the state `this` after a call (count, nested ones included; 64
-/// bytes of text count as one).
+/// Largest size of everything in the state `this` together, counted as for [`MAX_VALUES`].
 pub const MAX_STATE: usize = 4_000;
 
-/// Deepest nesting of arrays and maps in the state (levels).
-const MAX_STATE_DEPTH: usize = 16;
+/// Deepest nesting of arrays and maps (levels). Rhai copies, prints and frees them by recursion.
+const MAX_DEPTH: usize = 8;
 
 /// Largest number of inputs, of outputs and of parameters (count, each).
 pub const MAX_CONTROLLER_ENTRIES: usize = 32;
 
 /// Largest number of extra signals a script may record (count).
 const MAX_SIGNALS: usize = 32;
+
+/// Largest number of operations of code outside the functions, which should not be there.
+const MAX_OPERATIONS_OUTSIDE: u64 = 100;
 
 /// Name of the function that the simulation calls once per sample.
 const CONTROL: &str = "control";
@@ -540,6 +559,32 @@ impl CircuitController {
         }
     }
 
+    /// Every fault that [`Self::check`] can find, not only the first one: those of the script
+    /// first, then one per input and output. For an edit that must not add a fault.
+    pub(crate) fn faults(&self, schematic: &Schematic) -> (Option<ControllerError>, Vec<String>) {
+        let script = compile(&self.script).err();
+        let mut others: Vec<String> = Vec::new();
+        let mut add = |r: Result<(), ControllerError>| {
+            if let Err(e) = r {
+                if !others.contains(&e.message) {
+                    others.push(e.message);
+                }
+            }
+        };
+        add(self.validate());
+        if let Ok(n) = schematic.to_circuit() {
+            // Each connection alone, so that one fault does not hide the others.
+            for i in &self.inputs {
+                add(input_signal(&n, i).map(|_| ()));
+            }
+            for o in &self.outputs {
+                add(output_period(schematic, o).map(|_| ()));
+            }
+            add(self.connect(schematic, &n).map(|_| ()));
+        }
+        (script, others)
+    }
+
     /// The control loop of the core for `netlist`, and the unit of every input.
     fn connect(
         &self,
@@ -549,35 +594,14 @@ impl CircuitController {
         let mut inputs = Vec::new();
         let mut units = Vec::new();
         for i in &self.inputs {
-            let (s, u) = signal(netlist, &i.signal)
-                .map_err(|m| ControllerError::new(format!("input {}: {m}", i.name)))?;
+            let (s, u) = input_signal(netlist, i)?;
             inputs.push(s);
             units.push(u);
         }
         let mut outputs = Vec::new();
         let mut period = None;
         for o in &self.outputs {
-            if o.gates.is_empty() {
-                return Err(ControllerError::new(format!(
-                    "output {}: choose at least one switch",
-                    o.name
-                )));
-            }
-            for g in &o.gates {
-                let pwm = schematic
-                    .symbols
-                    .iter()
-                    .find(|s| s.name == *g)
-                    .and_then(free_gate)
-                    .ok_or_else(|| {
-                        ControllerError::new(format!(
-                            "output {}: {g} is not a switch whose duty cycle can be set (an ideal \
-                             synchronous rectifier and a gate with sine modulation cannot)",
-                            o.name
-                        ))
-                    })?;
-                period = period.or(Some(pwm.period()));
-            }
+            period = period.or(Some(output_period(schematic, o)?));
             outputs.push(DutyOutput {
                 gates: o.gates.clone(),
                 initial: o.initial,
@@ -604,6 +628,37 @@ impl CircuitController {
         })?;
         Ok((l, units))
     }
+}
+
+/// The signal of an input, and its unit.
+fn input_signal(
+    n: &SchematicNetlist,
+    i: &ControllerInput,
+) -> Result<(ControlSignal, &'static str), ControllerError> {
+    signal(n, &i.signal).map_err(|m| ControllerError::new(format!("input {}: {m}", i.name)))
+}
+
+/// Checks the switches of an output; the PWM period of the first one in s.
+fn output_period(schematic: &Schematic, o: &ControllerOutput) -> Result<f64, ControllerError> {
+    let mut period = None;
+    for g in &o.gates {
+        let pwm = schematic
+            .symbols
+            .iter()
+            .find(|s| s.name == *g)
+            .and_then(free_gate)
+            .ok_or_else(|| {
+                ControllerError::new(format!(
+                    "output {}: {g} is not a switch whose duty cycle can be set (an ideal \
+                     synchronous rectifier and a gate with sine modulation cannot)",
+                    o.name
+                ))
+            })?;
+        period = period.or(Some(pwm.period()));
+    }
+    period.ok_or_else(|| {
+        ControllerError::new(format!("output {}: choose at least one switch", o.name))
+    })
 }
 
 /// `v(a)`, `v(a, b)` or `i(name)` as a signal of the core, and its unit.
@@ -668,16 +723,14 @@ fn engine() -> Engine {
         .register_global_module(LogicPackage::new().as_shared_module())
         .register_global_module(BasicMathPackage::new().as_shared_module())
         .register_global_module(BasicStringPackage::new().as_shared_module())
-        .register_global_module(BasicIteratorPackage::new().as_shared_module())
-        .register_global_module(BasicArrayPackage::new().as_shared_module())
-        .register_global_module(BasicMapPackage::new().as_shared_module());
+        .register_global_module(BasicIteratorPackage::new().as_shared_module());
     e.set_max_operations(MAX_OPERATIONS)
         .set_max_call_levels(5)
         .set_max_expr_depths(48, 32)
         .set_max_variables(64)
         .set_max_functions(64)
         .set_max_string_size(1_000)
-        .set_max_array_size(1_000)
+        .set_max_array_size(MAX_VALUES)
         .set_max_map_size(200)
         .set_strict_variables(true)
         .set_fail_on_invalid_map_property(true)
@@ -686,6 +739,17 @@ fn engine() -> Engine {
         .disable_symbol("eval")
         .on_print(|_| {})
         .on_debug(|_, _, _| {});
+    // Called whenever a variable is read, changed or indexed. Rhai marks it as an interface that
+    // may change, hence the exact version in Cargo.lock and `a_hostile_script_is_stopped`.
+    #[allow(deprecated)]
+    e.on_var(|name, _, context| {
+        if let Some(value) = context.scope().get(name) {
+            check_value(value)?;
+        }
+        Ok(None)
+    });
+    register_arrays(&mut e);
+    State::register(&mut e);
     e.register_fn(
         "clamp",
         |x: Dynamic, lo: Dynamic, hi: Dynamic| -> RhaiResult<f64> {
@@ -704,40 +768,146 @@ fn engine() -> Engine {
     e
 }
 
-/// Checks what the script keeps from sample to sample: only data, of limited size and nesting.
-/// The limits of the engine hold for single values within one call, this one for all of them
-/// over the whole run.
-fn check_state(state: &Dynamic) -> Result<(), ControllerError> {
-    fn count(x: &Dynamic, depth: usize, left: &mut usize) -> Result<(), &'static str> {
-        const TOO_LARGE: &str = "the state (this) is too large";
-        let mut take = |n: usize| {
-            *left = left.checked_sub(n).ok_or(TOO_LARGE)?;
-            Ok(())
-        };
-        if depth > MAX_STATE_DEPTH {
-            return Err("the state (this) is nested too deep");
-        }
-        if let Some(m) = x.read_lock::<Map>() {
-            take(1)?;
-            m.values().try_for_each(|v| count(v, depth + 1, left))
-        } else if let Some(a) = x.read_lock::<Array>() {
-            take(1)?;
-            a.iter().try_for_each(|v| count(v, depth + 1, left))
-        } else if let Some(s) = x.read_lock::<ImmutableString>() {
-            take(1 + s.len() / 64)
-        } else if number(x).is_some() || x.is_unit() || x.is_char() {
-            take(1)
-        } else {
-            Err("the state (this) can hold numbers, texts, arrays and maps only")
-        }
+/// Takes the size of `x` from `left`; an error if it does not suffice, `x` is nested too deep or
+/// holds something that is no data.
+fn take_size(x: &Dynamic, depth: usize, left: &mut usize) -> Result<(), &'static str> {
+    let mut take = |n: usize| {
+        *left = left.checked_sub(n).ok_or("a value is too large")?;
+        Ok(())
+    };
+    take(1)?;
+    if depth > MAX_DEPTH {
+        return Err("arrays and maps are nested too deep");
     }
-    let mut left = MAX_STATE;
-    count(state, 0, &mut left).map_err(ControllerError::new)
+    if let Some(a) = x.read_lock::<Array>() {
+        a.iter().try_for_each(|v| take_size(v, depth + 1, left))
+    } else if let Some(m) = x.read_lock::<Map>() {
+        m.iter().try_for_each(|(k, v)| {
+            *left = left
+                .checked_sub(k.len() / 16)
+                .ok_or("a value is too large")?;
+            take_size(v, depth + 1, left)
+        })
+    } else if let Some(s) = x.read_lock::<ImmutableString>() {
+        take(s.len() / 16)
+    } else if number(x).is_some()
+        || x.is_unit()
+        || x.is_char()
+        || x.is::<std::ops::Range<INT>>()
+        || x.is::<std::ops::RangeInclusive<INT>>()
+    {
+        Ok(())
+    } else {
+        Err("a variable can hold numbers, texts, arrays and maps only")
+    }
+}
+
+/// Checks one value of a script against [`MAX_VALUES`] and the nesting limit.
+fn check_value(x: &Dynamic) -> RhaiResult<()> {
+    let mut left = MAX_VALUES;
+    take_size(x, 0, &mut left).map_err(Into::into)
+}
+
+/// The array functions of a script; the work of each is at most of the order of the array.
+fn register_arrays(e: &mut Engine) {
+    fn at(a: &Array, i: INT, end: usize) -> RhaiResult<usize> {
+        usize::try_from(i)
+            .ok()
+            .filter(|i| *i < end)
+            .ok_or_else(|| format!("index {i} is not in an array of {} values", a.len()).into())
+    }
+    e.register_get("len", |a: &mut Array| a.len() as INT)
+        .register_fn("len", |a: &mut Array| a.len() as INT)
+        .register_fn("push", |a: &mut Array, x: Dynamic| a.push(x))
+        .register_fn("pop", |a: &mut Array| a.pop().unwrap_or_default())
+        .register_fn("shift", |a: &mut Array| {
+            if a.is_empty() {
+                Dynamic::UNIT
+            } else {
+                a.remove(0)
+            }
+        })
+        .register_fn("clear", |a: &mut Array| a.clear())
+        .register_fn(
+            "insert",
+            |a: &mut Array, i: INT, x: Dynamic| -> RhaiResult<()> {
+                let i = at(a, i, a.len() + 1)?;
+                a.insert(i, x);
+                Ok(())
+            },
+        )
+        .register_fn("remove", |a: &mut Array, i: INT| -> RhaiResult<Dynamic> {
+            let i = at(a, i, a.len())?;
+            Ok(a.remove(i))
+        })
+        .register_fn("zeros", |n: INT| -> RhaiResult<Array> {
+            match usize::try_from(n) {
+                Ok(n) if n < MAX_VALUES => Ok(vec![Dynamic::from_float(0.0); n]),
+                _ => Err(format!("zeros needs a number from 0 to {}", MAX_VALUES - 1).into()),
+            }
+        });
+}
+
+/// What a script keeps from sample to sample, its `this`: named values.
+///
+/// A type of its own instead of a map, because Rhai does not report changes of `this`: here every
+/// change ends in [`State::set`], which checks it. It is bound read-only, so that a script can
+/// change the entries but not put something else in its place, and it is no data for
+/// [`take_size`], so that there are no copies of it in variables. The entries are shared by
+/// clones, because `[this, this, …]` would multiply them otherwise.
+#[derive(Clone, Default)]
+struct State(Rc<Map>);
+
+impl State {
+    fn register(e: &mut Engine) {
+        e.register_type_with_name::<State>("state")
+            .register_indexer_get(|s: &mut State, name: ImmutableString| s.get(&name))
+            .register_fn("contains", |m: &mut Map, name: ImmutableString| {
+                m.contains_key(name.as_str())
+            })
+            .register_fn("contains", |s: &mut State, name: ImmutableString| {
+                s.0.contains_key(name.as_str())
+            });
+        FuncRegistration::new_index_setter()
+            .with_purity(true)
+            .register_into_engine(
+                e,
+                |s: &mut State, name: ImmutableString, x: Dynamic| -> RhaiResult<()> {
+                    s.set(&name, x)
+                },
+            );
+    }
+
+    fn get(&self, name: &str) -> RhaiResult<Dynamic> {
+        self.0.get(name).cloned().ok_or_else(|| {
+            EvalAltResult::ErrorPropertyNotFound(name.to_string(), Position::NONE).into()
+        })
+    }
+
+    fn set(&mut self, name: &str, x: Dynamic) -> RhaiResult<()> {
+        check_value(&x)?;
+        Rc::make_mut(&mut self.0).insert(name.into(), x);
+        let mut left = MAX_STATE;
+        for (k, x) in self.0.iter() {
+            left = left.saturating_sub(k.len() / 16);
+            take_size(x, 0, &mut left).map_err(|_| "the state (this) is too large")?;
+        }
+        Ok(())
+    }
+
+    /// The start state from the result of `init`.
+    fn from_map(m: Map) -> RhaiResult<Self> {
+        let mut s = State::default();
+        for (k, x) in m {
+            s.set(&k, x)?;
+        }
+        Ok(s)
+    }
 }
 
 /// Compiles `script` and checks that it has the functions.
 fn compile(script: &str) -> Result<(Engine, AST, bool), ControllerError> {
-    let engine = engine();
+    let mut engine = engine();
     let ast = engine
         .compile(script)
         .map_err(|e| ControllerError::at(e.err_type().to_string(), e.position()))?;
@@ -760,15 +930,24 @@ fn compile(script: &str) -> Result<(Engine, AST, bool), ControllerError> {
     }
     // A function sees nothing of the code around it, so a variable there is a misunderstanding.
     // Running that code (normally none, same limits) finds what it leaves behind.
+    // The editor checks after every key, so this has a small limit of its own.
+    let outside = || {
+        ControllerError::new(
+            "a function does not see code outside it; put that into init(p) or control(m, p)",
+        )
+    };
+    engine.set_max_operations(MAX_OPERATIONS_OUTSIDE);
     let mut scope = Scope::new();
     let rest = engine
         .eval_ast_with_scope::<Dynamic>(&mut scope, &ast)
-        .map_err(|e| runtime_error(&e))?;
+        .map_err(|e| match *e {
+            EvalAltResult::ErrorTooManyOperations(_) => outside(),
+            _ => runtime_error(&e),
+        })?;
     if !(scope.is_empty() && rest.is_unit()) {
-        return Err(ControllerError::new(
-            "a function does not see code outside it; put that into init(p) or control(m, p)",
-        ));
+        return Err(outside());
     }
+    engine.set_max_operations(MAX_OPERATIONS);
     Ok((engine, ast, !init.is_empty()))
 }
 
@@ -869,7 +1048,7 @@ impl ScriptController {
         &'a self,
         error: &'a RefCell<Option<ControllerError>>,
     ) -> jouleon_core::Result<ScriptRun<'a>> {
-        let mut state = Dynamic::from_map(Map::new());
+        let mut state = State::default();
         if self.has_init {
             let r = self.engine.call_fn_with_options::<Dynamic>(
                 CallFnOptions::new().eval_ast(false),
@@ -879,20 +1058,23 @@ impl ScriptController {
                 (self.parameters.clone(),),
             );
             state = match r {
-                Ok(s) if s.is_map() => s,
-                Ok(_) => {
-                    return Err(fail(
-                        error,
-                        ControllerError::new("init(p) must return a map, e.g. #{ integral: 0.0 }"),
-                    ))
-                }
+                Ok(s) => match s.try_cast::<Map>() {
+                    Some(m) => State::from_map(m).map_err(|e| fail(error, runtime_error(&e)))?,
+                    None => {
+                        return Err(fail(
+                            error,
+                            ControllerError::new(
+                                "init(p) must return a map, e.g. #{ integral: 0.0 }",
+                            ),
+                        ))
+                    }
+                },
                 Err(e) => return Err(fail(error, runtime_error(&e))),
             };
-            check_state(&state).map_err(|e| fail(error, e))?;
         }
         Ok(ScriptRun {
             c: self,
-            state,
+            state: Dynamic::from(state).into_read_only(),
             signals: Vec::new(),
             error,
         })
@@ -962,7 +1144,6 @@ impl ScriptRun<'_> {
             })?;
         let names = &self.c.names_out;
         let bad = |m: String| ControllerError::new(format!("{m} (at t = {:.6e} s)", s.t));
-        check_state(&self.state).map_err(|e| bad(e.message))?;
         if let (Some(x), [_]) = (number(&r), names.as_slice()) {
             duty[0] = finite(&names[0], x).map_err(bad)?;
             return self.record(&Map::new(), s.index).map_err(bad);

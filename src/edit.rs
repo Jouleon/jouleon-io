@@ -1174,26 +1174,43 @@ fn set_controller_text(
 }
 
 /// Refuses a controller that cannot run after an edit of it: a script that does not compile, a
-/// signal or switch that does not exist. A fault that was there before is not of this edit.
+/// signal or switch that does not exist. A fault that was there before is not of this edit, unless
+/// the edit writes the script again.
 fn check_controller<'a>(
     before: &Project,
     after: &Project,
-    mut edited: impl Iterator<Item = &'a Atom>,
+    edited: impl Iterator<Item = &'a Atom>,
 ) -> Result<(), IoError> {
-    if !edited.any(|a| matches!(a.target, Target::Controller(_))) {
+    let mut touched = false;
+    let mut script_edited = false;
+    for a in edited {
+        if let Target::Controller(t) = &a.target {
+            touched = true;
+            script_edited |= *t == ControllerTarget::Script;
+        }
+    }
+    if !touched {
         return Ok(());
     }
-    let fault = |p: &Project| match &p.study {
+    let faults = |p: &Project| match &p.study {
         Study::Circuit {
             analysis,
             schematic,
             ..
-        } => analysis.controller.as_ref()?.check(schematic).err(),
-        _ => None,
+        } => {
+            let c = analysis.controller.as_ref();
+            c.map(|c| c.faults(schematic)).unwrap_or_default()
+        }
+        _ => Default::default(),
     };
-    match fault(after) {
-        Some(e) if fault(before).as_ref() != Some(&e) => Err(IoError::Invalid(e.to_string())),
-        _ => Ok(()),
+    let (old_script, old) = faults(before);
+    let (script, new) = faults(after);
+    if let Some(e) = script.filter(|e| script_edited || old_script.as_ref() != Some(e)) {
+        return Err(IoError::Invalid(e.to_string()));
+    }
+    match new.into_iter().find(|e| !old.contains(e)) {
+        Some(e) => Err(IoError::Invalid(format!("controller: {e}"))),
+        None => Ok(()),
     }
 }
 

@@ -288,7 +288,7 @@ fn script_errors_name_their_place() {
 fn a_hostile_script_is_stopped() {
     let s = schematic();
     // Every array, map and text is as large as allowed, and every operation copies one.
-    let copies = "let a = []; a.pad(999, 1.5); loop { let b = a; b[0] = 2; }";
+    let copies = "let a = zeros(999); loop { let b = a; b[0] = 2; }";
     for body in [
         "let a = []; loop { a.push(1); }",
         "let a = \"x\"; loop { a += a; }",
@@ -300,7 +300,7 @@ fn a_hostile_script_is_stopped() {
         "let a = []; loop { a = [a]; }",
         "let a = #{}; loop { a = #{ a: a }; }",
         copies,
-        "let a = []; a.pad(999, 1.5); loop { a.sort(); a.reverse(); }",
+        "let a = zeros(998); loop { a.shift(); a.push(1.5); }",
         // No waiting, no way out, no function values.
         "sleep(1); 0.5",
         "sleep(0.5); 0.5",
@@ -308,42 +308,114 @@ fn a_hostile_script_is_stopped() {
         "let f = Fn(\"control\"); 0.5",
         "let f = |x| x; 0.5",
         "let f = || 1; 0.5",
+        // A script function by its name.
+        "let f = control; f",
+        "[1.0].map(\"control\"); 0.5",
         // The state grows over the run, or within one call.
-        "let a = []; a.pad(900, 1.5); this[m.t.to_string()] = a; 0.5",
-        "let a = []; a.pad(900, 1.5); let i = 0; loop { this[i.to_string()] = a; i += 1; }",
-        "let a = [1]; for i in 0..30 { a = [a]; } this.a = a; 0.5",
+        "let k = m.t.to_string(); for i in 0..3 { this[k + i.to_string()] = zeros(900); } 0.5",
+        "let a = zeros(900); let i = 0; loop { this[i.to_string()] = a; i += 1; }",
+        "this.b = zeros(999); let i = 0; loop { this.b[i] = zeros(999); i += 1; }",
+        "this.a = 1; loop { this.a = [this.a]; }",
+        "this.a = this; 0.5",
+        "let c = this; c.x = 1; 0.5",
+        "this = #{ b: 1 }; 0.5",
+        // Rhai checks the value that is put into an array, not the array.
+        "let a = zeros(999); let b = zeros(999); for i in 0..999 { b[i] = a; } loop { let c = b; }",
+        "let b = zeros(999); for i in 0..999 { b[i] = zeros(999); } let c = b; 0.5",
+        "let a = #{}; for i in 0..200 { a[\"x\" + i.to_string()] = zeros(999); } loop { let c = a; }",
+        "let k = \"x\"; for i in 0..9 { k += k; } let a = #{}; let i = 0; loop { a[k + i.to_string()] = 1; i += 1; }",
+        "let a = zeros(999); loop { [a, a, a, a, a, a, a, a]; }",
+        "for i in 0..4 { this[i.to_string()] = zeros(990); } loop { [this, this, this, this]; }",
+        "let a = zeros(999); loop { #{ a: a, b: a, c: a, d: a }; }",
+        "let a = []; loop { a.push(a); }",
+        "let a = #{}; loop { a.a = a; a.b = a; }",
+        // Values nested so deep that comparing, printing or freeing them overflows the stack.
+        "let a = [1.5]; for i in 0..998 { a = [a]; } let b = a; a == b",
+        "let a = [1.5]; for i in 0..998 { a = [a]; } a.to_string(); 0.5",
+        "let a = #{}; for i in 0..198 { a = #{ a: a }; } a in [a]",
+        "let a = [1.5]; loop { a[0] = a; }",
     ] {
-        let start = std::time::Instant::now();
-        script_error(&s, &format!("fn control(m, p) {{ {body} }}"));
-        let t = start.elapsed().as_secs_f64();
-        assert!(t < 20.0, "{body}");
+        // In control, in init and outside the functions, on a small stack.
+        for (script, limit) in [
+            (format!("fn control(m, p) {{ {body} }}"), 10.0),
+            (
+                format!("fn init(p) {{ let m = #{{ t: 0.0 }}; {body} }} fn control(m, p) {{ 0.5 }}"),
+                10.0,
+            ),
+            (
+                format!("let m = #{{ t: 0.0 }}; {body}; fn control(m, p) {{ 0.5 }}"),
+                1.0,
+            ),
+        ] {
+            let start = std::time::Instant::now();
+            let e = on_small_stack(script).unwrap_err();
+            let t = start.elapsed().as_secs_f64();
+            assert!(matches!(e, CircuitRunError::Controller(_)), "{body}: {e}");
+            assert!(t < limit, "{body}: {t} s");
+        }
     }
 }
 
-/// The deepest scripts that compile run on a small stack, also in a debug build: a stack
-/// overflow would end the whole program. Worker threads have 2 MB, the web demo has 1 MB; an
-/// optimised build needs less than a quarter of that, a debug build about 1.3 MB.
-#[test]
-fn the_deepest_script_fits_on_a_small_stack() {
+/// A run with `script` on a stack of 1.5 MB in a debug build and 256 kB in an optimised one,
+/// which needs far less. Worker threads have 2 MB, the web demo has 1 MB; an overflow would end
+/// the whole program.
+fn on_small_stack(script: String) -> Result<(), CircuitRunError> {
+    let work = move || {
+        let s = schematic();
+        let mut c = pi(&s);
+        c.script = script;
+        run(&s, Some(c), 20e-6).map(|_| ())
+    };
     let stack = if cfg!(debug_assertions) {
         3 << 19
     } else {
         1 << 18
     };
-    let run_on_small_stack = |script: String| {
-        let work = move || {
-            let s = schematic();
-            let mut c = pi(&s);
-            c.script = script;
-            run(&s, Some(c), 20e-6).map(|_| ())
-        };
-        std::thread::Builder::new()
-            .stack_size(stack)
-            .spawn(work)
-            .unwrap()
-            .join()
-            .unwrap()
-    };
+    std::thread::Builder::new()
+        .stack_size(stack)
+        .spawn(work)
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+#[test]
+fn a_script_with_arrays_and_a_state_works() {
+    // A moving average in a buffer, a lookup table, a helper function that sees `this`.
+    let script = "
+        fn init(p) { #{ buf: zeros(64), n: 0, mode: \"start\" } }
+        fn filter(x) {
+            this.buf.push(x);
+            this.buf.shift();
+            let sum = 0.0;
+            for v in this.buf { sum += v; }
+            sum / this.buf.len
+        }
+        fn control(m, p) {
+            this.n += 1;
+            let y = this.filter(m.v_out);
+            let table = [[0.0, 0.1], [1.0, 0.2]];
+            if \"v_ref\" in p { this.n += 0; }
+            if !(\"last\" in this) { this.last = 0.0; }
+            this.last = y;
+            this.buf[0] = 1.0;
+            switch this.mode { \"start\" if this.n > 2 => this.mode = \"run\", _ => () }
+            #{ duty: clamp(table[1][1] + min(this.last, 0.1), 0, 1), n: this.n, len: this.buf.len() }
+        }";
+    let s = schematic();
+    let mut c = pi(&s);
+    c.script = script.into();
+    c.check(&s).unwrap();
+    let r = run(&s, Some(c), 50e-6).unwrap();
+    let t = r.controller.unwrap();
+    let signal = |n: &str| &t.signals.iter().find(|x| x.name == n).unwrap().values;
+    assert_eq!(signal("n")[..3], [1.0, 2.0, 3.0]);
+    assert!(signal("len").iter().all(|x| *x == 64.0));
+}
+
+/// The deepest scripts that compile run on a small stack.
+#[test]
+fn the_deepest_script_fits_on_a_small_stack() {
     let nest = |open: &str, core: &str, close: &str, n: usize| {
         format!("{}{core}{}", open.repeat(n), close.repeat(n))
     };
@@ -373,15 +445,15 @@ fn the_deepest_script_fits_on_a_small_stack() {
             .last()
             .unwrap();
         assert!(deepest >= 6, "{open}: {deepest}");
-        run_on_small_stack(script(deepest)).unwrap();
+        on_small_stack(script(deepest)).unwrap();
         // One call more than allowed is an error, not a crash.
         let over = script(deepest).replace("f(3)", "f(60)");
-        assert!(run_on_small_stack(over).is_err());
+        assert!(on_small_stack(over).is_err());
     }
     // A text that nests without end is refused while it is read.
     for (open, close) in shapes {
         let over = format!("fn control(m, p) {{ {} }}", nest(open, "1.0", close, 2_000));
-        assert!(run_on_small_stack(over).is_err());
+        assert!(on_small_stack(over).is_err());
     }
 }
 
@@ -627,6 +699,24 @@ fn a_controller_that_was_broken_before_can_be_edited() {
     edit(&doc, &[("controller.kp", 0.1.into())]).unwrap();
     edit(&doc, &[("controller", "off".into())]).unwrap();
     edit(&doc, &[("t_stop", 5e-5.into())]).unwrap();
+    let e = edit(
+        &doc,
+        &[("controller.script", "fn control(m, p) { let y = ; }".into())],
+    );
+    assert!(e.unwrap_err().contains("line 1"));
+    // Two faults: one can be repaired without the other, and no new one comes in.
+    let Study::Circuit { analysis, .. } = &mut doc.project.study else {
+        panic!("own circuit");
+    };
+    analysis.controller.as_mut().unwrap().inputs[0].signal = "v(gone)".into();
+    let good = ("controller.script", "fn control(m, p) { 0.5 }".into());
+    edit(&doc, std::slice::from_ref(&good)).unwrap();
+    let e = edit(&doc, &[good, ("controller.outputs", "duty = S9".into())]);
+    assert!(e.unwrap_err().contains("S9"));
+    let Study::Circuit { analysis, .. } = &mut doc.project.study else {
+        panic!("own circuit");
+    };
+    analysis.controller.as_mut().unwrap().inputs[0].signal = "v(out)".into();
     let (fixed, _) = edit(
         &doc,
         &[("controller.script", "fn control(m, p) { 0.5 }".into())],
@@ -709,6 +799,6 @@ fn the_difference_of_two_scripts_shows_the_changed_lines() {
         base,
         &base.replace("    0.5\n", "    let a = 1;\n    0.5\n"),
     );
-    assert_eq!(old, None);
+    assert_eq!(old.as_deref(), Some("–"));
     assert_eq!(new.as_deref(), Some("line 3: let a = 1;"));
 }

@@ -338,7 +338,7 @@ pub fn diff_files(
         .filter(|c| c.path.to_string() != "format_version")
         .map(|c| {
             let lines = match (&c.old, &c.new) {
-                (Some(a), Some(b)) => changed_lines(a, b),
+                (Some(a), Some(b)) if c.path.leaf_key() == Some("script") => changed_lines(a, b),
                 _ => None,
             };
             let (old, new) = lines.unwrap_or_else(|| {
@@ -375,12 +375,19 @@ fn changed_lines(old: &Value, new: &Value) -> Option<(Option<String>, Option<Str
             .iter()
             .take(SHOWN)
             .enumerate()
-            .map(|(k, l)| format!("line {}: {}", head + k + 1, l.trim()))
+            .map(|(k, l)| {
+                let l: String = l.trim().chars().take(80).collect();
+                format!("line {}: {l}", head + k + 1)
+            })
             .collect();
         if changed.len() > SHOWN {
             text.push(format!("… and {} more lines", changed.len() - SHOWN));
         }
-        (!text.is_empty()).then(|| text.join("; "))
+        if text.is_empty() {
+            // Lines were only added or only taken out.
+            text.push("–".into());
+        }
+        Some(text.join("; "))
     };
     Some((show(rest_a), show(rest_b)))
 }
