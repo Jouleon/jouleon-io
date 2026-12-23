@@ -35,13 +35,14 @@ use jouleon_library::Library;
 
 use crate::schematic::{
     set_symbol_parameter, symbol_parameter, symbol_parameter_unit, symbol_parameters, Schematic,
+    Severity,
 };
 use crate::workspace::format_quantity;
 use crate::{
     set_parameter, set_template_choice, set_template_value, template_choice,
-    template_default_project, template_parts, template_value, CircuitAnalysis, IoError, PartKind,
-    Project, ProjectDocument, ProjectParameter, Simulation, SimulationMode, Study,
-    TemplateTopology, ThermalSetup, UnitSystem,
+    template_default_project, template_parts, template_value, CircuitAnalysis, IoError,
+    JunctionCase, PartKind, Project, ProjectDocument, ProjectParameter, Simulation, SimulationMode,
+    Study, TemplateTopology, ThermalSetup, UnitSystem,
 };
 
 /// Largest number of edits of one [`apply_edits`] call (count).
@@ -150,13 +151,17 @@ impl std::fmt::Display for AppliedEdit {
             v.as_ref()
                 .map_or_else(|| "–".to_string(), |v| v.display(self.unit))
         };
-        write!(
-            f,
-            "{}: {} → {}",
-            self.parameter,
-            show(&self.old),
-            show(&self.new)
-        )
+        let (mut old, mut new) = (show(&self.old), show(&self.new));
+        if old == new && self.old != self.new {
+            // The difference is below the digits of the short form.
+            let exact = |v: &Option<EditValue>, short: String| match v {
+                Some(EditValue::Number(x)) => format!("{x} {}", self.unit),
+                _ => short,
+            };
+            old = exact(&self.old, old);
+            new = exact(&self.new, new);
+        }
+        write!(f, "{}: {old} → {new}", self.parameter)
     }
 }
 
@@ -166,7 +171,9 @@ pub struct EditOutcome {
     /// The changed project.
     pub document: ProjectDocument,
     /// Every value that differs from before, in the order of [`editable_parameters`]; empty if
-    /// the project already had the wanted values.
+    /// the project already had the wanted values. A new library part for a device whose
+    /// junction-to-case resistance was given in the project ends with `r_th_jc` (K/W) of that
+    /// device going to "not set": from then on the part's own Z_th,jc counts.
     pub changes: Vec<AppliedEdit>,
 }
 
@@ -230,9 +237,18 @@ const NON_NEGATIVE: Range = Range {
     ..ANY
 };
 const POSITIVE: Range = Range { min: 0.0, ..ANY };
+/// Up to 1000 °C: above every semiconductor junction and coolant, so more is a typing error.
 const TEMPERATURE: Range = Range {
     min: ABSOLUTE_ZERO_C,
+    max: 1000.0,
+    max_inclusive: true,
     ..ANY
+};
+/// Air gap of a core in m: up to 0.1 m, so that `gap 1` (meant in mm) is refused.
+const AIR_GAP: Range = Range {
+    max: 0.1,
+    max_inclusive: true,
+    ..NON_NEGATIVE
 };
 
 impl Range {
@@ -424,7 +440,7 @@ fn template_atoms(project: &Project, t: TemplateTopology, out: &mut Vec<Atom>) {
             let p = ProjectParameter::AirGap;
             out.push(Atom {
                 alias: Some(p.name()),
-                ..Atom::number("gap", "m", NON_NEGATIVE, Some(d.gap), Target::Parameter(p))
+                ..Atom::number("gap", "m", AIR_GAP, Some(d.gap), Target::Parameter(p))
             });
         }
     }
@@ -716,7 +732,9 @@ pub fn changed_parameters(before: &Project, after: &Project) -> Vec<AppliedEdit>
     if a.len() != b.len() || a.iter().zip(&b).any(|(x, y)| x.key != y.key) {
         return Vec::new();
     }
-    changes(&a, &b)
+    let mut out = changes(&a, &b);
+    out.extend(junction_case_changes(before, after));
+    out
 }
 
 /// Applies `edits` to a copy of `document`. `library` is the user's component library: a part
@@ -774,7 +792,17 @@ pub fn apply_edits(
         let _ = doc.refresh_template_schematic();
     }
     doc.validate()?;
-    let changes = changes(&before, &atoms(&doc.project));
+    check_symbols(
+        &document.project,
+        &doc.project,
+        before
+            .iter()
+            .zip(&seen)
+            .filter(|(_, s)| **s)
+            .map(|(a, _)| a),
+    )?;
+    let mut changes = changes(&before, &atoms(&doc.project));
+    changes.extend(junction_case_changes(&document.project, &doc.project));
     Ok(EditOutcome {
         document: doc,
         changes,
@@ -815,6 +843,85 @@ fn changes(before: &[Atom], after: &[Atom]) -> Vec<AppliedEdit> {
         }
     }
     out
+}
+
+/// Refuses a value of an own circuit that the solver would refuse (`R1.r = -5`): an error at an
+/// `edited` symbol that was not there before. Faults of other symbols are not of this edit.
+fn check_symbols<'a>(
+    before: &Project,
+    after: &Project,
+    edited: impl Iterator<Item = &'a Atom>,
+) -> Result<(), IoError> {
+    let (Study::Circuit { schematic: old, .. }, Study::Circuit { schematic: new, .. }) =
+        (&before.study, &after.study)
+    else {
+        return Ok(());
+    };
+    let symbols: Vec<usize> = edited
+        .filter_map(|a| match a.target {
+            Target::Symbol(i, _) => Some(i),
+            _ => None,
+        })
+        .collect();
+    if symbols.is_empty() {
+        return Ok(());
+    }
+    let known = old.validate();
+    let fault = new.validate().into_iter().find(|d| {
+        d.severity == Severity::Error
+            && d.symbol.is_some_and(|i| symbols.contains(&i))
+            && !known.contains(d)
+    });
+    fault.map_or(Ok(()), |d| Err(IoError::Invalid(d.message)))
+}
+
+/// The devices whose junction-to-case resistance was given in the project before and is not any
+/// more, because they got another library part ([`use_part`]): R_th,jc in K/W before, `None`
+/// after. One entry `r_th_jc` if that holds for all devices with the same value.
+fn junction_case_changes(before: &Project, after: &Project) -> Vec<AppliedEdit> {
+    fn given(p: &Project) -> Vec<(&str, Option<f64>)> {
+        let r = |jc: &Option<JunctionCase>| {
+            jc.as_ref().map(|jc| match jc {
+                JunctionCase::Foster(f) => f.r_th(),
+                JunctionCase::Cauer(c) => c.r_th(),
+            })
+        };
+        match &p.thermal {
+            ThermalSetup::PerDevice { devices, .. } => devices
+                .iter()
+                .map(|d| (d.part.as_str(), r(&d.junction_case)))
+                .collect(),
+            ThermalSetup::SharedHeatsink { devices, .. } => devices
+                .iter()
+                .map(|d| (d.part.as_str(), r(&d.junction_case)))
+                .collect(),
+        }
+    }
+    let entry = |parameter: String, old: Option<f64>, new: Option<f64>| AppliedEdit {
+        parameter,
+        symbol: "R_th,jc".into(),
+        unit: "K/W",
+        old: old.map(EditValue::Number),
+        new: new.map(EditValue::Number),
+    };
+    let (a, b) = (given(before), given(after));
+    let changed: Vec<_> = a
+        .iter()
+        .zip(&b)
+        .filter(|(x, y)| x.0 == y.0 && x.1 != y.1)
+        .map(|(x, y)| (x.0, x.1, y.1))
+        .collect();
+    match changed.first() {
+        Some(&(_, old, new))
+            if changed.len() == a.len() && changed.iter().all(|c| (c.1, c.2) == (old, new)) =>
+        {
+            vec![entry("r_th_jc".into(), old, new)]
+        }
+        _ => changed
+            .into_iter()
+            .map(|(part, old, new)| entry(format!("r_th_jc.{part}"), old, new))
+            .collect(),
+    }
 }
 
 /// Writes `value` to the place of `atom`.
@@ -919,7 +1026,9 @@ fn set_text(
 }
 
 /// Gives placement `id` the library part `library_id`, embedding a record of `library`. The
-/// device class stays if the part fits it, else it becomes the first of `kinds` that fits.
+/// device class stays if the part fits it, else it becomes the first of `kinds` that fits. A
+/// junction-to-case model given in the project belonged to the part before, so another part
+/// removes it and the library's own Z_th,jc counts.
 fn use_part(
     doc: &mut ProjectDocument,
     id: &str,
@@ -960,7 +1069,22 @@ fn use_part(
                 }
             ))
         })?;
+    let other = part.library_id != library_id;
     part.library_id = library_id.into();
     part.kind = kind;
+    if other {
+        match &mut doc.project.thermal {
+            ThermalSetup::PerDevice { devices, .. } => {
+                for d in devices.iter_mut().filter(|d| d.part == id) {
+                    d.junction_case = None;
+                }
+            }
+            ThermalSetup::SharedHeatsink { devices, .. } => {
+                for d in devices.iter_mut().filter(|d| d.part == id) {
+                    d.junction_case = None;
+                }
+            }
+        }
+    }
     Ok(())
 }

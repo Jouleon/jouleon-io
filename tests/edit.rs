@@ -263,6 +263,53 @@ fn a_part_must_fit_its_position() {
     assert!(e.contains("no part \"IRF0000\""), "{e}");
 }
 
+/// Another part brings its own junction-to-case resistance: T_j - T_sink = P·(R_th,jc + R_th,cs)
+/// with the library's sum of the new part (0.3 K/W), not the value given for the old one.
+#[test]
+fn another_part_brings_its_own_junction_resistance() {
+    let r_jc = |id: &str| -> f64 {
+        let igbts = jouleon_library::builtin_igbts();
+        let r = igbts.iter().find(|r| r.id == id).unwrap();
+        r.igbt.z_th_jc.elements.iter().map(|e| e.r).sum()
+    };
+    let new_part = "example-igbt-1200v-100a";
+    let stored =
+        ProjectDocument::from_json(include_str!("data/v3_b6_shared_heatsink.jouleon")).unwrap();
+    for doc in [document(TemplateTopology::B6), stored.clone()] {
+        let (new, _) = apply(&doc, &[("igbts", text(new_part))]).unwrap();
+        let r = jouleon_io::evaluate(&new.project).unwrap();
+        let d = r.devices.iter().find(|d| d.part == "igbt_a_upper").unwrap();
+        let expected = d.total() * (r_jc(new_part) + 0.05);
+        let rise = d.t_j - r.t_sink.unwrap();
+        assert!(
+            (rise - expected).abs() < 1e-6 * expected,
+            "{rise} {expected}"
+        );
+    }
+    // The stored project gave 0.2 K/W for every IGBT: that is gone, and the changes say so. The
+    // diodes keep theirs.
+    let (new, changes) = apply(&stored, &[("igbts", text(new_part))]).unwrap();
+    let gone: Vec<_> = changes.iter().filter(|c| c.symbol == "R_th,jc").collect();
+    assert_eq!(gone.len(), 6);
+    assert_eq!(gone[0].to_string(), "r_th_jc.igbt_a_upper: 0.2 K/W → –");
+    let ThermalSetup::SharedHeatsink { devices, .. } = &new.project.thermal else {
+        panic!("shared heat sink");
+    };
+    for d in devices {
+        assert_eq!(
+            d.junction_case.is_none(),
+            d.part.starts_with("igbt"),
+            "{}",
+            d.part
+        );
+    }
+    let undo = changed_parameters(&new.project, &stored.project);
+    assert_eq!(undo.iter().filter(|c| c.symbol == "R_th,jc").count(), 6);
+    // The same part again is no change.
+    let same = [("igbts", text("example-igbt-1200v"))];
+    assert_eq!(apply(&stored, &same).unwrap(), (stored, vec![]));
+}
+
 /// A part of the user's library is embedded, so that the file stays self-contained.
 #[test]
 fn a_part_of_the_user_library_is_embedded() {
@@ -288,6 +335,49 @@ fn an_own_circuit_changes_by_symbol() {
     assert_eq!((c[0].unit, c[0].new.clone()), ("Ω", Some(num(0.75))));
     // The bare symbol name means its first parameter.
     assert_eq!(apply(&doc, &[(symbol, num(0.75))]).unwrap().0, a);
+}
+
+/// The solver's rules for a symbol value hold when it is written, not only at the calculation.
+#[test]
+fn a_symbol_value_the_solver_refuses_is_refused() {
+    let doc = circuit();
+    let key = |end: &str| {
+        editable_parameters(&doc.project)
+            .into_iter()
+            .find(|p| p.key.ends_with(end))
+            .unwrap()
+            .key
+    };
+    for (end, x) in [(".r", -5.0), (".r", 0.0), (".c", -1e-6)] {
+        let e = apply(&doc, &[(&key(end), num(x))]).unwrap_err();
+        assert!(e.contains(&key(end)) && e.contains("> 0"), "{e}");
+    }
+    let e = apply(&doc, &[("t_j", num(1e9))]).unwrap_err();
+    assert!(e.contains("at most 1000 °C"), "{e}");
+    // A bad value that is already there does not block the others, and can be repaired.
+    let mut bad = doc.clone();
+    let Study::Circuit { schematic, .. } = &mut bad.project.study else {
+        panic!("own circuit");
+    };
+    let (r, c) = (key(".r"), key(".c"));
+    let name = r.trim_end_matches(".r");
+    let s = schematic.symbols.iter_mut().find(|s| s.name == name);
+    jouleon_io::schematic::set_symbol_parameter(s.unwrap(), "r", -1.0).unwrap();
+    assert!(apply(&bad, &[(&c, num(1e-6))]).is_ok());
+    assert!(apply(&bad, &[(&r, num(1.0))]).is_ok());
+}
+
+/// A change below the four digits of the short form is still visible.
+#[test]
+fn a_small_change_is_shown() {
+    let doc = document(TemplateTopology::Buck);
+    let shown = |k: &str, x: f64| apply(&doc, &[(k, num(x))]).unwrap().1[0].to_string();
+    assert_eq!(shown("f_sw", 200_004.0), "f_sw: 200000 Hz → 200004 Hz");
+    assert_eq!(shown("f_sw", 4e5), "f_sw: 200 kHz → 400 kHz");
+    assert_eq!(
+        shown("r_case_ambient", 0.0004),
+        "r_case_ambient: 2 K/W → 0.0004 K/W"
+    );
 }
 
 #[test]

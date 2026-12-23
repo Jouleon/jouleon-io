@@ -4,6 +4,19 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.2] - 2026-12-23
+
+### Fixed
+
+- A new B6 uses the junction-to-case resistance of its library parts. Before, it stored the values
+  0.2 and 0.35 K/W, which stayed when another part was chosen and gave a wrong junction temperature.
+- `apply_edits`: another library part removes the junction-to-case model that the project gave for
+  the part before, and the changes list it as `r_th_jc` (K/W).
+- `apply_edits` refuses a value of an own circuit that the solver would refuse (`R1.r = -5`),
+  temperatures above 1000 °C and an air gap above 0.1 m.
+- A changed value is shown with all digits when old and new look the same in the short form, and
+  small thermal resistances keep four digits (`0.0004 K/W`, not `0 K/W`).
+
 ## [3.2.1] - 2026-12-23
 
 ### Fixed

@@ -190,14 +190,23 @@ fn every_template_default_project_evaluates_in_mode_1() {
     }
 }
 
-/// The default B6 is the stored example project: same parts, cooling and operating point.
+/// The default B6 is the stored example project: same parts, cooling and operating point. Only
+/// the junction-to-case resistances of the stored file (0.2 and 0.35 K/W) are not taken over:
+/// they would stay when the user picks another part, so the library's values count.
 #[test]
 fn the_default_b6_is_the_stored_shared_heatsink_project() {
     let stored =
         ProjectDocument::from_json(include_str!("data/v3_b6_shared_heatsink.jouleon")).unwrap();
     let p = template_default_project(TemplateTopology::B6);
     assert_eq!(p.parts, stored.project.parts);
-    assert_eq!(p.thermal, stored.project.thermal);
+    let mut thermal = stored.project.thermal;
+    let jouleon_io::ThermalSetup::SharedHeatsink { devices, .. } = &mut thermal else {
+        panic!("shared heat sink");
+    };
+    for d in devices {
+        assert!(d.junction_case.take().is_some());
+    }
+    assert_eq!(p.thermal, thermal);
     assert_eq!(p.study, stored.project.study);
 }
 
