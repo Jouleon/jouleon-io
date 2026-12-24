@@ -159,6 +159,58 @@ fn drawn_diodes_stay_as_drawn() {
     let v = look_closer(&c, &run, &s, &mut |_| Control::Continue).unwrap();
     assert_eq!(v.devices[1].v_gs_peak, None);
     assert!(v.notes.iter().any(|n| n.contains("stray inductance")));
+    let of_diode = |n: &String| n.starts_with("D1: a drawn diode has no capacitance");
+    assert!(v.notes.iter().any(of_diode), "{:?}", v.notes);
+}
+
+/// An extra dead time delays the turn-on: the window moves its end with it.
+#[test]
+fn a_long_dead_time_stays_in_the_window() {
+    let (c, run) = boost(0.0);
+    let heat = |t_dead: f64| {
+        let s = DetailSettings {
+            t_dead,
+            ..settings(10e-6)
+        };
+        let v = look_closer(&c, &run, &s, &mut |_| Control::Continue).unwrap();
+        assert!(v.notes.is_empty(), "{:?}", v.notes);
+        assert!((v.window.t_stop - (10.4e-6 + t_dead)).abs() < 1e-15);
+        v.devices[0].heat
+    };
+    // The turn-on of Q1 is the same edge, 0.5 µs later.
+    let (short, long) = (heat(100e-9), heat(600e-9));
+    assert!((long / short - 1.0).abs() < 0.05, "{short} J, {long} J");
+}
+
+/// A switch that holds a negative voltage in the ideal run would be a conducting body diode.
+#[test]
+fn a_switch_that_blocks_in_reverse_has_a_note() {
+    let dc = |value| Waveform::Dc { value };
+    let look = |v_out: f64| {
+        let mut c = Circuit::new();
+        let (a, b, d) = (c.add_node("a"), c.add_node("b"), c.add_node("d"));
+        c.voltage_source("V1", a, GND, dc(100.0))
+            .switch("S1", a, b, 0.04, 1e6, Pwm::new(100e3, 0.5))
+            .resistor("R1", b, GND, 10.0)
+            .voltage_source("V2", d, GND, dc(v_out))
+            .switch("S2", d, b, 0.04, 1e6, Pwm::new(100e3, 0.5).complement());
+        let run = c
+            .switching_transient(&SwitchingOptions::new(20e-6, 0.1e-6), None)
+            .unwrap();
+        let s = DetailSettings {
+            t_dead: 50e-9,
+            ..settings(10e-6)
+        };
+        look_closer(&c, &run, &s, &mut |_| Control::Continue)
+            .unwrap()
+            .notes
+    };
+    // S1 on: 100 V at b, S2 holds 50 V − 100 V.
+    let notes = look(50.0);
+    assert!(notes
+        .iter()
+        .any(|n| n.starts_with("S2: blocks a negative voltage")));
+    assert!(!look(150.0).iter().any(|n| n.starts_with("S2: blocks")));
 }
 
 #[test]
@@ -233,6 +285,23 @@ fn double_pulse_from_records() {
     assert_eq!(
         serde_json::from_str::<DoublePulseSetup>(&text).unwrap(),
         setup
+    );
+    assert!(setup.notes(&r).unwrap().is_empty());
+    // A long loop: overvoltage of both and a gate that is lifted above the threshold.
+    let long = DoublePulseSetup {
+        l_loop: 100e-9,
+        ..setup.clone()
+    };
+    let r = long.run().unwrap();
+    let notes = long.notes(&r).unwrap();
+    let v_gs = r.freewheel_v_gs_peak.unwrap();
+    assert!(v_gs > 5.0, "{v_gs} V");
+    assert!(notes
+        .iter()
+        .any(|n| n.starts_with("other MOSFET: the peak voltage")));
+    assert!(
+        notes.iter().any(|n| n.ends_with("parasitic turn-on")),
+        "{notes:?}"
     );
     let bad = DoublePulseSetup {
         l_loop: 0.0,

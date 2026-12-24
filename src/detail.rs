@@ -12,7 +12,7 @@ use jouleon_core::circuit::detailed::{
     DetailWindow, DetailedResult, DiodeModel, DoublePulse, DoublePulseResult, Freewheel, GateDrive,
     Package, WindowDevice, WindowDeviceKind,
 };
-use jouleon_core::circuit::{Circuit, Control, ElementKind, Progress, SwitchingResult};
+use jouleon_core::circuit::{Circuit, Control, ElementKind, NodeId, Progress, SwitchingResult};
 use jouleon_core::{Error, Result};
 use jouleon_library::DetailedMosfet;
 use serde::{Deserialize, Serialize};
@@ -26,8 +26,16 @@ const DIODE_R_MIN: f64 = 1e-3;
 /// Edges closer than this in s happen at one instant of the ideal run.
 const SAME_INSTANT: f64 = 1e-12;
 
+/// Negative voltage in V that a switch may hold in the ideal run without a note: more than the
+/// forward voltage of any body diode.
+const REVERSE_LIMIT: f64 = 6.0;
+
 /// First window of a double-pulse edge in s; it grows until the edge finishes.
 const FIRST_WINDOW: f64 = 400e-9;
+
+fn above_rating(name: &str, peak: f64, max: f64) -> String {
+    format!("{name}: the peak voltage of {peak:.0} V is above the rating of {max:.0} V")
+}
 
 fn bad(m: String) -> Error {
     Error::InvalidParameter(m)
@@ -105,7 +113,7 @@ pub struct DetailSettings {
     /// voltages to their own.
     #[serde(default = "default_before")]
     pub t_before: f64,
-    /// Window after the edge in s (> 0).
+    /// Window after the edge in s (> 0), counted from the end of `t_dead`.
     #[serde(default = "default_after")]
     pub t_after: f64,
     /// Extra delay of every turn-on in s (≥ 0). A bridge drawn without dead time needs one: real
@@ -116,8 +124,8 @@ pub struct DetailSettings {
     #[serde(default = "default_t_j")]
     pub t_j: f64,
     /// Stray inductance of the circuit in the drain lead of every MOSFET in H (≥ 0), added to its
-    /// package. The commutation loop of a half bridge goes through two MOSFETs: enter half of
-    /// its inductance. It is entered here and not drawn, because an ideal switch that interrupts
+    /// package. Enter half of the commutation loop of a half bridge with two MOSFETs, all of it
+    /// for a MOSFET with a drawn diode, which gets none. It is entered here and not drawn, because an ideal switch that interrupts
     /// the current of an inductor gives a voltage without a limit in the ideal run.
     #[serde(default)]
     pub l_stray: f64,
@@ -137,9 +145,11 @@ pub struct DeviceFigures {
     pub element: String,
     /// Heat in the chip over the window in J.
     pub heat: f64,
-    /// Largest drain-source (diode: reverse) voltage in V.
+    /// Largest drain-source (diode: reverse) voltage in V; the signed maximum, below 0 for a
+    /// device that conducts in reverse over the whole window.
     pub v_ds_peak: f64,
-    /// Largest drain current in A (diode: against its forward direction).
+    /// Largest drain current in A (diode: against its forward direction); the signed maximum as
+    /// in `v_ds_peak`.
     pub i_d_peak: f64,
     /// Largest gate-source voltage in V; `None` for a diode.
     pub v_gs_peak: Option<f64>,
@@ -257,10 +267,32 @@ pub fn detail_window(
     }
     Ok(DetailWindow {
         t_start: (s.t_edge - s.t_before).max(first),
-        t_stop: (s.t_edge + s.t_after).min(last),
+        // Every turn-on comes later by t_dead.
+        t_stop: (s.t_edge + s.t_dead + s.t_after).min(last),
         t_dead: s.t_dead,
         devices,
     })
+}
+
+/// Switches that are off and hold a negative voltage somewhere in the window of the ideal run.
+fn blocks_in_reverse<'a>(
+    c: &'a Circuit,
+    run: &SwitchingResult,
+    w: &DetailWindow,
+) -> impl Iterator<Item = &'a str> {
+    let v = |n: NodeId, k: usize| n.0.checked_sub(1).map_or(0.0, |j| run.node_voltages[j][k]);
+    let inside: Vec<_> = (0..run.times.len())
+        .filter(|&k| run.times[k] >= w.t_start && run.times[k] <= w.t_stop)
+        .collect();
+    let blocks = move |j: usize| {
+        let e = &c.elements[j];
+        matches!(e.kind, ElementKind::Switch { .. })
+            && inside
+                .iter()
+                .any(|&k| !run.on_states[j][k] && v(e.a, k) - v(e.b, k) < -REVERSE_LIMIT)
+    };
+    let blocking: Vec<_> = (0..c.elements.len()).filter(|&j| blocks(j)).collect();
+    blocking.into_iter().map(|j| c.elements[j].name.as_str())
 }
 
 /// Calculates the window of `s` with the real devices. `observer` gets the progress and may stop
@@ -296,10 +328,7 @@ pub fn look_closer(
             v_ds_max,
         };
         if let Some(max) = f.v_ds_max.filter(|m| f.v_ds_peak > *m) {
-            notes.push(format!(
-                "{}: the peak voltage of {:.0} V is above the rating of {max:.0} V",
-                f.element, f.v_ds_peak
-            ));
+            notes.push(above_rating(&f.element, f.v_ds_peak, max));
         }
         devices.push(f);
     }
@@ -319,6 +348,31 @@ pub fn look_closer(
                 b.element, a.element
             ));
         }
+    }
+    if window.t_stop < s.t_edge + s.t_dead + s.t_after {
+        notes.push(format!(
+            "the run ends {:.3e} s after the edge: the window is shorter than asked for",
+            window.t_stop - s.t_edge
+        ));
+    }
+    let ideal: Vec<_> = window
+        .devices
+        .iter()
+        .filter(|d| matches!(d.kind, WindowDeviceKind::Diode(_)))
+        .map(|d| d.element.as_str())
+        .collect();
+    if !ideal.is_empty() {
+        notes.push(format!(
+            "{}: a drawn diode has no capacitance and no reverse recovery here; a real one makes \
+             the turn-on loss larger",
+            ideal.join(", ")
+        ));
+    }
+    for name in blocks_in_reverse(c, run, &window) {
+        notes.push(format!(
+            "{name}: blocks a negative voltage in the ideal run; a real MOSFET conducts in reverse \
+             there"
+        ));
     }
     let drawn = c
         .elements
@@ -398,5 +452,30 @@ impl DoublePulseSetup {
     /// Runs the test; the window grows until both edges finish ([`DoublePulse::run_to_end`]).
     pub fn run(&self) -> Result<DoublePulseResult> {
         self.test()?.run_to_end()
+    }
+
+    /// What to know about the result `r` of [`Self::run`]: a voltage above the rating, a
+    /// parasitic turn-on.
+    ///
+    /// Errors: invalid datasheet values.
+    pub fn notes(&self, r: &DoublePulseResult) -> Result<Vec<String>> {
+        let other = self.freewheel.as_ref().unwrap_or(&self.device);
+        let mut notes = Vec::new();
+        for (name, peak, max) in [
+            ("tested MOSFET", r.off.v_ds_peak, self.device.v_ds_max),
+            ("other MOSFET", r.freewheel_v_peak, other.v_ds_max),
+        ] {
+            if peak > max {
+                notes.push(above_rating(name, peak, max));
+            }
+        }
+        let v_th = other.model()?.threshold_voltage(self.v_bus, self.t_j);
+        if let Some(v_gs) = r.freewheel_v_gs_peak.filter(|v| *v > v_th) {
+            notes.push(format!(
+                "other MOSFET: its gate voltage rises to {v_gs:.1} V at the turn-on, above the \
+                 threshold voltage of {v_th:.1} V: parasitic turn-on"
+            ));
+        }
+        Ok(notes)
     }
 }
