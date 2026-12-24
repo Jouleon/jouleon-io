@@ -367,3 +367,37 @@ fn sizes_are_limited() {
         "more than 500 constants",
     );
 }
+
+/// The chain as the branch of a thermal model, next to an empty element at the other place.
+#[test]
+fn thermal_model_with_a_branch() {
+    let start = XML.find("<ThermalChain").unwrap();
+    let end = XML.find("</ThermalChain>").unwrap();
+    let branch = XML[start..end].replace("ThermalChain", "Branch");
+    let xml = format!(
+        "{}<ThermalChain type=\"Cauer\">{}",
+        &XML[..start],
+        &XML[end..]
+    )
+    .replace(
+        "<Comment>",
+        &format!("<ThermalModel>{branch}</Branch></ThermalModel><Comment>"),
+    );
+    let m = PlecsModel::parse(&xml).unwrap();
+    assert_eq!(m.z_th_jc, model().z_th_jc);
+    let lower = xml.replace("type=\"Cauer\"", "type=\"cauer\"");
+    assert_eq!(PlecsModel::parse(&lower).unwrap().z_th_jc, m.z_th_jc);
+    error(
+        PlecsModel::parse(&xml.replace("type=\"Cauer\"", "type=\"Pi\"")),
+        "unknown type",
+    );
+}
+
+#[test]
+fn empty_thermal_chain_is_no_thermal_chain() {
+    let xml = XML.replace("<RCElement", "<Other");
+    let m = PlecsModel::parse(&xml).unwrap();
+    assert!(m.z_th_jc.is_none());
+    let c = at(50.0, 800.0, 25.0, &[]);
+    error(m.mosfet_record(&c, &input()), "no thermal chain");
+}

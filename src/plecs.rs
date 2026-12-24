@@ -13,7 +13,9 @@
 //! - `CustomTables`: `Table1D`, `Table2D`, `Table3D` for the function `lookup`;
 //! - `SemiconductorData`: `TurnOnLoss`, `TurnOffLoss` (J), `ConductionLoss` with
 //!   `gate="on"`, `"off"` or without a gate (V), each `Table only`, `Table and formula` or
-//!   `Formula only`; `ThermalChain` (`Cauer`: R, C; `Foster`: R with C or Tau);
+//!   `Formula only`;
+//! - the thermal chain junction to case: `ThermalModel/Branch` of the package, or `ThermalChain`
+//!   of the `SemiconductorData` (`Cauer`: R, C; `Foster`: R with Tau or C);
 //! - `Comment`.
 //!
 //! Formulas have numbers, `+ - * / ^`, parentheses, the variables `i` (A), `v` (V), `T` (°C),
@@ -244,7 +246,7 @@ pub struct PlecsModel {
     pub t_j_max: Option<f64>,
     /// Lines of the comment, without empty ones.
     pub comment: Vec<String>,
-    /// Thermal model junction to case (R in K/W, τ in s).
+    /// Thermal model junction to case (R in K/W, τ in s); `None` without elements in the file.
     pub z_th_jc: Option<Foster>,
     constants: BTreeMap<String, f64>,
     tables: BTreeMap<String, Table>,
@@ -466,7 +468,13 @@ impl PlecsModel {
                 _ => m.gate_on = Some(law("conduction loss")?),
             }
         }
-        m.z_th_jc = child(data, "ThermalChain").map(thermal_chain).transpose()?;
+        let branches = |n| children(n, "ThermalModel").flat_map(|m| children(m, "Branch"));
+        m.z_th_jc = branches(package)
+            .chain(branches(data))
+            .chain(children(data, "ThermalChain"))
+            .find(|n| child(*n, "RCElement").is_some())
+            .map(thermal_chain)
+            .transpose()?;
         m.comment = child(package, "Comment")
             .map(|c| {
                 children(c, "Line")
@@ -809,7 +817,14 @@ fn thermal_chain(n: Node) -> Result<Foster> {
         pairs.push((r, get(["C", "c"])?, get(["Tau", "tau"])?));
     }
     let no_c = || bad(format!("{what}: an element without C"));
-    if n.attribute("type") == Some("Foster") {
+    // Without a type the elements tell: only a Foster chain has time constants.
+    let foster = match n.attribute("type").map(str::to_ascii_lowercase).as_deref() {
+        Some("foster") => true,
+        Some("cauer") => false,
+        None => pairs.iter().all(|(_, _, tau)| tau.is_some()),
+        Some(t) => return Err(bad(format!("{what}: unknown type \"{}\"", clip(t)))),
+    };
+    if foster {
         let elements = pairs
             .into_iter()
             .map(|(r, c, tau)| {
