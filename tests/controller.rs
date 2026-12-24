@@ -7,15 +7,16 @@
 //! duty cycle at rest is V_ref / V_in.
 
 use jouleon_core::circuit::{
-    Circuit, Control, ControlLoop, ControlSample, ControlSignal, DutyOutput, NodeId, Pwm,
-    SwitchingOptions, Waveform,
+    Circuit, Control, ControlLaw, ControlLoop, ControlPlant, ControlSample, ControlSignal,
+    DesignTarget, DutyOutput, NodeId, PlantKind, Pwm, SwitchingOptions, Waveform,
 };
 use jouleon_io::schematic::Schematic;
 use jouleon_io::{
-    apply_edits, controller_gates, controller_signals, editable_parameters, new_circuit_project,
-    new_controller, simulate_controlled, simulate_schematic, CircuitAnalysis, CircuitAnalysisMode,
-    CircuitController, CircuitRun, CircuitRunError, ControllerError, ControllerOutput,
-    ControllerParameter, ControllerTemplate, Edit, EditValue, ProjectDocument, Study,
+    apply_edits, controller_gates, controller_signals, controller_steps, editable_parameters,
+    new_circuit_project, new_controller, simulate_controlled, simulate_schematic, CircuitAnalysis,
+    CircuitAnalysisMode, CircuitController, CircuitRun, CircuitRunError, ControllerError,
+    ControllerOutput, ControllerParameter, ControllerTemplate, Edit, EditValue, ProjectDocument,
+    Study,
 };
 use jouleon_library::Library;
 
@@ -188,6 +189,131 @@ fn an_integral_part_holds_the_set_point_through_a_load_step() {
             assert!((d[k] - expected).abs() < 1.5e-3, "d[{k}] = {}", d[k]);
         }
     }
+}
+
+/// The steps of the circuit are found (the start and the load switch at 2 ms, not the PWM
+/// switches), and their figures are those of the samples, evaluated here by hand.
+#[test]
+fn steps_and_their_figures() {
+    let s = schematic();
+    let c = new_controller(&s, ControllerTemplate::Pid);
+    let r = run(&s, Some(c.clone()), 3.9e-3)
+        .unwrap()
+        .controller
+        .unwrap();
+    let steps = controller_steps(&s, &c, &r);
+    // Only v_out has a set point (v_ref), i_l has none.
+    assert_eq!(steps.len(), 2);
+    let (start, load) = (&steps[0], &steps[1]);
+    assert_eq!((start.t, start.t_end), (0.0, 2e-3));
+    assert!(start.symbols.is_empty());
+    assert_eq!(load.symbols, ["S3"]);
+    assert_eq!(load.t, 2e-3);
+    assert_eq!(
+        (load.input.as_str(), load.unit.as_str(), load.reference),
+        ("v_out", "V", 12.0)
+    );
+    assert!((load.band - 0.12).abs() < 1e-12);
+    let v = &r.inputs[0].values;
+    let after = &v[400..];
+    let dip = after.iter().copied().fold(f64::INFINITY, f64::min);
+    assert!((load.figures.undershoot - (12.0 - dip)).abs() < 1e-12);
+    let outside = after.iter().rposition(|x| (x - 12.0).abs() > 0.12).unwrap() as f64;
+    let t = load.figures.t_settling.unwrap() * F_SW;
+    assert!(t > outside && t < outside + 1.0, "{t} periods, {outside}");
+    // The start from 0 V falls short by the whole set point.
+    assert_eq!(start.figures.undershoot, 12.0);
+
+    // Without a set point there is nothing to evaluate; other names work by the same rule.
+    let mut other = c.clone();
+    other.parameters[0].name = "v_soll".into();
+    assert!(controller_steps(&s, &other, &r).is_empty());
+    other.parameters[0].name = "v_out_ref".into();
+    assert_eq!(controller_steps(&s, &other, &r), steps);
+}
+
+/// Sources that step count, sources and switches at the speed of the PWM do not.
+#[test]
+fn steps_of_sources() {
+    let g = NodeId::GROUND;
+    let mut c = buck();
+    let (vin, out) = (NodeId(1), NodeId(3));
+    let pulse = |delay: f64, period: f64| Waveform::Pulse {
+        v_low: 0.0,
+        v_high: 1.0,
+        delay,
+        width: 0.5 * period,
+        period,
+    };
+    let step = |t0| Waveform::Step {
+        v0: 0.0,
+        v1: 1.0,
+        t0,
+    };
+    let ramp = |t: f64| Waveform::Pwl {
+        points: vec![(0.0, 0.0), (0.3e-3, 0.0), (0.3e-3 + t, 1.0), (1.0, 1.0)],
+    };
+    c.current_source("I1", out, g, step(0.1e-3))
+        .current_source("I2", out, g, step(0.2e-3))
+        .current_source("I3", vin, g, step(0.2e-3))
+        .current_source("I4", out, g, ramp(1e-9))
+        .current_source("I5", out, g, ramp(0.2e-3))
+        .current_source("I6", out, g, pulse(0.4e-3, 0.4e-3))
+        .current_source("I7", out, g, pulse(0.0, 1.0 / F_SW));
+    let s = Schematic::from_circuit(&c, "steps").unwrap();
+    let c = new_controller(&s, ControllerTemplate::Pid);
+    let r = run(&s, Some(c.clone()), 0.7e-3)
+        .unwrap()
+        .controller
+        .unwrap();
+    let found: Vec<(f64, String)> = controller_steps(&s, &c, &r)
+        .iter()
+        .map(|x| ((x.t * 1e7).round() / 1e4, x.symbols.join("+")))
+        .collect();
+    let expected = [
+        (0.0, ""),
+        (0.1, "I1"),
+        (0.2, "I2+I3"),
+        (0.3, "I4"),
+        (0.4, "I6"),
+        (0.6, "I6"),
+    ];
+    assert_eq!(found, expected.map(|(t, n)| (t, n.to_string())));
+}
+
+/// The design of the core, put into the template, does in the full simulation of the script what
+/// it promises: the dip after the load step from 10 A to 20 A. (The prediction is for small
+/// steps at a fixed load, so the two loads bracket it.)
+#[test]
+fn a_designed_controller_behaves_as_predicted() {
+    let s = schematic();
+    let mut plant = ControlPlant::new(PlantKind::Buck, V_IN, 12.0, 20.0, 4.7e-6, 200e-6, F_SW);
+    plant.r_l = 2e-3;
+    let mut target = DesignTarget::new(&plant);
+    target.i_out_min = 10.0;
+    let d = plant.design(ControlLaw::Pid, &target).unwrap();
+    let mut c = new_controller(&s, ControllerTemplate::Pid);
+    for (name, value) in [
+        ("kp", d.gains.kp),
+        ("ki", d.gains.ki),
+        ("kd", d.gains.kd),
+        ("t_f", d.gains.t_f),
+    ] {
+        set(&mut c, name, value);
+    }
+    let r = run(&s, Some(c.clone()), 3.9e-3)
+        .unwrap()
+        .controller
+        .unwrap();
+    let steps = controller_steps(&s, &c, &r);
+    let dip = steps[1].figures.undershoot / 10.0;
+    let (a, b) = (
+        d.full_load.deviation_per_ampere.unwrap(),
+        d.min_load.deviation_per_ampere.unwrap(),
+    );
+    assert!(dip > 0.93 * a && dip < 1.07 * b, "{dip} V/A, {a} to {b}");
+    assert!(steps[1].figures.t_settling.unwrap() < 0.5e-3);
+    assert!(steps[1].figures.final_ripple < 1e-3);
 }
 
 #[test]

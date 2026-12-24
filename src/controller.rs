@@ -54,7 +54,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use jouleon_core::circuit::{
-    Circuit, Control, ControlTrace, NodeId, Progress, SwitchingOptions, SwitchingResult,
+    step_response, Circuit, Control, ControlTrace, NodeId, Progress, StepFigures, StepWindow,
+    SwitchingOptions, SwitchingResult, Waveform,
 };
 use jouleon_core::circuit::{ControlLoop, ControlSample, ControlSignal, Controller, DutyOutput};
 use rhai::packages::{
@@ -1168,6 +1169,168 @@ pub fn simulate_controlled(
             let script_error = failed.borrow_mut().take();
             script_error.map_or(CircuitRunError::Solver(e), CircuitRunError::Controller)
         })
+}
+
+/// Largest number of steps that [`controller_steps`] evaluates (count).
+const MAX_STEPS: usize = 16;
+
+/// A source or switch that repeats faster than this many sampling periods is part of the
+/// operation of the circuit and not a step (count).
+const SLOW_SAMPLES: f64 = 20.0;
+
+/// Half the width of the band in which a controlled value counts as settled, relative to its set
+/// point (dimensionless).
+const SETTLING_BAND: f64 = 0.01;
+
+/// How a controlled value answered one step in the circuit.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[non_exhaustive]
+pub struct ControllerStep {
+    /// Time of the step in s; 0 is the start of the run.
+    pub t: f64,
+    /// End of the evaluation in s: the next step or the end of the run.
+    pub t_end: f64,
+    /// What stepped: names of the symbols; empty for the start of the run.
+    pub symbols: Vec<String>,
+    /// Name of the controlled input.
+    pub input: String,
+    /// SI unit of the input, of `reference`, `band` and the values in `figures`.
+    pub unit: String,
+    /// Set point.
+    pub reference: f64,
+    /// Half the width of the band for the settling time: 1 % of the set point.
+    pub band: f64,
+    /// Overshoot, undershoot, settling time and remaining error, from the samples of the
+    /// controller.
+    pub figures: StepFigures,
+}
+
+/// Times in s after 0 and before `t_stop` at which the symbol changes the circuit abruptly, up
+/// to [`MAX_STEPS`]; none for a symbol that switches or repeats faster than `slowest` (s).
+fn step_times(data: &SymbolData, slowest: f64, t_stop: f64) -> Vec<f64> {
+    let waveform = |w: &Waveform| match w {
+        Waveform::Step { v0, v1, t0 } if v0 != v1 => vec![*t0],
+        Waveform::Pulse {
+            v_low,
+            v_high,
+            delay,
+            width,
+            period,
+        } if v_low != v_high && *period >= slowest => (0..MAX_STEPS)
+            .flat_map(|k| {
+                let start = delay + k as f64 * period;
+                [start, start + width]
+            })
+            .collect(),
+        // A jump is written as two points that are close together.
+        Waveform::Pwl { points } => points
+            .windows(2)
+            .filter(|w| w[0].1 != w[1].1 && w[1].0 - w[0].0 < 0.05 * slowest)
+            .map(|w| w[0].0)
+            .collect(),
+        _ => Vec::new(),
+    };
+    let mut times = match data {
+        SymbolData::VoltageSource { waveform: w } | SymbolData::CurrentSource { waveform: w } => {
+            waveform(w)
+        }
+        SymbolData::Switch { gate, .. }
+        | SymbolData::Igbt { gate, .. }
+        | SymbolData::Mosfet { gate, .. }
+            if gate.sine.is_none() && gate.period() >= slowest =>
+        {
+            (0..=MAX_STEPS)
+                .flat_map(|k| {
+                    let start = (gate.phase + k as f64 - 1.0) * gate.period();
+                    [start, start + gate.duty * gate.period()]
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    times.retain(|t| *t > 0.0 && *t < t_stop);
+    times.sort_by(f64::total_cmp);
+    times.truncate(MAX_STEPS);
+    times
+}
+
+/// The set point of an input: the parameter `<x>_ref` of the script for an input `<x>` or
+/// `<x>_out`, as in the templates (`v_ref` for `v_out`).
+fn set_point(controller: &CircuitController, input: &str) -> Option<f64> {
+    let named = |n: &str| {
+        let n = format!("{n}_ref");
+        controller
+            .parameters
+            .iter()
+            .find(|p| p.name == n)
+            .map(|p| p.value)
+    };
+    named(input).or_else(|| named(input.strip_suffix("_out")?))
+}
+
+/// Overshoot, undershoot and settling time of the controlled values in a finished run `trace` of
+/// `schematic` with `controller`, after the start and after every step of a source or of a slow
+/// switch that the controller does not set (a load step), at most 16 steps. Only inputs with a set
+/// point count: a parameter `<x>_ref` of the script for the input `<x>` or `<x>_out`
+/// (`v_ref` for `v_out`). The figures are those of [`jouleon_core::circuit::step_response`].
+pub fn controller_steps(
+    schematic: &Schematic,
+    controller: &CircuitController,
+    trace: &ControllerTrace,
+) -> Vec<ControllerStep> {
+    let (Some(first), Some(&last)) = (trace.times.first(), trace.times.last()) else {
+        return Vec::new();
+    };
+    let t_sample = (last - first) / (trace.times.len().max(2) - 1) as f64;
+    let mut steps: Vec<(f64, Vec<String>)> = vec![(0.0, Vec::new())];
+    for s in &schematic.symbols {
+        if controller.outputs.iter().any(|o| o.gates.contains(&s.name)) {
+            continue;
+        }
+        for t in step_times(&s.data, SLOW_SAMPLES * t_sample, last) {
+            // Changes within one sampling period are one step.
+            match steps.iter_mut().find(|x| (x.0 - t).abs() < t_sample) {
+                Some(x) => {
+                    if x.0 > 0.0 && !x.1.contains(&s.name) {
+                        x.1.push(s.name.clone());
+                    }
+                }
+                None => steps.push((t, vec![s.name.clone()])),
+            }
+        }
+    }
+    steps.sort_by(|a, b| a.0.total_cmp(&b.0));
+    steps.truncate(MAX_STEPS + 1);
+    let ends: Vec<f64> = steps.iter().skip(1).map(|s| s.0).chain([last]).collect();
+    let mut out = Vec::new();
+    for input in &trace.inputs {
+        let Some(reference) = set_point(controller, &input.name).filter(|r| *r != 0.0) else {
+            continue;
+        };
+        let band = SETTLING_BAND * reference.abs();
+        for ((t, symbols), &t_end) in steps.iter().zip(&ends) {
+            let window = StepWindow {
+                t_step: *t,
+                t_end: Some(t_end),
+                reference,
+                band,
+            };
+            // Too few samples between two steps: nothing to say about this one.
+            if let Ok(figures) = step_response(&trace.times, &input.values, &window) {
+                out.push(ControllerStep {
+                    t: *t,
+                    t_end,
+                    symbols: symbols.clone(),
+                    input: input.name.clone(),
+                    unit: input.unit.clone(),
+                    reference,
+                    band,
+                    figures,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Keeps `e` for the caller of the simulation and ends the run.

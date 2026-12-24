@@ -86,9 +86,10 @@ pub use circuit_project::{
     SWEEP_T_AMBIENT, SWEEP_T_J,
 };
 pub use controller::{
-    controller_gates, controller_signals, new_controller, simulate_controlled, CircuitController,
-    ControllerError, ControllerInput, ControllerOutput, ControllerParameter, ControllerSeries,
-    ControllerTemplate, ControllerTrace, MAX_CONTROLLER_ENTRIES, MAX_OPERATIONS, MAX_SCRIPT_BYTES,
+    controller_gates, controller_signals, controller_steps, new_controller, simulate_controlled,
+    CircuitController, ControllerError, ControllerInput, ControllerOutput, ControllerParameter,
+    ControllerSeries, ControllerStep, ControllerTemplate, ControllerTrace, MAX_CONTROLLER_ENTRIES,
+    MAX_OPERATIONS, MAX_SCRIPT_BYTES,
 };
 pub use document::{
     resolve_component, validate_components, ComponentOrigin, ProjectDocument, ResolvedComponent,
