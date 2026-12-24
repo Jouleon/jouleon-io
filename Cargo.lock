@@ -1559,7 +1559,7 @@ dependencies = [
 
 [[package]]
 name = "jouleon-io"
-version = "4.3.0"
+version = "4.3.1"
 dependencies = [
  "jouleon-core",
  "jouleon-fem2d",
@@ -1573,8 +1573,8 @@ dependencies = [
 
 [[package]]
 name = "jouleon-library"
-version = "3.2.0"
-source = "git+https://github.com/jouleon/jouleon-library?tag=v3.2.0#346a1f6b450f0327e79b6c6eafb452f812cfcf07"
+version = "3.3.0"
+source = "git+https://github.com/jouleon/jouleon-library?tag=v3.3.0#4b658cfb3fd3d1fd0109e0bbd5aa3b71a3ef16ba"
 dependencies = [
  "jouleon-core",
  "pdf-extract",
@@ -1584,7 +1584,7 @@ dependencies = [
 
 [[package]]
 name = "jouleon-surrogate"
-version = "4.3.0"
+version = "4.3.1"
 dependencies = [
  "burn",
  "jouleon-core",
