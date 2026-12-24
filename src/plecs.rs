@@ -47,6 +47,22 @@ pub const MAX_PLECS_BYTES: usize = 2 << 20;
 /// Deepest nesting of a formula (count).
 const MAX_FORMULA_DEPTH: usize = 64;
 
+/// Longest formula in bytes (the files of the manufacturers have some 100).
+const MAX_FORMULA_BYTES: usize = 4_000;
+
+/// Largest number of points of one table (count; the files of the manufacturers have some 1000).
+const MAX_TABLE_POINTS: usize = 20_000;
+
+/// Largest number of elements of the thermal chain (count; usual are 4 to 13). The conversion to
+/// the Foster form is an eigenvalue problem of this size.
+const MAX_CHAIN: usize = 50;
+
+/// Largest number of constants, variables or custom tables (count each).
+const MAX_NAMES: usize = 500;
+
+/// Number of currents that [`PlecsModel::default_conditions`] tries (count).
+const MAX_TRIALS: usize = 100;
+
 /// Junction temperature of R_DS(on) in the record in °C.
 const T_REF: f64 = 25.0;
 
@@ -141,7 +157,11 @@ impl Table {
                 return Err(bad(format!("{what}: every axis needs increasing values")));
             }
         }
-        let n: usize = axes.iter().map(Vec::len).product();
+        let n = axes
+            .iter()
+            .try_fold(1usize, |n, a| n.checked_mul(a.len()))
+            .filter(|&n| n <= MAX_TABLE_POINTS)
+            .ok_or_else(|| bad(format!("{what}: more than {MAX_TABLE_POINTS} points")))?;
         if values.len() != n {
             return Err(bad(format!(
                 "{what}: {} values for a grid of {n} points",
@@ -198,16 +218,17 @@ impl Table {
 }
 
 /// A loss or voltage drop: table, formula, or a formula of the table value.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 struct Law {
     what: &'static str,
     /// Axes: current, (voltage,) junction temperature.
     table: Option<Table>,
-    formula: Option<String>,
+    /// The formula, or why it cannot be read: that is an error only where the law is used.
+    formula: Option<std::result::Result<Formula, String>>,
 }
 
 /// Thermal description of one device in the PLECS format.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct PlecsModel {
     /// Part number as in the file.
     pub part_number: String,
@@ -332,10 +353,7 @@ impl Law {
         } else {
             None
         };
-        let formula = with_formula.then(|| text(n, "Formula"));
-        if formula.as_deref() == Some("") {
-            return Err(bad(format!("{what}: the formula is missing")));
-        }
+        let formula = with_formula.then(|| Formula::parse(&text(n, "Formula")));
         Ok(Self {
             what,
             table,
@@ -382,6 +400,7 @@ impl PlecsModel {
             gate_off: None,
         };
         if let Some(c) = child(package, "Constants") {
+            check_count("constants", children(c, "Constant").count())?;
             for c in children(c, "Constant") {
                 let name = text(c, "Name");
                 let value = number(&name, &text(c, "Value"))?;
@@ -389,6 +408,7 @@ impl PlecsModel {
             }
         }
         if let Some(v) = child(package, "Variables") {
+            check_count("variables", children(v, "Variable").count())?;
             for v in children(v, "Variable") {
                 let name = text(v, "Name");
                 let (min, max) = (
@@ -414,6 +434,7 @@ impl PlecsModel {
             }
         }
         if let Some(t) = child(package, "CustomTables") {
+            check_count("tables", t.children().filter(Node::is_element).count())?;
             for t in t.children().filter(Node::is_element) {
                 let name = text(t, "Name");
                 let (axis_names, levels): (&[&str], &[&'static str]) = match t.tag_name().name() {
@@ -479,7 +500,7 @@ impl PlecsModel {
                 let c = PlecsConditions { i: *i, ..c.clone() };
                 self.values(&c).is_ok()
             };
-            let i = currents.iter().copied().find(works);
+            let i = currents.iter().take(MAX_TRIALS).copied().find(works);
             c.i = i.or(currents.first().copied()).unwrap_or(1.0);
         }
         c
@@ -524,8 +545,14 @@ impl PlecsModel {
         Ok(())
     }
 
-    /// `law` at current `i` (A, signed), voltage `v` (V) and junction temperature `t` (°C).
-    fn value(&self, law: &Law, c: &PlecsConditions, i: f64, v: f64, t: f64) -> Result<f64> {
+    /// `law` at current `i` (A, signed), voltage `v` (V) and junction temperature `t` (°C);
+    /// `variables` from [`Self::with_defaults`].
+    fn value(
+        &self,
+        law: &Law,
+        variables: &BTreeMap<String, f64>,
+        [i, v, t]: [f64; 3],
+    ) -> Result<f64> {
         let table = match &law.table {
             Some(table) if table.axes.len() == 3 => {
                 Some(("E", table.at(law.what, &["i", "v", "T"], &[i, v, t])?))
@@ -533,7 +560,6 @@ impl PlecsModel {
             Some(table) => Some(("V", table.at(law.what, &["i", "T"], &[i, t])?)),
             None => None,
         };
-        let variables = self.with_defaults(&c.variables);
         let value = match (&law.formula, table) {
             (None, Some((_, x))) => x,
             (Some(f), table) => {
@@ -544,7 +570,10 @@ impl PlecsModel {
                     (n, Some((m, x))) if n == m => Some(x),
                     _ => variables.get(n).or_else(|| self.constants.get(n)).copied(),
                 };
-                Formula::evaluate(law.what, f, &name, &self.tables)?
+                f.as_ref()
+                    .map_err(Clone::clone)
+                    .and_then(|f| f.evaluate(&name, &self.tables))
+                    .map_err(|e| bad(format!("{}: {e}", law.what)))?
             }
             (None, None) => return Err(bad(format!("{}: no data", law.what))),
         };
@@ -563,9 +592,10 @@ impl PlecsModel {
     /// unknown variable, a formula that cannot be evaluated, or a negative energy.
     pub fn values(&self, c: &PlecsConditions) -> Result<PlecsValues> {
         self.check(c)?;
+        let variables = &self.with_defaults(&c.variables);
         let energy = |law: &Option<Law>| -> Result<Option<f64>> {
             let Some(law) = law else { return Ok(None) };
-            let e = self.value(law, c, c.i, c.v, c.t_j)?;
+            let e = self.value(law, variables, [c.i, c.v, c.t_j])?;
             if e < 0.0 {
                 return Err(bad(format!("{}: negative energy {e} J", law.what)));
             }
@@ -575,7 +605,7 @@ impl PlecsModel {
             let Some(law) = &self.gate_on else {
                 return Ok(None);
             };
-            Ok(Some(self.value(law, c, c.i, 0.0, t)? / c.i))
+            Ok(Some(self.value(law, variables, [c.i, 0.0, t])? / c.i))
         };
         Ok(PlecsValues {
             e_on: energy(&self.turn_on)?,
@@ -586,7 +616,7 @@ impl PlecsModel {
             v_diode: self
                 .gate_off
                 .as_ref()
-                .and_then(|law| self.value(law, c, -c.i, 0.0, c.t_j).ok())
+                .and_then(|law| self.value(law, variables, [-c.i, 0.0, c.t_j]).ok())
                 .map(f64::abs),
         })
     }
@@ -601,6 +631,16 @@ impl PlecsModel {
         variables: &BTreeMap<String, f64>,
         temperatures: &[f64],
     ) -> Result<(SwitchingEnergyTable, SwitchingEnergyTable)> {
+        let c = PlecsConditions {
+            i: 1.0,
+            v: 1.0,
+            t_j: T_REF,
+            variables: self.with_defaults(variables),
+        };
+        self.check(&c)?;
+        if temperatures.len() > MAX_TRIALS {
+            return Err(bad(format!("more than {MAX_TRIALS} temperatures")));
+        }
         let table = |law: &Option<Law>| -> Result<SwitchingEnergyTable> {
             let law = law
                 .as_ref()
@@ -615,15 +655,11 @@ impl PlecsModel {
                 a
             };
             let (currents, voltages) = (positive(&t.axes[0]), positive(&t.axes[1]));
-            let mut c = self.default_conditions();
-            c.variables.extend(variables.clone());
             let mut e = Vec::new();
             for &t_j in temperatures {
                 for &v in &voltages {
                     for &i in &currents {
-                        (c.i, c.v, c.t_j) = (i, v, t_j);
-                        self.check(&c)?;
-                        e.push(self.value(law, &c, i, v, t_j)?);
+                        e.push(self.value(law, &c.variables, [i, v, t_j])?);
                     }
                 }
             }
@@ -748,8 +784,18 @@ impl PlecsModel {
     }
 }
 
+fn check_count(what: &str, n: usize) -> Result<()> {
+    if n > MAX_NAMES {
+        return Err(bad(format!("more than {MAX_NAMES} {what}")));
+    }
+    Ok(())
+}
+
 fn thermal_chain(n: Node) -> Result<Foster> {
     let what = "thermal chain";
+    if children(n, "RCElement").nth(MAX_CHAIN).is_some() {
+        return Err(bad(format!("{what}: more than {MAX_CHAIN} elements")));
+    }
     let mut pairs = Vec::new();
     for e in children(n, "RCElement") {
         let get = |names: [&str; 2]| {
@@ -783,42 +829,94 @@ fn thermal_chain(n: Node) -> Result<Foster> {
     Cauer::new(elements)?.to_foster()
 }
 
-/// Recursive-descent evaluation of a formula.
-struct Formula<'a> {
-    what: &'a str,
-    rest: &'a str,
-    names: &'a dyn Fn(&str) -> Option<f64>,
-    tables: &'a BTreeMap<String, Table>,
-    depth: usize,
+/// One step of a formula in postfix order: it takes its values from the stack and leaves one.
+#[derive(Debug, Clone)]
+enum Step {
+    Number(f64),
+    Name(String),
+    Negate,
+    Binary(fn(f64, f64) -> f64),
+    Unary(fn(f64) -> f64),
+    /// Table and number of arguments (count).
+    Lookup(String, usize),
 }
 
-impl<'a> Formula<'a> {
-    fn evaluate(
-        what: &'a str,
-        formula: &'a str,
-        names: &'a dyn Fn(&str) -> Option<f64>,
-        tables: &'a BTreeMap<String, Table>,
-    ) -> Result<f64> {
-        let mut f = Self {
-            what,
-            rest: formula,
-            names,
-            tables,
+/// A formula, read once and evaluated at many points.
+#[derive(Debug, Clone)]
+struct Formula(Vec<Step>);
+
+impl Formula {
+    fn parse(text: &str) -> std::result::Result<Self, String> {
+        if text.is_empty() {
+            return Err("the formula is missing".into());
+        }
+        if text.len() > MAX_FORMULA_BYTES {
+            return Err(format!("formula longer than {MAX_FORMULA_BYTES} bytes"));
+        }
+        let mut p = Parser {
+            rest: text,
             depth: 0,
+            steps: Vec::new(),
         };
-        let x = f.sum()?;
-        match f.peek() {
-            None => Ok(x),
-            Some(_) => Err(f.error("unexpected text")),
+        p.sum()?;
+        match p.peek() {
+            None => Ok(Self(p.steps)),
+            Some(_) => Err(p.error("unexpected text")),
         }
     }
 
-    fn error(&self, m: &str) -> Error {
-        bad(format!(
-            "{}: formula: {m} at \"{}\"",
-            self.what,
-            clip(self.rest)
-        ))
+    fn evaluate(
+        &self,
+        names: &dyn Fn(&str) -> Option<f64>,
+        tables: &BTreeMap<String, Table>,
+    ) -> std::result::Result<f64, String> {
+        // The parser leaves the right number of values for every step.
+        let empty = || "formula: a value is missing".to_owned();
+        let mut stack: Vec<f64> = Vec::new();
+        for step in &self.0 {
+            let x = match step {
+                Step::Number(x) => *x,
+                Step::Name(n) => {
+                    names(n).ok_or_else(|| format!("formula: unknown name \"{}\"", clip(n)))?
+                }
+                Step::Negate => -stack.pop().ok_or_else(empty)?,
+                Step::Unary(f) => f(stack.pop().ok_or_else(empty)?),
+                Step::Binary(f) => {
+                    let b = stack.pop().ok_or_else(empty)?;
+                    f(stack.pop().ok_or_else(empty)?, b)
+                }
+                Step::Lookup(t, n) => {
+                    let table = tables
+                        .get(t)
+                        .ok_or_else(|| format!("formula: no table \"{}\"", clip(t)))?;
+                    let args = stack.split_off(stack.len().checked_sub(*n).ok_or_else(empty)?);
+                    table
+                        .at(
+                            &format!("table \"{}\"", clip(t)),
+                            &["first value", "second value", "third value"],
+                            &args,
+                        )
+                        .map_err(|e| e.to_string())?
+                }
+            };
+            stack.push(x);
+        }
+        stack.pop().ok_or_else(empty)
+    }
+}
+
+type Parsed<T = ()> = std::result::Result<T, String>;
+
+/// Recursive descent; every method appends the steps of what it reads.
+struct Parser<'a> {
+    rest: &'a str,
+    depth: usize,
+    steps: Vec<Step>,
+}
+
+impl<'a> Parser<'a> {
+    fn error(&self, m: &str) -> String {
+        format!("formula: {m} at \"{}\"", clip(self.rest))
     }
 
     fn peek(&mut self) -> Option<char> {
@@ -834,7 +932,7 @@ impl<'a> Formula<'a> {
         found
     }
 
-    fn expect(&mut self, c: char) -> Result<()> {
+    fn expect(&mut self, c: char) -> Parsed {
         if self.take(c) {
             Ok(())
         } else {
@@ -850,67 +948,84 @@ impl<'a> Formula<'a> {
         a
     }
 
-    fn sum(&mut self) -> Result<f64> {
+    fn sum(&mut self) -> Parsed {
         self.depth += 1;
         if self.depth > MAX_FORMULA_DEPTH {
             return Err(self.error("nested too deeply"));
         }
-        let mut x = self.product()?;
+        self.product()?;
         loop {
-            if self.take('+') {
-                x += self.product()?;
+            let f: fn(f64, f64) -> f64 = if self.take('+') {
+                |a, b| a + b
             } else if self.take('-') {
-                x -= self.product()?;
+                |a, b| a - b
             } else {
                 self.depth -= 1;
-                return Ok(x);
-            }
+                return Ok(());
+            };
+            self.product()?;
+            self.steps.push(Step::Binary(f));
         }
     }
 
-    fn product(&mut self) -> Result<f64> {
-        let mut x = self.sign()?;
+    fn product(&mut self) -> Parsed {
+        self.sign()?;
         loop {
-            if self.take('*') {
-                x *= self.sign()?;
+            let f: fn(f64, f64) -> f64 = if self.take('*') {
+                |a, b| a * b
             } else if self.take('/') {
-                x /= self.sign()?;
+                |a, b| a / b
             } else {
-                return Ok(x);
+                return Ok(());
+            };
+            self.sign()?;
+            self.steps.push(Step::Binary(f));
+        }
+    }
+
+    /// Reads signs; true if they negate.
+    fn signs(&mut self) -> bool {
+        let mut negative = false;
+        loop {
+            if self.take('-') {
+                negative = !negative;
+            } else if !self.take('+') {
+                return negative;
             }
         }
     }
 
     /// Signs bind weaker than `^`: −2^2 = −4.
-    fn sign(&mut self) -> Result<f64> {
-        let mut s = 1.0;
-        loop {
-            if self.take('-') {
-                s = -s;
-            } else if !self.take('+') {
-                return Ok(s * self.power()?);
-            }
+    fn sign(&mut self) -> Parsed {
+        let negative = self.signs();
+        self.power()?;
+        if negative {
+            self.steps.push(Step::Negate);
         }
+        Ok(())
     }
 
-    fn power(&mut self) -> Result<f64> {
-        let mut x = self.atom()?;
+    fn power(&mut self) -> Parsed {
+        self.atom()?;
         // Left to right, as in MATLAB: 2^3^2 = 64.
         while self.take('^') {
-            let s = if self.take('-') { -1.0 } else { 1.0 };
-            x = x.powf(s * self.atom()?);
+            let negative = self.signs();
+            self.atom()?;
+            if negative {
+                self.steps.push(Step::Negate);
+            }
+            self.steps.push(Step::Binary(f64::powf));
         }
-        Ok(x)
+        Ok(())
     }
 
-    fn atom(&mut self) -> Result<f64> {
+    fn atom(&mut self) -> Parsed {
         let Some(c) = self.peek() else {
             return Err(self.error("a value is missing"));
         };
         if self.take('(') {
-            let x = self.sum()?;
-            self.expect(')')?;
-            return Ok(x);
+            self.sum()?;
+            return self.expect(')');
         }
         if c.is_ascii_digit() || c == '.' {
             return self.literal();
@@ -920,12 +1035,11 @@ impl<'a> Formula<'a> {
         }
         let name = self.prefix(|c| c.is_alphanumeric() || c == '_');
         if !self.take('(') {
-            return (self.names)(name)
-                .ok_or_else(|| self.error(&format!("unknown name \"{}\"", clip(name))));
+            self.steps.push(Step::Name(name.to_owned()));
+            return Ok(());
         }
         let table = if name == "lookup" {
-            let quote = self.peek().filter(|c| matches!(c, '\'' | '"'));
-            let Some(quote) = quote else {
+            let Some(quote) = self.peek().filter(|c| matches!(c, '\'' | '"')) else {
                 return Err(self.error("the name of a table expected"));
             };
             self.take(quote);
@@ -936,38 +1050,34 @@ impl<'a> Formula<'a> {
         } else {
             None
         };
-        let mut args = vec![self.sum()?];
+        self.sum()?;
+        let mut n = 1;
         while self.take(',') {
-            args.push(self.sum()?);
+            self.sum()?;
+            n += 1;
         }
         self.expect(')')?;
-        if let Some(t) = table {
-            let found = self.tables.get(t);
-            let found = found.ok_or_else(|| self.error(&format!("no table \"{}\"", clip(t))))?;
-            return found.at(
-                &format!("table \"{}\"", clip(t)),
-                &["first value", "second value", "third value"],
-                &args,
-            );
-        }
-        match (name, args.as_slice()) {
-            ("abs", [x]) => Ok(x.abs()),
-            ("sqrt", [x]) => Ok(x.sqrt()),
-            ("exp", [x]) => Ok(x.exp()),
-            ("log", [x]) => Ok(x.ln()),
-            ("log10", [x]) => Ok(x.log10()),
-            ("pow", [x, y]) => Ok(x.powf(*y)),
-            ("min", [x, y]) => Ok(x.min(*y)),
-            ("max", [x, y]) => Ok(x.max(*y)),
-            _ => Err(self.error(&format!(
-                "unknown function \"{}\" with {} values",
-                clip(name),
-                args.len()
-            ))),
-        }
+        self.steps.push(match (table, name, n) {
+            (Some(t), _, n) => Step::Lookup(t.to_owned(), n),
+            (_, "abs", 1) => Step::Unary(f64::abs),
+            (_, "sqrt", 1) => Step::Unary(f64::sqrt),
+            (_, "exp", 1) => Step::Unary(f64::exp),
+            (_, "log", 1) => Step::Unary(f64::ln),
+            (_, "log10", 1) => Step::Unary(f64::log10),
+            (_, "pow", 2) => Step::Binary(f64::powf),
+            (_, "min", 2) => Step::Binary(f64::min),
+            (_, "max", 2) => Step::Binary(f64::max),
+            _ => {
+                return Err(self.error(&format!(
+                    "unknown function \"{}\" with {n} values",
+                    clip(name)
+                )))
+            }
+        });
+        Ok(())
     }
 
-    fn literal(&mut self) -> Result<f64> {
+    fn literal(&mut self) -> Parsed {
         let b = self.rest.as_bytes();
         let digits = |mut k: usize| {
             while k < b.len() && (b[k].is_ascii_digit() || b[k] == b'.') {
@@ -984,8 +1094,13 @@ impl<'a> Formula<'a> {
             }
         }
         let (a, rest) = self.rest.split_at(end);
-        let x = number(self.what, a)?;
+        let x: f64 = a
+            .parse()
+            .ok()
+            .filter(|x: &f64| x.is_finite())
+            .ok_or_else(|| format!("formula: \"{}\" is not a number", clip(a)))?;
+        self.steps.push(Step::Number(x));
         self.rest = rest;
-        Ok(x)
+        Ok(())
     }
 }

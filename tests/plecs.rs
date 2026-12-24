@@ -247,15 +247,22 @@ fn formula_errors() {
         ("lookup('EonVsRg(Vds=800)", "expected"),
         ("1/0", "no finite value"),
         ("0-1", "negative energy"),
-        ("ü§", "unknown name"),
+        ("ü", "unknown name"),
+        ("ü§", "unexpected text"),
         ("", "formula is missing"),
         ("1.2.3", "not a number"),
     ] {
         error(formula(f), text);
     }
-    error(formula(&"(".repeat(100_000)), "nested too deeply");
+    error(formula(&"(".repeat(1_000)), "nested too deeply");
+    error(formula(&"(".repeat(100_000)), "longer than");
     error(formula(&"abs(".repeat(1_000)), "nested too deeply");
-    assert!(formula(&format!("{}1", "-".repeat(200_000))).is_ok());
+    assert!(formula(&format!("{}1", "-".repeat(2_000))).is_ok());
+    // Long, not deep.
+    close(
+        formula(&format!("1{}", "+1".repeat(1_500))).unwrap(),
+        1_501.0,
+    );
 }
 
 #[test]
@@ -332,4 +339,31 @@ fn defaults_stay_inside_the_data() {
         panic!("{:?}", s.source)
     };
     assert!(d.page.contains("slope to 150 °C"), "{}", d.page);
+}
+
+/// Sizes that would take minutes, or wrap the number of points on a 32-bit target.
+#[test]
+fn sizes_are_limited() {
+    let zeros = "0 ".repeat(65_536);
+    let big = format!(
+        "<CustomTables><Table2D><Name>big</Name><XAxis>{zeros}</XAxis><YAxis>{zeros}</YAxis>\
+         <FunctionValues/></Table2D>"
+    );
+    error(
+        PlecsModel::parse(&XML.replace("<CustomTables>", &big)),
+        "big: more than",
+    );
+    let chain = "<RCElement R=\"0.1\" C=\"0.01\"/>";
+    for (n, ok) in [(50, true), (51, false)] {
+        let xml = XML.replace(chain, &chain.repeat(n - 1));
+        assert_eq!(PlecsModel::parse(&xml).is_ok(), ok, "{n}");
+    }
+    let constant = "<Constant><Name>a</Name><Value>1</Value></Constant>";
+    error(
+        PlecsModel::parse(&XML.replace(
+            "<Constants>",
+            &format!("<Constants>{}", constant.repeat(500)),
+        )),
+        "more than 500 constants",
+    );
 }
