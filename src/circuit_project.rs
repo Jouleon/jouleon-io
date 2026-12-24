@@ -43,7 +43,7 @@ use jouleon_library::datasheet::LibraryRecord;
 use jouleon_library::Library;
 use serde::{Deserialize, Serialize};
 
-use crate::circuit::{CircuitElementPower, CircuitRun, CircuitRunError, Plan};
+use crate::circuit::{CircuitElementPower, CircuitRun, CircuitRunError, Plan, RunExtra};
 use crate::document::resolve_component;
 use crate::evaluate::junction_case;
 use crate::schematic::{set_symbol_parameter, symbol_parameters, Schematic, Symbol, SymbolData};
@@ -494,7 +494,7 @@ pub fn simulate_circuit_project(
 ) -> Result<CircuitProjectRun, CircuitRunError> {
     let (schematic, analysis, t_j_fixed) = circuit_study(project)?;
     let netlist = schematic.to_circuit().map_err(CircuitRunError::Schematic)?;
-    let plan = Plan::new(analysis)?;
+    let plan = Plan::new(analysis, schematic, &netlist)?;
     let devs = devices(project, components, schematic)?;
     let specs: Vec<DeviceSpec> = devs.iter().map(|d| d.spec.clone()).collect();
     let (junction, sink) = match t_j_fixed {
@@ -510,11 +510,11 @@ pub fn simulate_circuit_project(
             (CircuitJunction::Coupled(th), sink)
         }
     };
-    let r: CircuitElectroThermal<(f64, Option<f64>)> =
+    let r: CircuitElectroThermal<RunExtra> =
         simulate_electro_thermal(&netlist.circuit, &specs, &junction, &mut |c| {
             plan.integrate(c, observer)
         })
-        .map_err(CircuitRunError::Solver)?;
+        .map_err(|e| plan.error(e))?;
     let mut results = Vec::with_capacity(devs.len());
     for (k, d) in devs.iter().enumerate() {
         let (mut cond, mut sw, mut rr) = (0.0, 0.0, 0.0);
@@ -550,12 +550,11 @@ pub fn simulate_circuit_project(
     };
     let t_sink = sink.and_then(|n| r.node_temperatures.get(n).copied());
     let p_sources = r.losses.power.p_sources;
-    let (t_end, residual) = r.extra;
     let netlist = crate::schematic::SchematicNetlist {
         circuit: r.circuit,
         ..netlist
     };
-    let run = CircuitRun::new(schematic, netlist, r.waveforms, t_end, r.window, residual)?;
+    let run = CircuitRun::new(schematic, netlist, r.waveforms, r.window, r.extra)?;
     Ok(CircuitProjectRun {
         run,
         devices: results,

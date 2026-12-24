@@ -37,7 +37,7 @@ fn v12_circuit_sweep_migrates_to_one_values_axis() {
         ))
     );
     let s = p.to_json().unwrap();
-    assert!(s.starts_with("{\n  \"format_version\": 13,"));
+    assert!(s.starts_with("{\n  \"format_version\": 14,"));
     let v: serde_json::Value = serde_json::from_str(&s).unwrap();
     assert!(v["study"].get("sweep").is_none());
     assert_eq!(
@@ -54,7 +54,7 @@ fn v12_circuit_sweep_migrates_to_one_values_axis() {
     assert_eq!((old.symbol.as_str(), old.parameter.as_str()), ("R1", "r"));
     assert_eq!(old.values, vec![500.0, 1000.0, 2000.0]);
     // A format-12 file may not use the version-13 section.
-    let bad = s.replacen("\"format_version\": 13,", "\"format_version\": 12,", 1);
+    let bad = s.replacen("\"format_version\": 14,", "\"format_version\": 12,", 1);
     let e = Project::from_json(&bad).unwrap_err();
     assert!(matches!(e, IoError::Invalid(_)), "{e:?}");
     assert!(e.to_string().contains("added in version 13"), "{e}");

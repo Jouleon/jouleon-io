@@ -1,5 +1,5 @@
 {
-  "format_version": 13,
+  "format_version": 14,
   "name": "Example: buck 48 V → 12 V, 20 A, 200 kHz with ferrite inductor",
   "units": "si",
   "parts": [

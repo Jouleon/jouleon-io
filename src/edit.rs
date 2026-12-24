@@ -23,6 +23,15 @@
 //! | `name` | project name |
 //! | `R1.r`, `V1.value`, `Q1.part`, … | parameter of a symbol of an own circuit ([`crate::schematic::symbol_parameters`]), library id of its part |
 //! | `t_j` | fixed junction temperature in °C of an own circuit |
+//! | `mode`, `t_stop`, `h_max`, `period` | analysis of an own circuit, its times in s |
+//! | `controller` | controller of an own circuit: `none`, `on`, `off`; `pi` and `pid` put in a ready-made one ([`crate::new_controller`]) |
+//! | `controller.script` | its Rhai script ([`crate::CircuitController`]) |
+//! | `controller.inputs`, `controller.outputs` | its connections as text: `v_out = v(out), i_l = i(L1)` and `duty = S1 + S2` |
+//! | `controller.t_sample`, `controller.t_offset`, `controller.t_delay` | its sampling period, first sample and delay in s |
+//! | `controller.<name>` | a parameter of the script; a new name adds one |
+//!
+//! `controller` acts before the other edits of a call, so one call can put in a controller and
+//! set its values. Switching it on also selects the transient analysis, the only one it runs in.
 //!
 //! A name is matched first exactly, then without regard to case, underscores and other
 //! punctuation, also against the formula symbol (`V_in`, `ΔI_L`) and the parameter names of
@@ -39,10 +48,12 @@ use crate::schematic::{
 };
 use crate::workspace::format_quantity;
 use crate::{
-    set_parameter, set_template_choice, set_template_value, template_choice,
-    template_default_project, template_parts, template_value, CircuitAnalysis, IoError,
-    JunctionCase, PartKind, Project, ProjectDocument, ProjectParameter, Simulation, SimulationMode,
-    Study, TemplateTopology, ThermalSetup, UnitSystem,
+    controller_gates, new_controller, set_parameter, set_template_choice, set_template_value,
+    template_choice, template_default_project, template_parts, template_value, CircuitAnalysis,
+    CircuitAnalysisMode, CircuitController, ControllerInput, ControllerOutput, ControllerParameter,
+    ControllerTemplate, IoError, JunctionCase, PartKind, Project, ProjectDocument,
+    ProjectParameter, Simulation, SimulationMode, Study, TemplateTopology, ThermalSetup,
+    UnitSystem,
 };
 
 /// Largest number of edits of one [`apply_edits`] call (count).
@@ -64,11 +75,15 @@ pub enum EditValue {
 
 impl EditValue {
     /// The value for display: a number with SI prefix and `unit` (`"400 kHz"`), a dimensionless
-    /// one (`"1"`) as it is, a text unchanged.
+    /// one (`"1"`) as it is, a text unchanged, a text of several lines (a script) as its number
+    /// of lines.
     pub fn display(&self, unit: &str) -> String {
         match self {
             EditValue::Number(x) if unit == "1" => x.to_string(),
             EditValue::Number(x) => format_quantity(*x, unit),
+            EditValue::Text(s) if s.trim_end().contains('\n') => {
+                format!("{} lines", s.trim_end().lines().count())
+            }
             EditValue::Text(s) => s.clone(),
         }
     }
@@ -198,6 +213,25 @@ enum Target {
     /// Symbol index and parameter key of an own circuit.
     Symbol(usize, &'static str),
     FixedJunction,
+    /// Analysis of an own circuit: mode, or a time by its key.
+    CircuitMode,
+    CircuitTime(&'static str),
+    Controller(ControllerTarget),
+}
+
+/// A value of the controller of an own circuit.
+#[derive(Debug, Clone, PartialEq)]
+enum ControllerTarget {
+    /// None, on, off, or a template.
+    State,
+    Script,
+    Inputs,
+    Outputs,
+    Sample,
+    Offset,
+    Delay,
+    /// Script parameter by name; it need not exist yet.
+    Parameter(String),
 }
 
 /// One value of the project. Values that are usually set together (all devices of a role) share
@@ -318,6 +352,15 @@ const MODES: [(SimulationMode, &str); 3] = [
     (SimulationMode::Shooting, "shooting"),
 ];
 
+const CIRCUIT_MODES: [(CircuitAnalysisMode, &str); 3] = [
+    (CircuitAnalysisMode::Transient, "transient"),
+    (CircuitAnalysisMode::PeriodicShooting, "periodic_shooting"),
+    (
+        CircuitAnalysisMode::PeriodicBruteForce,
+        "periodic_brute_force",
+    ),
+];
+
 fn mode_name(mode: SimulationMode) -> &'static str {
     MODES
         .iter()
@@ -334,7 +377,7 @@ fn atoms(project: &Project) -> Vec<Atom> {
     if let Study::Circuit {
         schematic,
         junction_temperature,
-        ..
+        analysis,
     } = &project.study
     {
         for (i, s) in schematic.symbols.iter().enumerate() {
@@ -365,9 +408,121 @@ fn atoms(project: &Project) -> Vec<Atom> {
             *junction_temperature,
             Target::FixedJunction,
         ));
+        analysis_atoms(analysis, &mut out);
     }
     thermal_atoms(&project.thermal, &mut out);
+    if let Study::Circuit { analysis, .. } = &project.study {
+        // Last, because only these values come and go with an edit ([`changes`]).
+        controller_atoms(analysis.controller.as_ref(), &mut out);
+    }
     out
+}
+
+fn analysis_atoms(a: &CircuitAnalysis, out: &mut Vec<Atom>) {
+    let mode = CIRCUIT_MODES
+        .iter()
+        .find(|(m, _)| *m == a.mode)
+        .map(|(_, n)| n.to_string());
+    out.push(Atom {
+        choices: CIRCUIT_MODES.iter().map(|(_, n)| *n).collect(),
+        ..Atom::text("mode", mode, Target::CircuitMode)
+    });
+    for (key, value) in [
+        ("t_stop", Some(a.t_stop)),
+        ("h_max", Some(a.h_max)),
+        ("period", a.period),
+    ] {
+        out.push(Atom::number(
+            key,
+            "s",
+            POSITIVE,
+            value,
+            Target::CircuitTime(key),
+        ));
+    }
+}
+
+fn controller_atoms(c: Option<&CircuitController>, out: &mut Vec<Atom>) {
+    let state = match c {
+        None => "none",
+        Some(c) if c.enabled => "on",
+        Some(_) => "off",
+    };
+    let mut choices = vec!["none"];
+    if c.is_some() {
+        choices.extend(["on", "off"]);
+    }
+    choices.extend(ControllerTemplate::ALL.map(ControllerTemplate::key));
+    let target = Target::Controller;
+    out.push(Atom {
+        choices,
+        ..Atom::text(
+            "controller",
+            Some(state.into()),
+            target(ControllerTarget::State),
+        )
+    });
+    let Some(c) = c else { return };
+    let join = |x: Vec<String>| Some(x.join(", "));
+    let inputs = c
+        .inputs
+        .iter()
+        .map(|i| format!("{} = {}", i.name, i.signal));
+    let outputs = c
+        .outputs
+        .iter()
+        .map(|o| format!("{} = {}", o.name, o.gates.join(" + ")));
+    out.push(Atom::text(
+        "controller.inputs",
+        join(inputs.collect()),
+        target(ControllerTarget::Inputs),
+    ));
+    out.push(Atom::text(
+        "controller.outputs",
+        join(outputs.collect()),
+        target(ControllerTarget::Outputs),
+    ));
+    for (key, range, value, t) in [
+        (
+            "controller.t_sample",
+            POSITIVE,
+            c.t_sample,
+            ControllerTarget::Sample,
+        ),
+        (
+            "controller.t_offset",
+            NON_NEGATIVE,
+            Some(c.t_offset),
+            ControllerTarget::Offset,
+        ),
+        (
+            "controller.t_delay",
+            NON_NEGATIVE,
+            c.t_delay,
+            ControllerTarget::Delay,
+        ),
+    ] {
+        out.push(Atom::number(key, "s", range, value, target(t)));
+    }
+    for p in &c.parameters {
+        out.push(controller_parameter(&p.name, Some(p.value)));
+    }
+    out.push(Atom::text(
+        "controller.script",
+        Some(c.script.clone()),
+        target(ControllerTarget::Script),
+    ));
+}
+
+/// The unit of a script parameter is the script's business, so it has none here.
+fn controller_parameter(name: &str, value: Option<f64>) -> Atom {
+    Atom::number(
+        &format!("controller.{name}"),
+        "1",
+        ANY,
+        value,
+        Target::Controller(ControllerTarget::Parameter(name.into())),
+    )
 }
 
 fn template_atoms(project: &Project, t: TemplateTopology, out: &mut Vec<Atom>) {
@@ -725,11 +880,12 @@ pub fn find_parameter(project: &Project, name: &str) -> Result<EditableParameter
 }
 
 /// The values that differ between two states of one project, as [`EditOutcome::changes`] lists
-/// them (e.g. what an undo took back). Empty if the two do not have the same parameters, so for
-/// two different projects.
+/// them (e.g. what an undo took back). Empty if the two do not have the same parameters (apart
+/// from those of a controller, which come and go with it), so for two different projects.
 pub fn changed_parameters(before: &Project, after: &Project) -> Vec<AppliedEdit> {
     let (a, b) = (atoms(before), atoms(after));
-    if a.len() != b.len() || a.iter().zip(&b).any(|(x, y)| x.key != y.key) {
+    let (x, y) = (without_controller(&a), without_controller(&b));
+    if x.len() != y.len() || x.iter().zip(y).any(|(x, y)| x.key != y.key) {
         return Vec::new();
     }
     let mut out = changes(&a, &b);
@@ -762,11 +918,40 @@ pub fn apply_edits(
             edits.len()
         )));
     }
-    let before = atoms(&document.project);
+    let start = atoms(&document.project);
     let mut doc = document.clone();
+    let mut before = start.clone();
+    let mut state_given = false;
+    // First the controller as such: it decides which other values there are.
+    let is_state = |a: &Atom| a.target == Target::Controller(ControllerTarget::State);
+    for edit in edits {
+        let hit = resolve(&start, &edit.parameter)
+            .ok()
+            .and_then(|hits| hits.first().map(|&i| &start[i]))
+            .filter(|a| is_state(a));
+        if let Some(atom) = hit {
+            if std::mem::replace(&mut state_given, true) {
+                return Err(IoError::Invalid(format!("{} is given twice", atom.key)));
+            }
+            set(&mut doc, atom, &edit.value, library)?;
+            before = atoms(&doc.project);
+        }
+    }
+    // Then a place for every new parameter of the script.
+    if circuit_controller(&mut doc.project).is_some() {
+        for edit in edits {
+            let name = edit.parameter.trim().strip_prefix("controller.");
+            if let Some(name) = name.filter(|_| resolve(&before, &edit.parameter).is_err()) {
+                before.push(controller_parameter(name, None));
+            }
+        }
+    }
     let mut seen = vec![false; before.len()];
     for edit in edits {
         for i in resolve(&before, &edit.parameter)? {
+            if is_state(&before[i]) {
+                continue;
+            }
             let atom = &before[i];
             if std::mem::replace(&mut seen[i], true) {
                 return Err(IoError::Invalid(format!("{} is given twice", atom.key)));
@@ -792,16 +977,16 @@ pub fn apply_edits(
         let _ = doc.refresh_template_schematic();
     }
     doc.validate()?;
-    check_symbols(
-        &document.project,
-        &doc.project,
+    let edited = || {
         before
             .iter()
             .zip(&seen)
-            .filter(|(_, s)| **s)
-            .map(|(a, _)| a),
-    )?;
-    let mut changes = changes(&before, &atoms(&doc.project));
+            .filter(|(a, s)| **s || (state_given && is_state(a)))
+            .map(|(a, _)| a)
+    };
+    check_symbols(&document.project, &doc.project, edited())?;
+    check_controller(&document.project, &doc.project, edited())?;
+    let mut changes = changes(&start, &atoms(&doc.project));
     changes.extend(junction_case_changes(&document.project, &doc.project));
     Ok(EditOutcome {
         document: doc,
@@ -809,8 +994,17 @@ pub fn apply_edits(
     })
 }
 
+/// The values that every edit leaves in place: all but those of the controller, which are last.
+fn without_controller(atoms: &[Atom]) -> &[Atom] {
+    let n = atoms
+        .iter()
+        .position(|a| matches!(a.target, Target::Controller(_)))
+        .unwrap_or(atoms.len());
+    &atoms[..n]
+}
+
 /// The differences between two lists of the same project: a group whose values all changed from
-/// one common value to another is one entry.
+/// one common value to another is one entry. The values of a controller are compared by key.
 fn changes(before: &[Atom], after: &[Atom]) -> Vec<AppliedEdit> {
     let entry = |a: &Atom, b: &Atom, key: &str| AppliedEdit {
         parameter: key.into(),
@@ -825,9 +1019,10 @@ fn changes(before: &[Atom], after: &[Atom]) -> Vec<AppliedEdit> {
     };
     let mut out = Vec::new();
     let mut at = 0;
-    for g in groups(before) {
-        // No edit adds or removes a value, so both lists have the same shape.
-        let h = &after[at..at + g.len()];
+    let (fixed_before, fixed_after) = (without_controller(before), without_controller(after));
+    for g in groups(fixed_before) {
+        // No edit adds or removes one of these values, so both lists have the same shape.
+        let h = &fixed_after[at..at + g.len()];
         at += g.len();
         let uniform = |x: &[Atom]| x.iter().all(|a| a.value == x[0].value);
         if uniform(g) && uniform(h) {
@@ -842,7 +1037,181 @@ fn changes(before: &[Atom], after: &[Atom]) -> Vec<AppliedEdit> {
             }
         }
     }
+    let (old, new) = (&before[fixed_before.len()..], &after[fixed_after.len()..]);
+    let gone = |a: &Atom| Atom {
+        value: None,
+        ..a.clone()
+    };
+    for b in new {
+        let a = old.iter().find(|a| a.key == b.key);
+        if a.map_or(b.value.is_some(), |a| a.value != b.value) {
+            out.push(entry(&a.cloned().unwrap_or_else(|| gone(b)), b, &b.key));
+        }
+    }
+    for a in old {
+        if a.value.is_some() && !new.iter().any(|b| b.key == a.key) {
+            out.push(entry(a, &gone(a), &a.key));
+        }
+    }
     out
+}
+
+/// The controller of an own circuit.
+fn circuit_controller(project: &mut Project) -> Option<&mut CircuitController> {
+    match &mut project.study {
+        Study::Circuit { analysis, .. } => analysis.controller.as_mut(),
+        _ => None,
+    }
+}
+
+/// `name = value` pairs, separated by commas outside parentheses (`v(a, b)` has one inside).
+fn pairs<'a>(key: &str, text: &'a str) -> Result<Vec<(&'a str, &'a str)>, IoError> {
+    let mut depth = 0i32;
+    text.split(|c| {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        c == ',' && depth <= 0
+    })
+    .map(str::trim)
+    .filter(|p| !p.is_empty())
+    .map(|p| {
+        p.split_once('=')
+            .map(|(a, b)| (a.trim(), b.trim()))
+            .ok_or_else(|| IoError::Invalid(format!("{key}: \"{p}\" needs the form name = value")))
+    })
+    .collect()
+}
+
+/// The switches of an output, joined by `+`. A name may contain a `+` itself (`P_a+`), so the
+/// names of the drawing (`known`) decide where to split: at ` + ` with spaces, as the text is
+/// written, unless only the split at every `+` gives names that exist.
+fn gate_names(text: &str, known: &[String]) -> Vec<String> {
+    let split = |at: &str| -> Vec<String> {
+        text.split(at)
+            .map(|g| g.trim().to_string())
+            .filter(|g| !g.is_empty())
+            .collect()
+    };
+    let exist = |names: &[String]| names.iter().all(|n| known.contains(n));
+    let (spaced, tight) = (split(" + "), split("+"));
+    if exist(&spaced) || !exist(&tight) {
+        spaced
+    } else {
+        tight
+    }
+}
+
+/// Sets a text value of the controller, or puts one in, switches it or takes it out.
+fn set_controller_text(
+    project: &mut Project,
+    key: &str,
+    target: &ControllerTarget,
+    text: &str,
+) -> Result<(), IoError> {
+    let Study::Circuit {
+        analysis,
+        schematic,
+        ..
+    } = &mut project.study
+    else {
+        return Ok(());
+    };
+    if *target == ControllerTarget::State {
+        match text {
+            "none" => analysis.controller = None,
+            "on" | "off" => {
+                if let Some(c) = &mut analysis.controller {
+                    c.enabled = text == "on";
+                }
+            }
+            _ => {
+                if let Some(t) = ControllerTemplate::from_key(text) {
+                    analysis.controller = Some(new_controller(schematic, t));
+                }
+            }
+        }
+        if analysis.controller.as_ref().is_some_and(|c| c.enabled) {
+            analysis.mode = CircuitAnalysisMode::Transient;
+        }
+        return Ok(());
+    }
+    let Some(c) = &mut analysis.controller else {
+        return Ok(());
+    };
+    match target {
+        ControllerTarget::Script => c.script = format!("{text}\n"),
+        ControllerTarget::Inputs => {
+            c.inputs = pairs(key, text)?
+                .into_iter()
+                .map(|(name, signal)| ControllerInput {
+                    name: name.into(),
+                    signal: signal.into(),
+                })
+                .collect();
+        }
+        ControllerTarget::Outputs => {
+            let known = controller_gates(schematic);
+            // An output keeps its initial duty cycle.
+            let old = std::mem::take(&mut c.outputs);
+            c.outputs = pairs(key, text)?
+                .into_iter()
+                .map(|(name, gates)| ControllerOutput {
+                    name: name.into(),
+                    gates: gate_names(gates, &known),
+                    initial: old
+                        .iter()
+                        .find(|o| o.name == name)
+                        .map_or(Some(0.0), |o| o.initial),
+                })
+                .collect();
+        }
+        _ => unreachable!("number values of the controller are written by set"),
+    }
+    Ok(())
+}
+
+/// Refuses a controller that cannot run after an edit of it: a script that does not compile, a
+/// signal or switch that does not exist. A fault that was there before is not of this edit, unless
+/// the edit writes the script again.
+fn check_controller<'a>(
+    before: &Project,
+    after: &Project,
+    edited: impl Iterator<Item = &'a Atom>,
+) -> Result<(), IoError> {
+    let mut touched = false;
+    let mut script_edited = false;
+    for a in edited {
+        if let Target::Controller(t) = &a.target {
+            touched = true;
+            script_edited |= *t == ControllerTarget::Script;
+        }
+    }
+    if !touched {
+        return Ok(());
+    }
+    let faults = |p: &Project| match &p.study {
+        Study::Circuit {
+            analysis,
+            schematic,
+            ..
+        } => {
+            let c = analysis.controller.as_ref();
+            c.map(|c| c.faults(schematic)).unwrap_or_default()
+        }
+        _ => Default::default(),
+    };
+    let (old_script, old) = faults(before);
+    let (script, new) = faults(after);
+    if let Some(e) = script.filter(|e| script_edited || old_script.as_ref() != Some(e)) {
+        return Err(IoError::Invalid(e.to_string()));
+    }
+    match new.into_iter().find(|e| !old.contains(e)) {
+        Some(e) => Err(IoError::Invalid(format!("controller: {e}"))),
+        None => Ok(()),
+    }
 }
 
 /// Refuses a value of an own circuit that the solver would refuse (`R1.r = -5`): an error at an
@@ -975,7 +1344,36 @@ fn set(
                 *junction_temperature = Some(x);
             }
         }
-        Target::Name
+        Target::CircuitTime(k) => {
+            if let Study::Circuit { analysis, .. } = &mut project.study {
+                match *k {
+                    "t_stop" => analysis.t_stop = x,
+                    "h_max" => analysis.h_max = x,
+                    _ => analysis.period = Some(x),
+                }
+            }
+        }
+        Target::Controller(t) => {
+            if let Some(c) = circuit_controller(project) {
+                match t {
+                    ControllerTarget::Sample => c.t_sample = Some(x),
+                    ControllerTarget::Offset => c.t_offset = x,
+                    ControllerTarget::Delay => c.t_delay = Some(x),
+                    ControllerTarget::Parameter(name) => {
+                        match c.parameters.iter_mut().find(|p| p.name == *name) {
+                            Some(p) => p.value = x,
+                            None => c.parameters.push(ControllerParameter {
+                                name: name.clone(),
+                                value: x,
+                            }),
+                        }
+                    }
+                    _ => unreachable!("text values of the controller are written by set_text"),
+                }
+            }
+        }
+        Target::CircuitMode
+        | Target::Name
         | Target::Choice(_)
         | Target::Role(..)
         | Target::Placement(_)
@@ -1020,6 +1418,14 @@ fn set_text(
             use_part(doc, &id, key, text, kinds, library)?;
         }
         Target::Placement(id) => use_part(doc, id, key, text, &[], library)?,
+        Target::CircuitMode => {
+            if let Study::Circuit { analysis, .. } = &mut doc.project.study {
+                if let Some((mode, _)) = CIRCUIT_MODES.iter().find(|(_, n)| *n == text) {
+                    analysis.mode = *mode;
+                }
+            }
+        }
+        Target::Controller(t) => set_controller_text(&mut doc.project, key, t, text)?,
         _ => unreachable!("number parameters are written by set"),
     }
     Ok(())

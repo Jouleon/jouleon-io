@@ -43,6 +43,7 @@ fn analysis(t_stop: f64, h_max: f64, period: f64) -> CircuitAnalysis {
         h_max,
         period: Some(period),
         dc_start: false,
+        controller: None,
     }
 }
 
@@ -127,7 +128,7 @@ fn p_a(t: f64) -> (f64, f64) {
 
 #[test]
 fn library_mosfet_with_coupling_matches_the_scalar_fixed_point() {
-    assert_eq!(FORMAT_VERSION, 13);
+    assert_eq!(FORMAT_VERSION, 14);
     let (t_a, r_ca) = (40.0, 2.0);
     let p = project(
         circuit_a(),
@@ -451,11 +452,11 @@ fn version_10_keys_round_trip_and_are_rejected_in_version_9() {
     }
     p.sweep = Some(ProjectSweep::circuit_values("V1", "value", vec![5.0, 10.0]));
     let s = p.to_json().unwrap();
-    assert!(s.starts_with("{\n  \"format_version\": 13,"));
+    assert!(s.starts_with("{\n  \"format_version\": 14,"));
     assert!(s.contains("\"part\": \"m1\""));
     let q = Project::from_json(&s).unwrap();
     assert_eq!(q, p);
-    let old = s.replacen("\"format_version\": 13,", "\"format_version\": 9,", 1);
+    let old = s.replacen("\"format_version\": 14,", "\"format_version\": 9,", 1);
     let e = ProjectDocument::from_json(&old).unwrap_err();
     assert!(matches!(e, IoError::Invalid(_)), "{e:?}");
     assert!(e.to_string().contains("added in version 10"), "{e}");

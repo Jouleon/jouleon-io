@@ -174,6 +174,7 @@ fn stored_schematic_has_the_template_losses() {
                 h_max: opts.h_max,
                 period: Some(period),
                 dc_start: false,
+                controller: None,
             },
             junction_temperature: Some(25.0),
         },
