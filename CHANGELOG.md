@@ -4,6 +4,18 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.3.0] - 2026-12-24
+
+### Added
+
+- Module `detail`: double-pulse test (`DoublePulseSetup`) and one switching edge of a schematic run
+  calculated again with real MOSFETs, started from the state of the run with ideal switches. Notes
+  name what a window leaves out and a rating that is exceeded.
+
+### Changed
+
+- Requires `jouleon-core` 3.5.0 and `jouleon-library` 3.2.0.
+
 ## [4.2.0] - 2026-12-24
 
 ### Added
