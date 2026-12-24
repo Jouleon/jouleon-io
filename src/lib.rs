@@ -51,6 +51,7 @@ mod circuit;
 mod circuit_project;
 mod controller;
 mod dab;
+pub mod detail;
 mod document;
 mod edit;
 mod evaluate;
