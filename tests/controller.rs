@@ -281,6 +281,62 @@ fn steps_of_sources() {
     assert_eq!(found, expected.map(|(t, n)| (t, n.to_string())));
 }
 
+/// Many steps: the first 16 count and each ends at the next step, also the last one. Steps a few
+/// samples apart are one; a source that never changes is none, also when it is written as a pulse.
+#[test]
+fn steps_that_are_many_close_or_none() {
+    let g = NodeId::GROUND;
+    let pulse = |delay: f64, width: f64, period: f64| Waveform::Pulse {
+        v_low: 0.0,
+        v_high: 2.0,
+        delay,
+        width,
+        period,
+    };
+    let steps = |sources: &[(&str, Waveform)]| -> Vec<(f64, f64, String)> {
+        let mut c = buck();
+        for (name, w) in sources {
+            c.current_source(name, NodeId(3), g, w.clone());
+        }
+        let s = Schematic::from_circuit(&c, "steps").unwrap();
+        let c = new_controller(&s, ControllerTemplate::Pid);
+        let r = run(&s, Some(c.clone()), 1.5e-3);
+        let ms = |t: f64| (t * 1e7).round() / 1e4;
+        controller_steps(&s, &c, &r.unwrap().controller.unwrap())
+            .iter()
+            .map(|x| (ms(x.t), ms(x.t_end), x.symbols.join("+")))
+            .collect()
+    };
+
+    // Edges every 0.05 ms from 0.2 ms on; the 17th at 1 ms is not evaluated.
+    let many = steps(&[("I1", pulse(0.2e-3, 0.05e-3, 0.1e-3))]);
+    assert_eq!(many.len(), 17);
+    assert_eq!(many[16], (0.95, 1.0, "I1".into()));
+
+    // Always on after the first edge, and never on.
+    let still = steps(&[
+        ("I1", pulse(0.2e-3, 0.2e-3, 0.2e-3)),
+        ("I2", pulse(0.3e-3, 0.0, 0.2e-3)),
+    ]);
+    assert_eq!(still.len(), 2);
+    assert_eq!((still[1].0, still[1].2.as_str()), (0.2, "I1"));
+
+    // 7.5 µs are 1.5 samples: one step at the first time, whatever the order of the symbols.
+    let step = |t0| Waveform::Step {
+        v0: 0.0,
+        v1: 1.0,
+        t0,
+    };
+    let close = steps(&[
+        ("I1", step(0.5075e-3)),
+        ("I2", step(0.5e-3)),
+        ("I3", step(5e-6)),
+    ]);
+    assert_eq!(close.len(), 2);
+    assert_eq!(close[0].1, 0.5);
+    assert_eq!((close[1].0, close[1].2.as_str()), (0.5, "I2+I1"));
+}
+
 /// The design of the core, put into the template, does in the full simulation of the script what
 /// it promises: the dip after the load step from 10 A to 20 A. (The prediction is for small
 /// steps at a fixed load, so the two loads bracket it.)

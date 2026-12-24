@@ -1171,8 +1171,12 @@ pub fn simulate_controlled(
         })
 }
 
-/// Largest number of steps that [`controller_steps`] evaluates (count).
+/// Largest number of steps after the start that [`controller_steps`] evaluates (count).
 const MAX_STEPS: usize = 16;
+
+/// Shortest time between two steps that are evaluated separately, in sampling periods (count): too
+/// few samples say nothing about overshoot and settling.
+const SEPARATE_SAMPLES: f64 = 4.0;
 
 /// A source or switch that repeats faster than this many sampling periods is part of the
 /// operation of the circuit and not a step (count).
@@ -1205,8 +1209,8 @@ pub struct ControllerStep {
     pub figures: StepFigures,
 }
 
-/// Times in s after 0 and before `t_stop` at which the symbol changes the circuit abruptly, up
-/// to [`MAX_STEPS`]; none for a symbol that switches or repeats faster than `slowest` (s).
+/// Times in s after 0 and before `t_stop` at which the symbol changes the circuit abruptly, the
+/// first ones up to one more than [`MAX_STEPS`] (the end of the last step); none for a symbol that switches or repeats faster than `slowest` (s).
 fn step_times(data: &SymbolData, slowest: f64, t_stop: f64) -> Vec<f64> {
     let waveform = |w: &Waveform| match w {
         Waveform::Step { v0, v1, t0 } if v0 != v1 => vec![*t0],
@@ -1216,7 +1220,14 @@ fn step_times(data: &SymbolData, slowest: f64, t_stop: f64) -> Vec<f64> {
             delay,
             width,
             period,
-        } if v_low != v_high && *period >= slowest => (0..MAX_STEPS)
+        } if v_low != v_high && *width >= *period => vec![*delay],
+        Waveform::Pulse {
+            v_low,
+            v_high,
+            delay,
+            width,
+            period,
+        } if v_low != v_high && *width > 0.0 && *period >= slowest => (0..=MAX_STEPS)
             .flat_map(|k| {
                 let start = delay + k as f64 * period;
                 [start, start + width]
@@ -1250,7 +1261,7 @@ fn step_times(data: &SymbolData, slowest: f64, t_stop: f64) -> Vec<f64> {
     };
     times.retain(|t| *t > 0.0 && *t < t_stop);
     times.sort_by(f64::total_cmp);
-    times.truncate(MAX_STEPS);
+    times.truncate(MAX_STEPS + 1);
     times
 }
 
@@ -1270,7 +1281,9 @@ fn set_point(controller: &CircuitController, input: &str) -> Option<f64> {
 
 /// Overshoot, undershoot and settling time of the controlled values in a finished run `trace` of
 /// `schematic` with `controller`, after the start and after every step of a source or of a slow
-/// switch that the controller does not set (a load step), at most 16 steps. Only inputs with a set
+/// switch that the controller does not set (a load step), the first 16 steps. Steps that follow each
+/// other within four sampling periods count as one, at the time of the first and with the names of
+/// all; one so close to the start belongs to the start, without a name. Only inputs with a set
 /// point count: a parameter `<x>_ref` of the script for the input `<x>` or `<x>_out`
 /// (`v_ref` for `v_out`). The figures are those of [`jouleon_core::circuit::step_response`].
 pub fn controller_steps(
@@ -1282,26 +1295,28 @@ pub fn controller_steps(
         return Vec::new();
     };
     let t_sample = (last - first) / (trace.times.len().max(2) - 1) as f64;
-    let mut steps: Vec<(f64, Vec<String>)> = vec![(0.0, Vec::new())];
+    let mut changes: Vec<(f64, &str)> = Vec::new();
     for s in &schematic.symbols {
-        if controller.outputs.iter().any(|o| o.gates.contains(&s.name)) {
-            continue;
-        }
-        for t in step_times(&s.data, SLOW_SAMPLES * t_sample, last) {
-            // Changes within one sampling period are one step.
-            match steps.iter_mut().find(|x| (x.0 - t).abs() < t_sample) {
-                Some(x) => {
-                    if x.0 > 0.0 && !x.1.contains(&s.name) {
-                        x.1.push(s.name.clone());
-                    }
-                }
-                None => steps.push((t, vec![s.name.clone()])),
-            }
+        if !controller.outputs.iter().any(|o| o.gates.contains(&s.name)) {
+            let times = step_times(&s.data, SLOW_SAMPLES * t_sample, last);
+            changes.extend(times.into_iter().map(|t| (t, s.name.as_str())));
         }
     }
-    steps.sort_by(|a, b| a.0.total_cmp(&b.0));
-    steps.truncate(MAX_STEPS + 1);
+    changes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut steps: Vec<(f64, Vec<String>)> = vec![(0.0, Vec::new())];
+    for (t, name) in changes {
+        match steps.last_mut() {
+            Some((t_0, names)) if t - *t_0 < SEPARATE_SAMPLES * t_sample => {
+                if *t_0 > 0.0 && !names.iter().any(|n| n == name) {
+                    names.push(name.into());
+                }
+            }
+            _ => steps.push((t, vec![name.into()])),
+        }
+    }
+    // The step after the last evaluated one still ends it.
     let ends: Vec<f64> = steps.iter().skip(1).map(|s| s.0).chain([last]).collect();
+    steps.truncate(MAX_STEPS + 1);
     let mut out = Vec::new();
     for input in &trace.inputs {
         let Some(reference) = set_point(controller, &input.name).filter(|r| *r != 0.0) else {
