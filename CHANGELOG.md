@@ -8,7 +8,10 @@ All notable changes to `jouleon-io` are listed here. The format follows
 
 ### Changed
 
-- Requires `jouleon-library` 3.3.0 (MOSFETs G3R40MT12K and G3F25MT06K). No code change.
+- Requires `jouleon-library` 3.3.0 (MOSFETs G3R40MT12K and G3F25MT06K).
+- An embedded component may have the part number of a real built-in part; the project's record
+  counts. Without this, a project stored with its own record of such a part could not be opened
+  any more. Ids of built-in example parts stay reserved.
 
 ## [4.3.0] - 2026-12-24
 

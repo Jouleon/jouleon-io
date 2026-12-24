@@ -317,6 +317,30 @@ fn component_id_clash_with_builtin_part_is_a_validation_error() {
     assert!(matches!(evaluate_document(&doc), Err(IoError::Invalid(_))));
 }
 
+/// A project stored with its own record of a part number stays readable when the built-in library
+/// gets that part, and keeps its own values.
+#[test]
+fn own_record_of_a_real_part_wins_over_the_builtin_one() {
+    let mut own = jouleon_library::find("G3R40MT12K").unwrap();
+    own.electrical.r_ds_on_25 *= 2.0;
+    let mut doc = ProjectDocument::from_json(V7).unwrap();
+    for p in &mut doc.project.parts {
+        if p.library_id == "example-embedded-si-100v" {
+            p.library_id = own.id.clone();
+        }
+    }
+    doc.components.parts = vec![own.clone()];
+    let doc = ProjectDocument::from_json(&doc.to_json().unwrap()).unwrap();
+    let c = doc.resolve_component("G3R40MT12K").unwrap();
+    assert_eq!(c.origin, ComponentOrigin::Project);
+    assert!(matches!(&c.record, LibraryRecord::Mosfet(s) if *s == own));
+    let with_own = evaluate_document(&doc).unwrap();
+    let mut builtin = doc.clone();
+    builtin.components.parts.clear();
+    let with_builtin = evaluate_document(&builtin).unwrap();
+    assert_ne!(with_own, with_builtin);
+}
+
 #[test]
 fn bad_components_sections_are_errors_not_panics() {
     for bad in [

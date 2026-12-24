@@ -472,8 +472,8 @@ pub fn evaluate_file_with_waveforms_observed(
 /// # Errors
 ///
 /// Those of [`evaluate`], plus [`IoError::Invalid`] when [`ProjectDocument::validate`] fails
-/// (invalid component record, duplicate component id, or a component id that is also a
-/// built-in part id). Never panics.
+/// (invalid component record, duplicate component id, or a component id that is also the id of
+/// a built-in example part). Never panics.
 pub fn evaluate_document(doc: &ProjectDocument) -> Result<ProjectResult, IoError> {
     evaluate_document_with_waveforms_observed(doc, &mut |_| Control::Continue).map(|e| e.result)
 }

@@ -5,8 +5,8 @@
 //! the same JSON shape as the user library file `user_library.json` written by the datasheet
 //! import, without its `format_version`). A placement's `library_id` is looked up first in the
 //! project's components and then in the built-in library ([`resolve_component`]); an embedded
-//! component must not reuse a built-in id ([`validate_components`]), so the order never
-//! decides between two records.
+//! component must not reuse the id of a built-in example part ([`validate_components`]). A real
+//! part number may be in both; then the project's own record counts.
 
 use jouleon_library::datasheet::LibraryRecord;
 use jouleon_library::{Library, Switch};
@@ -88,8 +88,9 @@ fn builtin_record(id: &str) -> Option<LibraryRecord> {
 ///   every record, `example-*` ids only for example records; IGBT value ranges; ids unique
 ///   across `parts` and `igbts`);
 /// - every number of a MOSFET record is finite (so that the file round trip is lossless);
-/// - no component id is also the id of a built-in part (a project component never shadows a
-///   built-in one).
+/// - no component id is also the id of a built-in example part. The part number of a real built-in
+///   part is allowed: a project may have been stored with its own record before the library got
+///   that part, and then the project's record counts ([`resolve_component`]).
 ///
 /// # Errors
 ///
@@ -106,7 +107,7 @@ pub fn validate_components(components: &Library) -> Result<(), IoError> {
         .map(|s| s.id.as_str())
         .chain(components.igbts.iter().map(|r| r.id.as_str()));
     for id in ids {
-        if builtin_record(id).is_some() {
+        if builtin_record(id).is_some() && jouleon_library::is_example_id(id) {
             return Err(IoError::Invalid(format!(
                 "components: id \"{id}\" is already used by a part of the built-in library; \
                  give the embedded component a different id"
