@@ -54,7 +54,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use jouleon_core::circuit::{
-    Circuit, Control, ControlTrace, NodeId, Progress, SwitchingOptions, SwitchingResult,
+    step_response, Circuit, Control, ControlTrace, NodeId, Progress, StepFigures, StepWindow,
+    SwitchingOptions, SwitchingResult, Waveform,
 };
 use jouleon_core::circuit::{ControlLoop, ControlSample, ControlSignal, Controller, DutyOutput};
 use rhai::packages::{
@@ -289,6 +290,15 @@ impl ControllerTemplate {
         Self::ALL.into_iter().find(|t| t.key() == key)
     }
 
+    /// Value `tune_pi` or `tune_pid` of the editable parameter `controller`
+    /// ([`tunable_controller`]).
+    pub fn tune_key(self) -> &'static str {
+        match self {
+            ControllerTemplate::Pi => "tune_pi",
+            ControllerTemplate::Pid => "tune_pid",
+        }
+    }
+
     /// The script.
     pub fn script(self) -> &'static str {
         match self {
@@ -440,6 +450,65 @@ pub fn new_controller(schematic: &Schematic, template: ControllerTemplate) -> Ci
         parameters: template.parameters(),
         script: template.script().into(),
     }
+}
+
+/// A controller for `schematic` that takes the gains of `template` (`kp`, `ki` and for the PID
+/// controller `kd`, `t_f`) and is switched on. An `old` one that has them stays as it is, with its
+/// script, connections, timing and other parameters. One with the script of the other template gets the
+/// script of `template` and its missing parameters and keeps the rest. Without an old one it is
+/// [`new_controller`].
+///
+/// # Errors
+///
+/// [`ControllerError`] when `old` has a script of its own without these parameters: it would be
+/// lost.
+pub fn tunable_controller(
+    schematic: &Schematic,
+    old: Option<CircuitController>,
+    template: ControllerTemplate,
+) -> Result<CircuitController, ControllerError> {
+    let Some(mut c) = old else {
+        return Ok(new_controller(schematic, template));
+    };
+    let has = |c: &CircuitController, name: &str| c.parameters.iter().any(|p| p.name == name);
+    let fits = match template {
+        // A derivative part would stay with its old gain.
+        ControllerTemplate::Pi => {
+            ["v_ref", "kp", "ki"].iter().all(|n| has(&c, n)) && !has(&c, "kd")
+        }
+        ControllerTemplate::Pid => ["v_ref", "kp", "ki", "kd", "t_f"]
+            .iter()
+            .all(|n| has(&c, n)),
+    };
+    if !fits {
+        let ready_made = ControllerTemplate::ALL
+            .iter()
+            .any(|t| t.script().trim() == c.script.trim());
+        if !ready_made {
+            return Err(ControllerError::new(format!(
+                "its own script does not have the parameters of a {} controller; write the gains \
+                 into the script, or replace it with controller = {}",
+                template.key().to_uppercase(),
+                template.key()
+            )));
+        }
+        c.script = template.script().into();
+        let wanted = template.parameters();
+        for t in ControllerTemplate::ALL {
+            // Parameters that only the script before used.
+            c.parameters.retain(|p| {
+                wanted.iter().any(|w| w.name == p.name)
+                    || !t.parameters().iter().any(|x| x.name == p.name)
+            });
+        }
+        for p in wanted {
+            if !has(&c, &p.name) {
+                c.parameters.push(p);
+            }
+        }
+    }
+    c.enabled = true;
+    Ok(c)
 }
 
 fn check_name(what: &str, name: &str, reserved: &[&str]) -> Result<(), ControllerError> {
@@ -1168,6 +1237,184 @@ pub fn simulate_controlled(
             let script_error = failed.borrow_mut().take();
             script_error.map_or(CircuitRunError::Solver(e), CircuitRunError::Controller)
         })
+}
+
+/// Largest number of steps after the start that [`controller_steps`] evaluates (count).
+const MAX_STEPS: usize = 16;
+
+/// Shortest time between two steps that are evaluated separately, in sampling periods (count): too
+/// few samples say nothing about overshoot and settling.
+const SEPARATE_SAMPLES: f64 = 4.0;
+
+/// A source or switch that repeats faster than this many sampling periods is part of the
+/// operation of the circuit and not a step (count).
+const SLOW_SAMPLES: f64 = 20.0;
+
+/// Half the width of the band in which a controlled value counts as settled, relative to its set
+/// point (dimensionless).
+const SETTLING_BAND: f64 = 0.01;
+
+/// How a controlled value answered one step in the circuit.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[non_exhaustive]
+pub struct ControllerStep {
+    /// Time of the step in s; 0 is the start of the run.
+    pub t: f64,
+    /// End of the evaluation in s: the next step or the end of the run.
+    pub t_end: f64,
+    /// What stepped: names of the symbols; empty for the start of the run.
+    pub symbols: Vec<String>,
+    /// Name of the controlled input.
+    pub input: String,
+    /// SI unit of the input, of `reference`, `band` and the values in `figures`.
+    pub unit: String,
+    /// Set point.
+    pub reference: f64,
+    /// Half the width of the band for the settling time: 1 % of the set point.
+    pub band: f64,
+    /// Overshoot, undershoot, settling time and remaining error, from the samples of the
+    /// controller.
+    pub figures: StepFigures,
+}
+
+/// Times in s after 0 and before `t_stop` at which the symbol changes the circuit abruptly, the
+/// first ones: enough for [`MAX_STEPS`] and the end of the last one, also when both edges of a short
+/// pulse count as one step; none for a symbol that switches or repeats faster than `slowest` (s).
+fn step_times(data: &SymbolData, slowest: f64, t_stop: f64) -> Vec<f64> {
+    let waveform = |w: &Waveform| match w {
+        Waveform::Step { v0, v1, t0 } if v0 != v1 => vec![*t0],
+        Waveform::Pulse {
+            v_low,
+            v_high,
+            delay,
+            width,
+            period,
+        } if v_low != v_high && *width >= *period => vec![*delay],
+        Waveform::Pulse {
+            v_low,
+            v_high,
+            delay,
+            width,
+            period,
+        } if v_low != v_high && *width > 0.0 && *period >= slowest => (0..=MAX_STEPS)
+            .flat_map(|k| {
+                let start = delay + k as f64 * period;
+                [start, start + width]
+            })
+            .collect(),
+        // A jump is written as two points that are close together.
+        Waveform::Pwl { points } => points
+            .windows(2)
+            .filter(|w| w[0].1 != w[1].1 && w[1].0 - w[0].0 < 0.05 * slowest)
+            .map(|w| w[0].0)
+            .collect(),
+        _ => Vec::new(),
+    };
+    let mut times = match data {
+        SymbolData::VoltageSource { waveform: w } | SymbolData::CurrentSource { waveform: w } => {
+            waveform(w)
+        }
+        SymbolData::Switch { gate, .. }
+        | SymbolData::Igbt { gate, .. }
+        | SymbolData::Mosfet { gate, .. }
+            if gate.sine.is_none() && gate.period() >= slowest =>
+        {
+            (0..=MAX_STEPS)
+                .flat_map(|k| {
+                    let start = (gate.phase + k as f64 - 1.0) * gate.period();
+                    [start, start + gate.duty * gate.period()]
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    times.retain(|t| *t > 0.0 && *t < t_stop);
+    times.sort_by(f64::total_cmp);
+    times.truncate(2 * (MAX_STEPS + 1));
+    times
+}
+
+/// The set point of an input: the parameter `<x>_ref` of the script for an input `<x>` or
+/// `<x>_out`, as in the templates (`v_ref` for `v_out`).
+fn set_point(controller: &CircuitController, input: &str) -> Option<f64> {
+    let named = |n: &str| {
+        let n = format!("{n}_ref");
+        controller
+            .parameters
+            .iter()
+            .find(|p| p.name == n)
+            .map(|p| p.value)
+    };
+    named(input).or_else(|| named(input.strip_suffix("_out")?))
+}
+
+/// Overshoot, undershoot and settling time of the controlled values in a finished run `trace` of
+/// `schematic` with `controller`, after the start and after every step of a source or of a slow
+/// switch that the controller does not set (a load step), the first 16 steps. Steps that follow each
+/// other within four sampling periods count as one, at the time of the first and with the names of
+/// all; one so close to the start belongs to the start, without a name. Only inputs with a set
+/// point count: a parameter `<x>_ref` of the script for the input `<x>` or `<x>_out`
+/// (`v_ref` for `v_out`). The figures are those of [`jouleon_core::circuit::step_response`].
+pub fn controller_steps(
+    schematic: &Schematic,
+    controller: &CircuitController,
+    trace: &ControllerTrace,
+) -> Vec<ControllerStep> {
+    let (Some(first), Some(&last)) = (trace.times.first(), trace.times.last()) else {
+        return Vec::new();
+    };
+    let t_sample = (last - first) / (trace.times.len().max(2) - 1) as f64;
+    let mut changes: Vec<(f64, &str)> = Vec::new();
+    for s in &schematic.symbols {
+        if !controller.outputs.iter().any(|o| o.gates.contains(&s.name)) {
+            let times = step_times(&s.data, SLOW_SAMPLES * t_sample, last);
+            changes.extend(times.into_iter().map(|t| (t, s.name.as_str())));
+        }
+    }
+    changes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut steps: Vec<(f64, Vec<String>)> = vec![(0.0, Vec::new())];
+    for (t, name) in changes {
+        match steps.last_mut() {
+            Some((t_0, names)) if t - *t_0 < SEPARATE_SAMPLES * t_sample => {
+                if *t_0 > 0.0 && !names.iter().any(|n| n == name) {
+                    names.push(name.into());
+                }
+            }
+            _ => steps.push((t, vec![name.into()])),
+        }
+    }
+    // The step after the last evaluated one still ends it.
+    let ends: Vec<f64> = steps.iter().skip(1).map(|s| s.0).chain([last]).collect();
+    steps.truncate(MAX_STEPS + 1);
+    let mut out = Vec::new();
+    for input in &trace.inputs {
+        let Some(reference) = set_point(controller, &input.name).filter(|r| *r != 0.0) else {
+            continue;
+        };
+        let band = SETTLING_BAND * reference.abs();
+        for ((t, symbols), &t_end) in steps.iter().zip(&ends) {
+            let window = StepWindow {
+                t_step: *t,
+                t_end: Some(t_end),
+                reference,
+                band,
+            };
+            // Too few samples between two steps: nothing to say about this one.
+            if let Ok(figures) = step_response(&trace.times, &input.values, &window) {
+                out.push(ControllerStep {
+                    t: *t,
+                    t_end,
+                    symbols: symbols.clone(),
+                    input: input.name.clone(),
+                    unit: input.unit.clone(),
+                    reference,
+                    band,
+                    figures,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Keeps `e` for the caller of the simulation and ends the run.

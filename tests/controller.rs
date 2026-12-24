@@ -7,15 +7,16 @@
 //! duty cycle at rest is V_ref / V_in.
 
 use jouleon_core::circuit::{
-    Circuit, Control, ControlLoop, ControlSample, ControlSignal, DutyOutput, NodeId, Pwm,
-    SwitchingOptions, Waveform,
+    Circuit, Control, ControlLaw, ControlLoop, ControlPlant, ControlSample, ControlSignal,
+    DesignTarget, DutyOutput, NodeId, PlantKind, Pwm, SwitchingOptions, Waveform,
 };
 use jouleon_io::schematic::Schematic;
 use jouleon_io::{
-    apply_edits, controller_gates, controller_signals, editable_parameters, new_circuit_project,
-    new_controller, simulate_controlled, simulate_schematic, CircuitAnalysis, CircuitAnalysisMode,
-    CircuitController, CircuitRun, CircuitRunError, ControllerError, ControllerOutput,
-    ControllerParameter, ControllerTemplate, Edit, EditValue, ProjectDocument, Study,
+    apply_edits, controller_gates, controller_signals, controller_steps, editable_parameters,
+    new_circuit_project, new_controller, simulate_controlled, simulate_schematic, CircuitAnalysis,
+    CircuitAnalysisMode, CircuitController, CircuitRun, CircuitRunError, ControllerError,
+    ControllerOutput, ControllerParameter, ControllerTemplate, Edit, EditValue, ProjectDocument,
+    Study,
 };
 use jouleon_library::Library;
 
@@ -188,6 +189,187 @@ fn an_integral_part_holds_the_set_point_through_a_load_step() {
             assert!((d[k] - expected).abs() < 1.5e-3, "d[{k}] = {}", d[k]);
         }
     }
+}
+
+/// The steps of the circuit are found (the start and the load switch at 2 ms, not the PWM
+/// switches), and their figures are those of the samples, evaluated here by hand.
+#[test]
+fn steps_and_their_figures() {
+    let s = schematic();
+    let c = new_controller(&s, ControllerTemplate::Pid);
+    let r = run(&s, Some(c.clone()), 3.9e-3)
+        .unwrap()
+        .controller
+        .unwrap();
+    let steps = controller_steps(&s, &c, &r);
+    // Only v_out has a set point (v_ref), i_l has none.
+    assert_eq!(steps.len(), 2);
+    let (start, load) = (&steps[0], &steps[1]);
+    assert_eq!((start.t, start.t_end), (0.0, 2e-3));
+    assert!(start.symbols.is_empty());
+    assert_eq!(load.symbols, ["S3"]);
+    assert_eq!(load.t, 2e-3);
+    assert_eq!(
+        (load.input.as_str(), load.unit.as_str(), load.reference),
+        ("v_out", "V", 12.0)
+    );
+    assert!((load.band - 0.12).abs() < 1e-12);
+    let v = &r.inputs[0].values;
+    let after = &v[400..];
+    let dip = after.iter().copied().fold(f64::INFINITY, f64::min);
+    assert!((load.figures.undershoot - (12.0 - dip)).abs() < 1e-12);
+    let outside = after.iter().rposition(|x| (x - 12.0).abs() > 0.12).unwrap() as f64;
+    let t = load.figures.t_settling.unwrap() * F_SW;
+    assert!(t > outside && t < outside + 1.0, "{t} periods, {outside}");
+    // The start from 0 V falls short by the whole set point.
+    assert_eq!(start.figures.undershoot, 12.0);
+
+    // Without a set point there is nothing to evaluate; other names work by the same rule.
+    let mut other = c.clone();
+    other.parameters[0].name = "v_soll".into();
+    assert!(controller_steps(&s, &other, &r).is_empty());
+    other.parameters[0].name = "v_out_ref".into();
+    assert_eq!(controller_steps(&s, &other, &r), steps);
+}
+
+/// Sources that step count, sources and switches at the speed of the PWM do not.
+#[test]
+fn steps_of_sources() {
+    let g = NodeId::GROUND;
+    let mut c = buck();
+    let (vin, out) = (NodeId(1), NodeId(3));
+    let pulse = |delay: f64, period: f64| Waveform::Pulse {
+        v_low: 0.0,
+        v_high: 1.0,
+        delay,
+        width: 0.5 * period,
+        period,
+    };
+    let step = |t0| Waveform::Step {
+        v0: 0.0,
+        v1: 1.0,
+        t0,
+    };
+    let ramp = |t: f64| Waveform::Pwl {
+        points: vec![(0.0, 0.0), (0.3e-3, 0.0), (0.3e-3 + t, 1.0), (1.0, 1.0)],
+    };
+    c.current_source("I1", out, g, step(0.1e-3))
+        .current_source("I2", out, g, step(0.2e-3))
+        .current_source("I3", vin, g, step(0.2e-3))
+        .current_source("I4", out, g, ramp(1e-9))
+        .current_source("I5", out, g, ramp(0.2e-3))
+        .current_source("I6", out, g, pulse(0.4e-3, 0.4e-3))
+        .current_source("I7", out, g, pulse(0.0, 1.0 / F_SW));
+    let s = Schematic::from_circuit(&c, "steps").unwrap();
+    let c = new_controller(&s, ControllerTemplate::Pid);
+    let r = run(&s, Some(c.clone()), 0.7e-3)
+        .unwrap()
+        .controller
+        .unwrap();
+    let found: Vec<(f64, String)> = controller_steps(&s, &c, &r)
+        .iter()
+        .map(|x| ((x.t * 1e7).round() / 1e4, x.symbols.join("+")))
+        .collect();
+    let expected = [
+        (0.0, ""),
+        (0.1, "I1"),
+        (0.2, "I2+I3"),
+        (0.3, "I4"),
+        (0.4, "I6"),
+        (0.6, "I6"),
+    ];
+    assert_eq!(found, expected.map(|(t, n)| (t, n.to_string())));
+}
+
+/// Many steps: the first 16 count and each ends at the next step, also the last one. Steps a few
+/// samples apart are one; a source that never changes is none, also when it is written as a pulse.
+#[test]
+fn steps_that_are_many_close_or_none() {
+    let g = NodeId::GROUND;
+    let pulse = |delay: f64, width: f64, period: f64| Waveform::Pulse {
+        v_low: 0.0,
+        v_high: 2.0,
+        delay,
+        width,
+        period,
+    };
+    let steps = |sources: &[(&str, Waveform)]| -> Vec<(f64, f64, String)> {
+        let mut c = buck();
+        for (name, w) in sources {
+            c.current_source(name, NodeId(3), g, w.clone());
+        }
+        let s = Schematic::from_circuit(&c, "steps").unwrap();
+        let c = new_controller(&s, ControllerTemplate::Pid);
+        let r = run(&s, Some(c.clone()), 1.5e-3);
+        let ms = |t: f64| (t * 1e7).round() / 1e4;
+        controller_steps(&s, &c, &r.unwrap().controller.unwrap())
+            .iter()
+            .map(|x| (ms(x.t), ms(x.t_end), x.symbols.join("+")))
+            .collect()
+    };
+
+    // Edges every 0.05 ms from 0.2 ms on; the 17th at 1 ms is not evaluated.
+    let many = steps(&[("I1", pulse(0.2e-3, 0.05e-3, 0.1e-3))]);
+    assert_eq!(many.len(), 17);
+    assert_eq!(many[16], (0.95, 1.0, "I1".into()));
+
+    // Always on after the first edge, and never on.
+    let still = steps(&[
+        ("I1", pulse(0.2e-3, 0.2e-3, 0.2e-3)),
+        ("I2", pulse(0.3e-3, 0.0, 0.2e-3)),
+    ]);
+    assert_eq!(still.len(), 2);
+    assert_eq!((still[1].0, still[1].2.as_str()), (0.2, "I1"));
+
+    // 7.5 µs are 1.5 samples: one step at the first time, whatever the order of the symbols.
+    let step = |t0| Waveform::Step {
+        v0: 0.0,
+        v1: 1.0,
+        t0,
+    };
+    let close = steps(&[
+        ("I1", step(0.5075e-3)),
+        ("I2", step(0.5e-3)),
+        ("I3", step(5e-6)),
+    ]);
+    assert_eq!(close.len(), 2);
+    assert_eq!(close[0].1, 0.5);
+    assert_eq!((close[1].0, close[1].2.as_str()), (0.5, "I2+I1"));
+}
+
+/// The design of the core, put into the template, does in the full simulation of the script what
+/// it promises: the dip after the load step from 10 A to 20 A. (The prediction is for small
+/// steps at a fixed load, so the two loads bracket it.)
+#[test]
+fn a_designed_controller_behaves_as_predicted() {
+    let s = schematic();
+    let mut plant = ControlPlant::new(PlantKind::Buck, V_IN, 12.0, 20.0, 4.7e-6, 200e-6, F_SW);
+    plant.r_l = 2e-3;
+    let mut target = DesignTarget::new(&plant);
+    target.i_out_min = 10.0;
+    let d = plant.design(ControlLaw::Pid, &target).unwrap();
+    let mut c = new_controller(&s, ControllerTemplate::Pid);
+    for (name, value) in [
+        ("kp", d.gains.kp),
+        ("ki", d.gains.ki),
+        ("kd", d.gains.kd),
+        ("t_f", d.gains.t_f),
+    ] {
+        set(&mut c, name, value);
+    }
+    let r = run(&s, Some(c.clone()), 3.9e-3)
+        .unwrap()
+        .controller
+        .unwrap();
+    let steps = controller_steps(&s, &c, &r);
+    let dip = steps[1].figures.undershoot / 10.0;
+    let (a, b) = (
+        d.full_load.deviation_per_ampere.unwrap(),
+        d.min_load.deviation_per_ampere.unwrap(),
+    );
+    assert!(dip > 0.93 * a && dip < 1.07 * b, "{dip} V/A, {a} to {b}");
+    assert!(steps[1].figures.t_settling.unwrap() < 0.5e-3);
+    assert!(steps[1].figures.final_ripple < 1e-3);
 }
 
 #[test]
@@ -932,4 +1114,84 @@ fn the_difference_of_two_scripts_shows_the_changed_lines() {
     );
     assert_eq!(old.as_deref(), Some("–"));
     assert_eq!(new.as_deref(), Some("line 3: let a = 1;"));
+}
+
+/// The project with `controller`.
+fn document(controller: Option<CircuitController>) -> ProjectDocument {
+    let mut doc = project();
+    if let Study::Circuit { analysis, .. } = &mut doc.project.study {
+        analysis.controller = controller;
+    }
+    doc
+}
+
+/// New gains keep a controller that takes them, with everything the user made of it; `pid` puts in a
+/// fresh one. A controller of the other form changes its script and keeps the rest, an own
+/// script without the parameters is not replaced silently.
+#[test]
+fn new_gains_keep_the_controller_of_the_user() {
+    let mut doc = document(None);
+    let gains: [(&str, EditValue); 5] = [
+        ("controller", "tune_pid".into()),
+        ("controller.kp", 0.0025.into()),
+        ("controller.ki", 63.0.into()),
+        ("controller.kd", 6e-7.into()),
+        ("controller.t_f", 2.5e-6.into()),
+    ];
+    // Without a controller it is the ready-made one.
+    let (fresh, _) = edit(&doc, &gains).unwrap();
+    let (same, _) = edit(
+        &doc,
+        &[&[("controller", "pid".into())], &gains[1..]].concat(),
+    )
+    .unwrap();
+    assert_eq!(controller(&fresh), controller(&same));
+
+    // An edited one stays, but is switched on.
+    let mut own = new_controller(&schematic(), ControllerTemplate::Pid);
+    own.enabled = false;
+    own.t_sample = Some(1e-5);
+    own.t_delay = Some(2e-6);
+    own.script = format!("// mine\n{}", own.script);
+    own.outputs[0].initial = Some(0.25);
+    own.parameters.push(ControllerParameter {
+        name: "d_start".into(),
+        value: 0.25,
+    });
+    set(&mut own, "d_max", 0.5);
+    doc = document(Some(own.clone()));
+    let (tuned, _) = edit(&doc, &gains).unwrap();
+    let mut expected = own.clone();
+    expected.enabled = true;
+    for (name, x) in [("kp", 0.0025), ("ki", 63.0), ("kd", 6e-7), ("t_f", 2.5e-6)] {
+        set(&mut expected, name, x);
+    }
+    assert_eq!(controller(&tuned), Some(&expected));
+
+    // PI gains do not fit into an own PID script: its derivative part would stay.
+    let pi_gains: [(&str, EditValue); 3] = [
+        ("controller", "tune_pi".into()),
+        ("controller.kp", 0.001.into()),
+        ("controller.ki", 10.0.into()),
+    ];
+    let e = edit(&doc, &pi_gains).unwrap_err();
+    assert!(
+        e.contains("own script") && e.contains("controller = pi"),
+        "{e}"
+    );
+
+    // The ready-made script changes its form; connections, timing and own numbers stay.
+    own.script = ControllerTemplate::Pid.script().into();
+    doc = document(Some(own.clone()));
+    let (pi, _) = edit(&doc, &pi_gains).unwrap();
+    let c = controller(&pi).unwrap();
+    assert_eq!(c.script, ControllerTemplate::Pi.script());
+    assert_eq!((c.t_sample, c.t_delay), (own.t_sample, own.t_delay));
+    assert_eq!((&c.inputs, &c.outputs), (&own.inputs, &own.outputs));
+    let names: Vec<&str> = c.parameters.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["v_ref", "kp", "ki", "d_max", "d_start"]);
+    let (pid, _) = edit(&pi, &gains).unwrap();
+    let c = controller(&pid).unwrap();
+    assert_eq!(c.script, ControllerTemplate::Pid.script());
+    assert_eq!(c.parameters.len(), 7);
 }
