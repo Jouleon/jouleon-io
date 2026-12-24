@@ -401,3 +401,8 @@ fn empty_thermal_chain_is_no_thermal_chain() {
     let c = at(50.0, 800.0, 25.0, &[]);
     error(m.mosfet_record(&c, &input()), "no thermal chain");
 }
+
+#[test]
+fn text_behind_a_comment_counts() {
+    close(formula("2<!-- x -->*3").unwrap(), 6.0);
+}

@@ -264,12 +264,14 @@ fn children<'a>(n: Node<'a, 'a>, name: &'static str) -> impl Iterator<Item = Nod
     n.children().filter(move |c| c.tag_name().name() == name)
 }
 
+/// The whole text of `n`, also behind a comment inside it.
+fn own_text(n: Node) -> String {
+    let parts = n.children().filter(Node::is_text).filter_map(|t| t.text());
+    parts.collect::<String>().trim().to_owned()
+}
+
 fn text(n: Node, name: &str) -> String {
-    child(n, name)
-        .and_then(|c| c.text())
-        .unwrap_or("")
-        .trim()
-        .to_owned()
+    child(n, name).map(own_text).unwrap_or_default()
 }
 
 fn number(what: &str, s: &str) -> Result<f64> {
@@ -301,7 +303,7 @@ fn optional(what: &str, n: Node, name: &str) -> Result<Option<f64>> {
 /// from the outside to the rows.
 fn rows(what: &str, n: Node, levels: &[&'static str], out: &mut Vec<f64>) -> Result<()> {
     match levels.split_first() {
-        None => out.extend(numbers(what, n.text().unwrap_or(""))?),
+        None => out.extend(numbers(what, &own_text(n))?),
         Some((first, rest)) => {
             for c in n.children().filter(|c| c.tag_name().name() == *first) {
                 rows(what, c, rest, out)?;
@@ -478,8 +480,7 @@ impl PlecsModel {
         m.comment = child(package, "Comment")
             .map(|c| {
                 children(c, "Line")
-                    .filter_map(|l| l.text())
-                    .map(|l| l.trim().to_owned())
+                    .map(own_text)
                     .filter(|l| !l.is_empty())
                     .collect()
             })
