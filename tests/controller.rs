@@ -286,7 +286,6 @@ fn script_errors_name_their_place() {
 /// A project of somebody else can neither hang the program, nor fill the memory, nor read files.
 #[test]
 fn a_hostile_script_is_stopped() {
-    let s = schematic();
     // Every array, map and text is as large as allowed, and every operation copies one.
     let copies = "let a = zeros(999); loop { let b = a; b[0] = 2; }";
     for body in [
@@ -329,15 +328,35 @@ fn a_hostile_script_is_stopped() {
         "let a = zeros(999); loop { #{ a: a, b: a, c: a, d: a }; }",
         "let a = []; loop { a.push(a); }",
         "let a = #{}; loop { a.a = a; a.b = a; }",
+        "let a = zeros(499); for i in 0..499 { a[i] = [0]; } loop { let b = a; }",
+        "loop { try { throw zeros(999); } catch (e) { let x = e; } }",
+        "loop { let a = switch 1 { 1 => zeros(999), _ => 0 }; let b = a; }",
+        "for i in range(0, 9223372036854775807, 3) { let x = i; }",
+        "let k = \"x\"; for i in 0..9 { k += k; } loop { `${k}`; #{ a: k, b: k }; }",
+        "let a = [0]; a.deep(); 0.5",
+        "let a = #{ a: 0 }; a.deep_map(); 0.5",
+        "let a = [0]; a.deep_text(); 0.5",
+        "let a = [0]; a.deep_mixed(); 0.5",
+        "let a = [0]; \"${a}\".x; 0.5",
         // Values nested so deep that comparing, printing or freeing them overflows the stack.
         "let a = [1.5]; for i in 0..998 { a = [a]; } let b = a; a == b",
         "let a = [1.5]; for i in 0..998 { a = [a]; } a.to_string(); 0.5",
         "let a = #{}; for i in 0..198 { a = #{ a: a }; } a in [a]",
         "let a = [1.5]; loop { a[0] = a; }",
     ] {
+        // Script functions with an array or a map as their `this`.
+        let helpers = "
+            fn deep() { loop { this[0] = [this[0]]; } }
+            fn deep_map() { loop { this.a = #{ a: this.a }; } }
+            fn deep_text() { for i in 0..990 { this[0] = [this[0]]; } this.to_string(); }
+            fn deep_mixed() {
+                for i in 0..190 { this[0] = #{ a: this[0] }; }
+                for i in 0..700 { this[0] = [this[0]]; }
+                print(this);
+            }";
         // In control, in init and outside the functions, on a small stack.
         for (script, limit) in [
-            (format!("fn control(m, p) {{ {body} }}"), 10.0),
+            (format!("{helpers} fn control(m, p) {{ {body} }}"), 10.0),
             (
                 format!("fn init(p) {{ let m = #{{ t: 0.0 }}; {body} }} fn control(m, p) {{ 0.5 }}"),
                 10.0,
@@ -383,7 +402,7 @@ fn on_small_stack(script: String) -> Result<(), CircuitRunError> {
 fn a_script_with_arrays_and_a_state_works() {
     // A moving average in a buffer, a lookup table, a helper function that sees `this`.
     let script = "
-        fn init(p) { #{ buf: zeros(64), n: 0, mode: \"start\" } }
+        fn init(p) { #{ buf: zeros(64), n: 0, pi: #{ integral: 0 }, mode: \"start\" } }
         fn filter(x) {
             this.buf.push(x);
             this.buf.shift();
@@ -393,6 +412,7 @@ fn a_script_with_arrays_and_a_state_works() {
         }
         fn control(m, p) {
             this.n += 1;
+            this.pi.integral += 1;
             let y = this.filter(m.v_out);
             let table = [[0.0, 0.1], [1.0, 0.2]];
             if \"v_ref\" in p { this.n += 0; }
@@ -400,7 +420,7 @@ fn a_script_with_arrays_and_a_state_works() {
             this.last = y;
             this.buf[0] = 1.0;
             switch this.mode { \"start\" if this.n > 2 => this.mode = \"run\", _ => () }
-            #{ duty: clamp(table[1][1] + min(this.last, 0.1), 0, 1), n: this.n, len: this.buf.len() }
+            #{ duty: clamp(table[1][1] + min(this.last, 0.1), 0, 1), n: this.n, i: this.pi.integral, len: this.buf.len() }
         }";
     let s = schematic();
     let mut c = pi(&s);
@@ -410,6 +430,7 @@ fn a_script_with_arrays_and_a_state_works() {
     let t = r.controller.unwrap();
     let signal = |n: &str| &t.signals.iter().find(|x| x.name == n).unwrap().values;
     assert_eq!(signal("n")[..3], [1.0, 2.0, 3.0]);
+    assert_eq!(signal("i")[..3], [1.0, 2.0, 3.0]);
     assert!(signal("len").iter().all(|x| *x == 64.0));
 }
 

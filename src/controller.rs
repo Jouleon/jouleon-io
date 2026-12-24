@@ -47,7 +47,7 @@
 //!   array package of Rhai is not among them (`pad` with an array multiplies sizes), the few
 //!   functions of [`register_arrays`] are.
 //!
-//! The worst scripts found take about a second for a call and some ten MB; a normal call takes
+//! The worst scripts found take one to two seconds for a call on a desktop and some ten MB; a normal call takes
 //! microseconds. Between two calls the observer of the run can stop it.
 
 use std::cell::RefCell;
@@ -74,7 +74,8 @@ use crate::schematic::{Schematic, SchematicNetlist, Symbol, SymbolData};
 pub const MAX_OPERATIONS: u64 = 50_000;
 
 /// Largest size of one value of a script: the count of its numbers, texts, arrays and maps, nested
-/// ones included. 16 bytes of text or of a key in a map count as one more.
+/// ones included. 16 bytes of text or of a key in a map count as one more, and an array or map
+/// inside another one counts as 8, because a copy allocates memory for each.
 pub const MAX_VALUES: usize = 1_000;
 
 /// Largest length of a script in bytes.
@@ -749,6 +750,17 @@ fn engine() -> Engine {
         Ok(None)
     });
     register_arrays(&mut e);
+    // Rhai writes an array or map as text by recursion. A script function called on an array has it
+    // as its `this`, which the check of variables does not see, so it may be nested deeply there.
+    for name in ["to_string", "to_debug", "print", "debug"] {
+        const NO_TEXT: &str = "an array or map cannot be made a text; take its values";
+        e.register_fn(name, |_: &mut Array| -> RhaiResult<ImmutableString> {
+            Err(NO_TEXT.into())
+        })
+        .register_fn(name, |_: &mut Map| -> RhaiResult<ImmutableString> {
+            Err(NO_TEXT.into())
+        });
+    }
     State::register(&mut e);
     e.register_fn(
         "clamp",
@@ -775,7 +787,8 @@ fn take_size(x: &Dynamic, depth: usize, left: &mut usize) -> Result<(), &'static
         *left = left.checked_sub(n).ok_or("a value is too large")?;
         Ok(())
     };
-    take(1)?;
+    let inner = depth > 0 && (x.is_array() || x.is_map());
+    take(if inner { 8 } else { 1 })?;
     if depth > MAX_DEPTH {
         return Err("arrays and maps are nested too deep");
     }
@@ -954,8 +967,16 @@ fn compile(script: &str) -> Result<(Engine, AST, bool), ControllerError> {
 /// Message and place of a run-time error, at the innermost call.
 fn runtime_error(e: &EvalAltResult) -> ControllerError {
     let mut inner = e;
-    while let EvalAltResult::ErrorInFunctionCall(_, _, cause, _) = inner {
+    // Rhai reports the size limits without a place: then the innermost call around it counts.
+    let mut place = Position::NONE;
+    while let EvalAltResult::ErrorInFunctionCall(_, _, cause, at) = inner {
+        if !at.is_none() {
+            place = *at;
+        }
         inner = cause;
+    }
+    if !inner.position().is_none() {
+        place = inner.position();
     }
     let message = match inner {
         EvalAltResult::ErrorTooManyOperations(_) => {
@@ -974,7 +995,7 @@ fn runtime_error(e: &EvalAltResult) -> ControllerError {
             bare
         }
     };
-    ControllerError::at(message, inner.position())
+    ControllerError::at(message, place)
 }
 
 /// The controller of one run, ready to be started (once per simulation, as the electro-thermal
