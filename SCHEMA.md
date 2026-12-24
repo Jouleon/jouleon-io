@@ -366,8 +366,10 @@ key and only when it is not empty (V1-IO-01):
   library format version 2 (`COMPONENTS_LIBRARY_VERSION`), the same records the datasheet
   import stores in `user_library.json`. It is read with `jouleon_library::read_library` at
   that version (provenance rules, IGBT ranges, unique ids) plus two checks of
-  `validate_components`: finite MOSFET numbers and **no id of a built-in part**
-  (`IoError::Invalid`). Both lists are optional on read.
+  `validate_components`: finite MOSFET numbers and **no id of a built-in example part**
+  (`IoError::Invalid`). The part number of a real built-in part is allowed (since 4.3.1; no
+  change of the format): the library may get a part that a stored project already has as its own
+  record. Both lists are optional on read.
 - Lookup of `parts[].library_id`: project components first, then the built-in library
   (`resolve_component`). Magnetic materials stay built-in only.
 - `ProjectDocument { project, components }` is the whole file (`from_json`, `to_json`,
