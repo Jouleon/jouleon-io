@@ -466,3 +466,23 @@ fn record_states_the_temperature_dependence() {
     error(record("(1-0.01*(T-25))", 150.0), "must be > 0");
     error(record("v", 25.0), "unknown name \"v\"");
 }
+
+/// Off the middle of the outer axes, so that a swap of two axes cannot hide.
+#[test]
+fn order_of_the_axes() {
+    // 100 A, 1/4 of the way from 400 V to 800 V, 1/10 of the way from 25 °C to 175 °C:
+    // 25 °C: 0.125 mJ; 175 °C: 0.25 mJ.
+    let v = model()
+        .values(&at(100.0, 500.0, 40.0, &[("Vgsoff", -4.0)]))
+        .unwrap();
+    close(v.e_off.unwrap(), 0.9 * 0.125e-3 + 0.1 * 0.25e-3);
+    // 100 A: −5 V: 5.1 V, 0 V: 4.1 V; 1/5 of the way.
+    close(v.v_diode.unwrap(), 4.9);
+    // −5 V at 175 °C and 0 V at 25 °C differ: 6 V and 4 V.
+    let corner = |t_j, v_gs| {
+        let v = model().values(&at(100.0, 800.0, t_j, &[("Vgsoff", v_gs)]));
+        v.unwrap().v_diode.unwrap()
+    };
+    close(corner(175.0, -5.0), 6.0);
+    close(corner(25.0, 0.0), 4.0);
+}
