@@ -110,6 +110,10 @@ rhai = { version = "1.27", default-features = false, features = ["std", "compact
 # this one); pulls burn (MIT OR Apache-2.0, pure Rust). Optional so that the default build of
 # jouleon-io and its users does not compile burn.
 jouleon-surrogate = { workspace = true, optional = true }
+# XML of the PLECS thermal descriptions (module `plecs`): read-only tree, MIT OR Apache-2.0, pure
+# Rust, no dependencies without `std`, limits the expansion of entities; builds for Android and
+# wasm32.
+roxmltree = { version = "0.21.3", default-features = false, features = ["std", "positions"] }
 
 [features]
 default = []

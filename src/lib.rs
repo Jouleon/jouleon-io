@@ -61,6 +61,7 @@ mod mission;
 mod optimizer;
 pub mod parallel;
 mod params;
+pub mod plecs;
 pub mod registry;
 mod resonant;
 pub mod schematic;

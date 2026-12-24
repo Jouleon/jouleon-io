@@ -1,6 +1,6 @@
 # jouleon-io
 
-Project file format (`.jouleon`) of Jouleon and its import/export: the project schema with versioned migration, schematics and their netlists, SPICE export, sweeps, optimisation and mission runs of a project.
+Project file format (`.jouleon`) of Jouleon and its import/export: the project schema with versioned migration, schematics and their netlists, SPICE export, import of PLECS thermal descriptions (`plecs`), sweeps, optimisation and mission runs of a project.
 
 The format is described in `SCHEMA.md`. With the feature `surrogate`, surrogate-assisted optimisation through `jouleon-surrogate`.
 
