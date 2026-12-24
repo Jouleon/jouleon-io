@@ -4,6 +4,20 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.2.0] - 2026-12-24
+
+### Added
+
+- Module `plecs`: reads the thermal description of a semiconductor in the PLECS XML format (tables
+  of the switching and conduction losses, variables such as the gate resistance, Cauer or Foster
+  chain) and makes a library record of a MOSFET at a chosen operating point: E_on, E_off,
+  R_DS(on) with its temperature slope, body diode and junction-to-case resistance. Outside its
+  tables nothing is extrapolated.
+
+### Changed
+
+- Requires `jouleon-core` 3.4.0.
+
 ## [4.1.0] - 2026-12-24
 
 ### Added
