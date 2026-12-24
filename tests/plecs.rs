@@ -11,20 +11,13 @@ fn model() -> PlecsModel {
 }
 
 fn at(i: f64, v: f64, t_j: f64, variables: &[(&str, f64)]) -> PlecsConditions {
-    PlecsConditions {
-        i,
-        v,
-        t_j,
-        variables: variables.iter().map(|&(n, x)| (n.into(), x)).collect(),
-    }
+    let mut c = PlecsConditions::new(i, v, t_j);
+    c.variables = variables.iter().map(|&(n, x)| (n.into(), x)).collect();
+    c
 }
 
 fn input() -> PlecsRecordInput {
-    PlecsRecordInput {
-        id: "my-mosfet".into(),
-        reviewer: "tester".into(),
-        ..Default::default()
-    }
+    PlecsRecordInput::new("my-mosfet", "tester")
 }
 
 #[track_caller]
@@ -185,10 +178,7 @@ fn record_errors_name_the_missing_part() {
         record(&XML.replace("<MaxValue>1200</MaxValue>", "")),
         "voltage rating",
     );
-    let no_reviewer = PlecsRecordInput {
-        reviewer: " ".into(),
-        ..input()
-    };
+    let no_reviewer = PlecsRecordInput::new("my-mosfet", " ");
     assert!(model().mosfet_record(&c, &no_reviewer).is_err());
 }
 

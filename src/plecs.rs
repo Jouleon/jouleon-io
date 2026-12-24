@@ -74,6 +74,7 @@ fn bad(m: impl Into<String>) -> Error {
 
 /// A variable of the file that the user sets, e.g. the gate resistance.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct PlecsVariable {
     /// Name in the formulas, e.g. `Rgon`.
     pub name: String,
@@ -92,6 +93,7 @@ pub struct PlecsVariable {
 
 /// Operating point at which the model is evaluated.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct PlecsConditions {
     /// Current in A (> 0).
     pub i: f64,
@@ -104,8 +106,33 @@ pub struct PlecsConditions {
     pub variables: BTreeMap<String, f64>,
 }
 
+impl PlecsConditions {
+    /// Current in A, blocking voltage in V, junction temperature in °C and the default of every
+    /// variable.
+    pub fn new(i: f64, v: f64, t_j: f64) -> Self {
+        Self {
+            i,
+            v,
+            t_j,
+            variables: BTreeMap::new(),
+        }
+    }
+}
+
+impl PlecsRecordInput {
+    /// Library id and the person who checks the values; everything else from the file.
+    pub fn new(id: impl Into<String>, reviewer: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            reviewer: reviewer.into(),
+            ..Self::default()
+        }
+    }
+}
+
 /// Values of the model at a [`PlecsConditions`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct PlecsValues {
     /// Turn-on energy in J; `None` without a turn-on loss in the file.
     pub e_on: Option<f64>,
@@ -126,6 +153,7 @@ pub struct PlecsValues {
 
 /// Texts of a library record that the file does not have.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct PlecsRecordInput {
     /// Library id (unique; must not start with `example-` unless the file is an example).
     pub id: String,
