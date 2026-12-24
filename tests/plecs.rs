@@ -406,3 +406,32 @@ fn empty_thermal_chain_is_no_thermal_chain() {
 fn text_behind_a_comment_counts() {
     close(formula("2<!-- x -->*3").unwrap(), 6.0);
 }
+
+/// Description of a diode: conduction table without a gate, dummy energy table.
+#[test]
+fn diode_has_valid_defaults() {
+    let xml = r#"<SemiconductorLibrary><Package vendor="Jouleon" partnumber="example-diode">
+        <SemiconductorData type="Diode">
+          <TurnOnLoss><ComputationMethod>Table only</ComputationMethod>
+            <CurrentAxis>0</CurrentAxis><VoltageAxis>0</VoltageAxis>
+            <TemperatureAxis>0</TemperatureAxis>
+            <Energy scale="1"><Temperature><Voltage>0</Voltage></Temperature></Energy>
+          </TurnOnLoss>
+          <ConductionLoss><ComputationMethod>Table only</ComputationMethod>
+            <CurrentAxis>0 5 10</CurrentAxis><TemperatureAxis>25 175</TemperatureAxis>
+            <VoltageDrop scale="1"><Temperature>0.9 1.2 1.5</Temperature>
+              <Temperature>0.7 1.3 1.9</Temperature></VoltageDrop>
+          </ConductionLoss>
+        </SemiconductorData></Package></SemiconductorLibrary>"#;
+    let m = PlecsModel::parse(xml).unwrap();
+    let c = m.default_conditions();
+    assert_eq!((c.i, c.v), (5.0, 1.0));
+    let v = m.values(&c).unwrap();
+    close(v.r_on.unwrap(), 1.2 / 5.0);
+    assert_eq!(v.e_on, Some(0.0));
+    error(
+        m.energy_tables(&Default::default(), &[25.0]),
+        "the table is empty",
+    );
+    error(m.mosfet_record(&c, &input()), "not a MOSFET");
+}

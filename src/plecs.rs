@@ -489,29 +489,38 @@ impl PlecsModel {
     }
 
     /// Largest blocking voltage (V) and a middle current (A) of the turn-on table, 25 °C and the
-    /// default of every variable. Without an energy table 1 A and 1 V.
+    /// default of every variable. Files of diodes have an empty turn-on table: then the current is
+    /// from the conduction table and the voltage is [`Self::v_max`], or 1 V.
     ///
     /// The current is the point of the table next to half of its end at which the file has all
     /// values; some files have conduction data for a part of the currents only.
     pub fn default_conditions(&self) -> PlecsConditions {
+        fn table(law: &Option<Law>) -> Option<&Table> {
+            law.as_ref()?.table.as_ref()
+        }
+        let positive = |t: Option<&Table>, axis: usize| {
+            t.map_or(Vec::new(), |t| positive_points(&t.axes[axis]))
+        };
+        let on = table(&self.turn_on);
+        let mut currents = positive(on, 0);
+        if currents.is_empty() {
+            currents = positive(table(&self.gate_on), 0);
+        }
+        let v = positive(on, 1).last().copied().or(self.v_max);
         let mut c = PlecsConditions {
             i: 1.0,
-            v: 1.0,
+            v: v.filter(|v| *v > 0.0).unwrap_or(1.0),
             t_j: T_REF,
             variables: self.with_defaults(&BTreeMap::new()),
         };
-        if let Some(t) = self.turn_on.as_ref().and_then(|l| l.table.as_ref()) {
-            c.v = t.axes[1].last().copied().unwrap_or(1.0);
-            let mut currents: Vec<f64> = t.axes[0].iter().copied().filter(|&i| i > 0.0).collect();
-            let half = 0.5 * currents.last().copied().unwrap_or(0.0);
-            currents.sort_by(|a, b| (a - half).abs().total_cmp(&(b - half).abs()));
-            let works = |i: &f64| {
-                let c = PlecsConditions { i: *i, ..c.clone() };
-                self.values(&c).is_ok()
-            };
-            let i = currents.iter().take(MAX_TRIALS).copied().find(works);
-            c.i = i.or(currents.first().copied()).unwrap_or(1.0);
-        }
+        let half = 0.5 * currents.last().copied().unwrap_or(0.0);
+        currents.sort_by(|a, b| (a - half).abs().total_cmp(&(b - half).abs()));
+        let works = |i: &f64| {
+            let c = PlecsConditions { i: *i, ..c.clone() };
+            self.values(&c).is_ok()
+        };
+        let i = currents.iter().take(MAX_TRIALS).copied().find(works);
+        c.i = i.or(currents.first().copied()).unwrap_or(1.0);
         c
     }
 
@@ -658,12 +667,10 @@ impl PlecsModel {
                 .table
                 .as_ref()
                 .ok_or_else(|| bad(format!("{}: has no table", law.what)))?;
-            let positive = |a: &[f64]| -> Vec<f64> {
-                let mut a: Vec<f64> = a.iter().copied().filter(|&x| x > 0.0).collect();
-                a.dedup();
-                a
-            };
-            let (currents, voltages) = (positive(&t.axes[0]), positive(&t.axes[1]));
+            let (currents, voltages) = (positive_points(&t.axes[0]), positive_points(&t.axes[1]));
+            if currents.is_empty() || voltages.is_empty() {
+                return Err(bad(format!("{}: the table is empty", law.what)));
+            }
             let mut e = Vec::new();
             for &t_j in temperatures {
                 for &v in &voltages {
@@ -791,6 +798,13 @@ impl PlecsModel {
     pub fn is_mosfet(&self) -> bool {
         self.device_type.to_ascii_uppercase().contains("MOSFET")
     }
+}
+
+/// The points > 0 of an axis, each once.
+fn positive_points(axis: &[f64]) -> Vec<f64> {
+    let mut a: Vec<f64> = axis.iter().copied().filter(|&x| x > 0.0).collect();
+    a.dedup();
+    a
 }
 
 fn check_count(what: &str, n: usize) -> Result<()> {
