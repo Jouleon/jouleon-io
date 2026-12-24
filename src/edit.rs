@@ -895,8 +895,10 @@ pub fn changed_parameters(before: &Project, after: &Project) -> Vec<AppliedEdit>
 }
 
 /// Applies `edits` to a copy of `document`. `library` is the user's component library: a part
-/// that is neither embedded in the project nor built in is taken from there and embedded, so
-/// that the project file stays self-contained (pass `&Library::default()` for none).
+/// that is not embedded in the project yet is taken from there and embedded, so that the project
+/// file stays self-contained (pass `&Library::default()` for none). Only then the built-in
+/// library counts, except for the ids of its example parts and for a built-in part that a
+/// placement already uses: these stay the built-in ones.
 ///
 /// All or nothing: with an error no edit is applied. The order of the edits does not matter,
 /// because a parameter may be named only once and values that exclude each other are refused. A
@@ -1453,10 +1455,15 @@ fn use_part(
     kinds: &[PartKind],
     library: &Library,
 ) -> Result<(), IoError> {
-    if doc.resolve_component(library_id).is_none() {
+    let builtin = crate::resolve_component(&Library::default(), library_id).is_some();
+    let stays_builtin = builtin
+        && (jouleon_library::is_example_id(library_id)
+            || doc.project.parts.iter().any(|p| p.library_id == library_id));
+    if doc.components.record(library_id).is_none() && !stays_builtin {
         match library.record(library_id) {
             Some(LibraryRecord::Mosfet(s)) => doc.components.parts.push(s),
             Some(LibraryRecord::Igbt(r)) => doc.components.igbts.push(r),
+            None if builtin => {}
             None => {
                 return Err(IoError::Invalid(format!(
                     "{key}: the component library has no part \"{library_id}\""

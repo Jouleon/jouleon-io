@@ -12,6 +12,9 @@ All notable changes to `jouleon-io` are listed here. The format follows
 - An embedded component may have the part number of a real built-in part; the project's record
   counts. Without this, a project stored with its own record of such a part could not be opened
   any more. Ids of built-in example parts stay reserved.
+- `apply_edits` and `new_project` embed the record of the user's library before they take a
+  built-in real part with the same part number. A built-in part that the project already uses
+  stays.
 
 ## [4.3.0] - 2026-12-24
 

@@ -313,6 +313,37 @@ fn another_part_brings_its_own_junction_resistance() {
     assert_eq!(apply(&stored, &same).unwrap(), (stored, vec![]));
 }
 
+/// The user's own record of a real part counts, not the built-in one with the same part number;
+/// a project that already uses the built-in part keeps it.
+#[test]
+fn an_own_record_of_a_builtin_real_part_is_embedded() {
+    const ID: &str = "G3R40MT12K";
+    let mut own = jouleon_library::find(ID).unwrap();
+    own.electrical.r_ds_on_25 *= 2.0;
+    let library = Library {
+        parts: vec![own.clone()],
+        ..Library::default()
+    };
+    let doc = document(TemplateTopology::Buck);
+    let edit = |place: &str| [Edit::new(place, ID)];
+    let new = apply_edits(&doc, &edit("low_side"), &library)
+        .unwrap()
+        .document;
+    assert_eq!(new.components.parts, [own]);
+    // Without an own record: the built-in part, nothing embedded.
+    let builtin = apply_edits(&doc, &edit("low_side"), &Library::default())
+        .unwrap()
+        .document;
+    assert!(builtin.components.parts.is_empty());
+    assert_eq!(builtin.project.part("low_side").unwrap().library_id, ID);
+    // The low side keeps its values when the high side gets the same part.
+    let both = apply_edits(&builtin, &edit("high_side"), &library)
+        .unwrap()
+        .document;
+    assert!(both.components.parts.is_empty());
+    assert_eq!(both.project.part("high_side").unwrap().library_id, ID);
+}
+
 /// A part of the user's library is embedded, so that the file stays self-contained.
 #[test]
 fn a_part_of_the_user_library_is_embedded() {
