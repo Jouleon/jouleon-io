@@ -11,6 +11,9 @@ All notable changes to `jouleon-io` are listed here. The format follows
 - `controller_steps`: overshoot, undershoot, settling time, remaining error and ringing of the
   controlled value in a run with a controller, after the start and after every step of a source or
   a slow switch (a load step). The set point is the parameter `<x>_ref` of the script.
+- `tunable_controller`, and the values `tune_pi` and `tune_pid` of the editable parameter
+  `controller`: a controller for new gains. An existing one that takes them keeps its script,
+  connections, timing and other parameters.
 
 ### Changed
 

@@ -87,9 +87,9 @@ pub use circuit_project::{
 };
 pub use controller::{
     controller_gates, controller_signals, controller_steps, new_controller, simulate_controlled,
-    CircuitController, ControllerError, ControllerInput, ControllerOutput, ControllerParameter,
-    ControllerSeries, ControllerStep, ControllerTemplate, ControllerTrace, MAX_CONTROLLER_ENTRIES,
-    MAX_OPERATIONS, MAX_SCRIPT_BYTES,
+    tunable_controller, CircuitController, ControllerError, ControllerInput, ControllerOutput,
+    ControllerParameter, ControllerSeries, ControllerStep, ControllerTemplate, ControllerTrace,
+    MAX_CONTROLLER_ENTRIES, MAX_OPERATIONS, MAX_SCRIPT_BYTES,
 };
 pub use document::{
     resolve_component, validate_components, ComponentOrigin, ProjectDocument, ResolvedComponent,

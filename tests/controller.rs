@@ -1115,3 +1115,83 @@ fn the_difference_of_two_scripts_shows_the_changed_lines() {
     assert_eq!(old.as_deref(), Some("–"));
     assert_eq!(new.as_deref(), Some("line 3: let a = 1;"));
 }
+
+/// The project with `controller`.
+fn document(controller: Option<CircuitController>) -> ProjectDocument {
+    let mut doc = project();
+    if let Study::Circuit { analysis, .. } = &mut doc.project.study {
+        analysis.controller = controller;
+    }
+    doc
+}
+
+/// New gains keep a controller that takes them, with everything the user made of it; `pid` puts in a
+/// fresh one. A controller of the other form changes its script and keeps the rest, an own
+/// script without the parameters is not replaced silently.
+#[test]
+fn new_gains_keep_the_controller_of_the_user() {
+    let mut doc = document(None);
+    let gains: [(&str, EditValue); 5] = [
+        ("controller", "tune_pid".into()),
+        ("controller.kp", 0.0025.into()),
+        ("controller.ki", 63.0.into()),
+        ("controller.kd", 6e-7.into()),
+        ("controller.t_f", 2.5e-6.into()),
+    ];
+    // Without a controller it is the ready-made one.
+    let (fresh, _) = edit(&doc, &gains).unwrap();
+    let (same, _) = edit(
+        &doc,
+        &[&[("controller", "pid".into())], &gains[1..]].concat(),
+    )
+    .unwrap();
+    assert_eq!(controller(&fresh), controller(&same));
+
+    // An edited one stays, but is switched on.
+    let mut own = new_controller(&schematic(), ControllerTemplate::Pid);
+    own.enabled = false;
+    own.t_sample = Some(1e-5);
+    own.t_delay = Some(2e-6);
+    own.script = format!("// mine\n{}", own.script);
+    own.outputs[0].initial = Some(0.25);
+    own.parameters.push(ControllerParameter {
+        name: "d_start".into(),
+        value: 0.25,
+    });
+    set(&mut own, "d_max", 0.5);
+    doc = document(Some(own.clone()));
+    let (tuned, _) = edit(&doc, &gains).unwrap();
+    let mut expected = own.clone();
+    expected.enabled = true;
+    for (name, x) in [("kp", 0.0025), ("ki", 63.0), ("kd", 6e-7), ("t_f", 2.5e-6)] {
+        set(&mut expected, name, x);
+    }
+    assert_eq!(controller(&tuned), Some(&expected));
+
+    // PI gains do not fit into an own PID script: its derivative part would stay.
+    let pi_gains: [(&str, EditValue); 3] = [
+        ("controller", "tune_pi".into()),
+        ("controller.kp", 0.001.into()),
+        ("controller.ki", 10.0.into()),
+    ];
+    let e = edit(&doc, &pi_gains).unwrap_err();
+    assert!(
+        e.contains("own script") && e.contains("controller = pi"),
+        "{e}"
+    );
+
+    // The ready-made script changes its form; connections, timing and own numbers stay.
+    own.script = ControllerTemplate::Pid.script().into();
+    doc = document(Some(own.clone()));
+    let (pi, _) = edit(&doc, &pi_gains).unwrap();
+    let c = controller(&pi).unwrap();
+    assert_eq!(c.script, ControllerTemplate::Pi.script());
+    assert_eq!((c.t_sample, c.t_delay), (own.t_sample, own.t_delay));
+    assert_eq!((&c.inputs, &c.outputs), (&own.inputs, &own.outputs));
+    let names: Vec<&str> = c.parameters.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["v_ref", "kp", "ki", "d_max", "d_start"]);
+    let (pid, _) = edit(&pi, &gains).unwrap();
+    let c = controller(&pid).unwrap();
+    assert_eq!(c.script, ControllerTemplate::Pid.script());
+    assert_eq!(c.parameters.len(), 7);
+}

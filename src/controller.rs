@@ -290,6 +290,15 @@ impl ControllerTemplate {
         Self::ALL.into_iter().find(|t| t.key() == key)
     }
 
+    /// Value `tune_pi` or `tune_pid` of the editable parameter `controller`
+    /// ([`tunable_controller`]).
+    pub fn tune_key(self) -> &'static str {
+        match self {
+            ControllerTemplate::Pi => "tune_pi",
+            ControllerTemplate::Pid => "tune_pid",
+        }
+    }
+
     /// The script.
     pub fn script(self) -> &'static str {
         match self {
@@ -441,6 +450,65 @@ pub fn new_controller(schematic: &Schematic, template: ControllerTemplate) -> Ci
         parameters: template.parameters(),
         script: template.script().into(),
     }
+}
+
+/// A controller for `schematic` that takes the gains of `template` (`kp`, `ki` and for the PID
+/// controller `kd`, `t_f`) and is switched on. An `old` one that has them stays as it is, with its
+/// script, connections, timing and other parameters. One with the script of the other template gets the
+/// script of `template` and its missing parameters and keeps the rest. Without an old one it is
+/// [`new_controller`].
+///
+/// # Errors
+///
+/// [`ControllerError`] when `old` has a script of its own without these parameters: it would be
+/// lost.
+pub fn tunable_controller(
+    schematic: &Schematic,
+    old: Option<CircuitController>,
+    template: ControllerTemplate,
+) -> Result<CircuitController, ControllerError> {
+    let Some(mut c) = old else {
+        return Ok(new_controller(schematic, template));
+    };
+    let has = |c: &CircuitController, name: &str| c.parameters.iter().any(|p| p.name == name);
+    let fits = match template {
+        // A derivative part would stay with its old gain.
+        ControllerTemplate::Pi => {
+            ["v_ref", "kp", "ki"].iter().all(|n| has(&c, n)) && !has(&c, "kd")
+        }
+        ControllerTemplate::Pid => ["v_ref", "kp", "ki", "kd", "t_f"]
+            .iter()
+            .all(|n| has(&c, n)),
+    };
+    if !fits {
+        let ready_made = ControllerTemplate::ALL
+            .iter()
+            .any(|t| t.script().trim() == c.script.trim());
+        if !ready_made {
+            return Err(ControllerError::new(format!(
+                "its own script does not have the parameters of a {} controller; write the gains \
+                 into the script, or replace it with controller = {}",
+                template.key().to_uppercase(),
+                template.key()
+            )));
+        }
+        c.script = template.script().into();
+        let wanted = template.parameters();
+        for t in ControllerTemplate::ALL {
+            // Parameters that only the script before used.
+            c.parameters.retain(|p| {
+                wanted.iter().any(|w| w.name == p.name)
+                    || !t.parameters().iter().any(|x| x.name == p.name)
+            });
+        }
+        for p in wanted {
+            if !has(&c, &p.name) {
+                c.parameters.push(p);
+            }
+        }
+    }
+    c.enabled = true;
+    Ok(c)
 }
 
 fn check_name(what: &str, name: &str, reserved: &[&str]) -> Result<(), ControllerError> {
@@ -1210,7 +1278,8 @@ pub struct ControllerStep {
 }
 
 /// Times in s after 0 and before `t_stop` at which the symbol changes the circuit abruptly, the
-/// first ones up to one more than [`MAX_STEPS`] (the end of the last step); none for a symbol that switches or repeats faster than `slowest` (s).
+/// first ones: enough for [`MAX_STEPS`] and the end of the last one, also when both edges of a short
+/// pulse count as one step; none for a symbol that switches or repeats faster than `slowest` (s).
 fn step_times(data: &SymbolData, slowest: f64, t_stop: f64) -> Vec<f64> {
     let waveform = |w: &Waveform| match w {
         Waveform::Step { v0, v1, t0 } if v0 != v1 => vec![*t0],
@@ -1261,7 +1330,7 @@ fn step_times(data: &SymbolData, slowest: f64, t_stop: f64) -> Vec<f64> {
     };
     times.retain(|t| *t > 0.0 && *t < t_stop);
     times.sort_by(f64::total_cmp);
-    times.truncate(MAX_STEPS + 1);
+    times.truncate(2 * (MAX_STEPS + 1));
     times
 }
 

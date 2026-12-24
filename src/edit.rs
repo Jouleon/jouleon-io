@@ -24,7 +24,7 @@
 //! | `R1.r`, `V1.value`, `Q1.part`, … | parameter of a symbol of an own circuit ([`crate::schematic::symbol_parameters`]), library id of its part |
 //! | `t_j` | fixed junction temperature in °C of an own circuit |
 //! | `mode`, `t_stop`, `h_max`, `period` | analysis of an own circuit, its times in s |
-//! | `controller` | controller of an own circuit: `none`, `on`, `off`; `pi` and `pid` put in a ready-made one ([`crate::new_controller`]) |
+//! | `controller` | controller of an own circuit: `none`, `on`, `off`; `pi` and `pid` put in a ready-made one ([`crate::new_controller`]); `tune_pi` and `tune_pid` make sure that there is one for new gains ([`crate::tunable_controller`]) |
 //! | `controller.script` | its Rhai script ([`crate::CircuitController`]) |
 //! | `controller.inputs`, `controller.outputs` | its connections as text: `v_out = v(out), i_l = i(L1)` and `duty = S1 + S2` |
 //! | `controller.t_sample`, `controller.t_offset`, `controller.t_delay` | its sampling period, first sample and delay in s |
@@ -49,11 +49,11 @@ use crate::schematic::{
 use crate::workspace::format_quantity;
 use crate::{
     controller_gates, new_controller, set_parameter, set_template_choice, set_template_value,
-    template_choice, template_default_project, template_parts, template_value, CircuitAnalysis,
-    CircuitAnalysisMode, CircuitController, ControllerInput, ControllerOutput, ControllerParameter,
-    ControllerTemplate, IoError, JunctionCase, PartKind, Project, ProjectDocument,
-    ProjectParameter, Simulation, SimulationMode, Study, TemplateTopology, ThermalSetup,
-    UnitSystem,
+    template_choice, template_default_project, template_parts, template_value, tunable_controller,
+    CircuitAnalysis, CircuitAnalysisMode, CircuitController, ControllerInput, ControllerOutput,
+    ControllerParameter, ControllerTemplate, IoError, JunctionCase, PartKind, Project,
+    ProjectDocument, ProjectParameter, Simulation, SimulationMode, Study, TemplateTopology,
+    ThermalSetup, UnitSystem,
 };
 
 /// Largest number of edits of one [`apply_edits`] call (count).
@@ -453,6 +453,7 @@ fn controller_atoms(c: Option<&CircuitController>, out: &mut Vec<Atom>) {
         choices.extend(["on", "off"]);
     }
     choices.extend(ControllerTemplate::ALL.map(ControllerTemplate::key));
+    choices.extend(ControllerTemplate::ALL.map(ControllerTemplate::tune_key));
     let target = Target::Controller;
     out.push(Atom {
         choices,
@@ -1128,8 +1129,17 @@ fn set_controller_text(
                 }
             }
             _ => {
+                let tune = ControllerTemplate::ALL
+                    .into_iter()
+                    .find(|t| t.tune_key() == text);
                 if let Some(t) = ControllerTemplate::from_key(text) {
                     analysis.controller = Some(new_controller(schematic, t));
+                } else if let Some(t) = tune {
+                    let old = analysis.controller.take();
+                    analysis.controller = Some(
+                        tunable_controller(schematic, old, t)
+                            .map_err(|e| IoError::Invalid(format!("controller: {e}")))?,
+                    );
                 }
             }
         }
