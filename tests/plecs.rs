@@ -338,7 +338,7 @@ fn defaults_stay_inside_the_data() {
     let Source::Datasheet(d) = &s.source else {
         panic!("{:?}", s.source)
     };
-    assert!(d.page.contains("slope to 150 °C"), "{}", d.page);
+    assert!(d.page.contains("from 25 °C and 150 °C"), "{}", d.page);
 }
 
 /// Sizes that would take minutes, or wrap the number of points on a 32-bit target.
@@ -434,4 +434,45 @@ fn diode_has_valid_defaults() {
         "the table is empty",
     );
     error(m.mosfet_record(&c, &input()), "not a MOSFET");
+}
+
+/// Conduction table that starts at 40 °C, formula of the diode that cannot be read.
+#[test]
+fn missing_data_are_noted_or_named() {
+    let xml = XML
+        .replace("(1+0.004*(T-25))", "(1+0*lookup('t',T))")
+        .replace("i,T,Vgsoff)", "i,T > 25)")
+        .replacen(
+            "<Table1D>",
+            "<Table1D><Name>t</Name><XAxis>40 150</XAxis>\
+             <FunctionValues>0 0</FunctionValues></Table1D><Table1D>",
+            1,
+        );
+    let m = PlecsModel::parse(&xml).unwrap();
+    let c = at(50.0, 800.0, 125.0, &[]);
+    let v = m.values(&c).unwrap();
+    close(v.v_on.unwrap(), 2.2);
+    close(v.r_on.unwrap(), 0.044);
+    assert_eq!((v.r_on_25, v.v_diode), (None, None));
+    assert_eq!(v.notes.len(), 2, "{:?}", v.notes);
+    assert!(v.notes[0].contains("= 25 is outside") && v.notes[1].contains("')' expected"));
+    error(m.mosfet_record(&c, &input()), "= 25 is outside");
+}
+
+#[test]
+fn record_states_the_temperature_dependence() {
+    let record = |f: &str, t_j: f64| {
+        PlecsModel::parse(&XML.replace("(1+0.004*(T-25))", f))
+            .unwrap()
+            .mosfet_record(&at(50.0, 800.0, t_j, &[]), &input())
+    };
+    let s = record("1", 125.0).unwrap();
+    assert_eq!(s.electrical.r_ds_on_tc, 0.0);
+    let Source::Datasheet(d) = &s.source else {
+        panic!("{:?}", s.source)
+    };
+    assert!(d.page.contains("without temperature dependence"));
+    // Falls below 0 V above 125 °C.
+    error(record("(1-0.01*(T-25))", 150.0), "must be > 0");
+    error(record("v", 25.0), "unknown name \"v\"");
 }

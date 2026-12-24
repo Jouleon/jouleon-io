@@ -111,13 +111,17 @@ pub struct PlecsValues {
     pub e_on: Option<f64>,
     /// Turn-off energy in J; `None` without a turn-off loss in the file.
     pub e_off: Option<f64>,
-    /// On-state voltage divided by the current in Ω, gate on.
+    /// On-state voltage at the current in V: MOSFET channel with the gate on, or the device itself.
+    pub v_on: Option<f64>,
+    /// `v_on` divided by the current in Ω: R_DS(on) of a MOSFET.
     pub r_on: Option<f64>,
-    /// The same at 25 °C in Ω.
+    /// The same at 25 °C in Ω; `None` if the file has no data there.
     pub r_on_25: Option<f64>,
-    /// Voltage of the body diode at the current in V, gate off; `None` if the file has no data at
-    /// this current.
+    /// Voltage of the body diode at the current in V, gate off; `None` if the file has no data
+    /// there.
     pub v_diode: Option<f64>,
+    /// Why `r_on_25` or `v_diode` have no value although the file describes them.
+    pub notes: Vec<String>,
 }
 
 /// Texts of a library record that the file does not have.
@@ -174,13 +178,13 @@ impl Table {
     }
 
     /// Linear interpolation at `x` (one value per axis, `names` for the errors).
-    fn at(&self, what: &str, names: &[&str], x: &[f64]) -> Result<f64> {
+    fn at(&self, what: &str, names: &[&str], x: &[f64]) -> Parsed<f64> {
         if x.len() != self.axes.len() {
-            return Err(bad(format!(
+            return Err(format!(
                 "{what} has {} axes, got {} values",
                 self.axes.len(),
                 x.len()
-            )));
+            ));
         }
         // Lower grid index and weight of the upper neighbour per axis.
         let mut cell = Vec::with_capacity(x.len());
@@ -193,9 +197,9 @@ impl Table {
             let slack = 1e-9 * (hi - lo);
             if !(x >= lo - slack && x <= hi + slack) {
                 let name = names.get(d).copied().unwrap_or("axis");
-                return Err(bad(format!(
+                return Err(format!(
                     "{what}: {name} = {x} is outside the data of the file, {lo} to {hi}"
-                )));
+                ));
             }
             let k = a.partition_point(|&p| p <= x).clamp(1, a.len() - 1) - 1;
             let width = a[k + 1] - a[k];
@@ -564,26 +568,33 @@ impl PlecsModel {
     }
 
     /// `law` at current `i` (A, signed), voltage `v` (V) and junction temperature `t` (°C);
-    /// `variables` from [`Self::with_defaults`].
+    /// `v` is `None` for a conduction loss, `variables` are from [`Self::with_defaults`].
     fn value(
         &self,
         law: &Law,
         variables: &BTreeMap<String, f64>,
-        [i, v, t]: [f64; 3],
+        i: f64,
+        v: Option<f64>,
+        t: f64,
     ) -> Result<f64> {
-        let table = match &law.table {
-            Some(table) if table.axes.len() == 3 => {
-                Some(("E", table.at(law.what, &["i", "v", "T"], &[i, v, t])?))
+        let table = match (&law.table, v) {
+            (Some(table), Some(v)) => Some((
+                "E",
+                table
+                    .at(law.what, &["i", "v", "T"], &[i, v, t])
+                    .map_err(bad)?,
+            )),
+            (Some(table), None) => {
+                Some(("V", table.at(law.what, &["i", "T"], &[i, t]).map_err(bad)?))
             }
-            Some(table) => Some(("V", table.at(law.what, &["i", "T"], &[i, t])?)),
-            None => None,
+            (None, _) => None,
         };
         let value = match (&law.formula, table) {
             (None, Some((_, x))) => x,
             (Some(f), table) => {
                 let name = |n: &str| match (n, table) {
                     ("i", _) => Some(i),
-                    ("v", _) => Some(v),
+                    ("v", _) => v,
                     ("T", _) => Some(t),
                     (n, Some((m, x))) if n == m => Some(x),
                     _ => variables.get(n).or_else(|| self.constants.get(n)).copied(),
@@ -597,45 +608,62 @@ impl PlecsModel {
         };
         if !value.is_finite() {
             return Err(bad(format!(
-                "{}: no finite value at {i} A, {v} V, {t} °C",
-                law.what
+                "{}: no finite value at {i} A, {}{t} °C",
+                law.what,
+                v.map_or(String::new(), |v| format!("{v} V, "))
             )));
         }
         Ok(value)
     }
 
-    /// Energies, on-state resistance and diode voltage at `c`.
+    /// On-state voltage in V at current `i` (A) and junction temperature `t` (°C).
+    fn v_on(&self, variables: &BTreeMap<String, f64>, i: f64, t: f64) -> Result<Option<f64>> {
+        let law = self.gate_on.as_ref();
+        law.map(|law| self.value(law, variables, i, None, t))
+            .transpose()
+    }
+
+    /// Energies, on-state voltage and diode voltage at `c`.
     ///
     /// Errors ([`Error::InvalidParameter`]): `c` out of range, outside the tables of the file, an
-    /// unknown variable, a formula that cannot be evaluated, or a negative energy.
+    /// unknown variable, a formula that cannot be evaluated, or a negative energy. The resistance
+    /// at 25 °C and the body diode, for which files often have no data at `c`, are then `None` and
+    /// have a note.
     pub fn values(&self, c: &PlecsConditions) -> Result<PlecsValues> {
         self.check(c)?;
         let variables = &self.with_defaults(&c.variables);
         let energy = |law: &Option<Law>| -> Result<Option<f64>> {
             let Some(law) = law else { return Ok(None) };
-            let e = self.value(law, variables, [c.i, c.v, c.t_j])?;
+            let e = self.value(law, variables, c.i, Some(c.v), c.t_j)?;
             if e < 0.0 {
                 return Err(bad(format!("{}: negative energy {e} J", law.what)));
             }
             Ok(Some(e))
         };
-        let r = |t: f64| -> Result<Option<f64>> {
-            let Some(law) = &self.gate_on else {
-                return Ok(None);
-            };
-            Ok(Some(self.value(law, variables, [c.i, 0.0, t])? / c.i))
+        let mut notes = Vec::new();
+        let mut or_note = |x: Result<Option<f64>>| {
+            x.unwrap_or_else(|e| {
+                notes.push(e.to_string());
+                None
+            })
         };
+        let (e_on, e_off) = (energy(&self.turn_on)?, energy(&self.turn_off)?);
+        let v_on = self.v_on(variables, c.i, c.t_j)?;
+        let v_on_25 = or_note(self.v_on(variables, c.i, T_REF));
+        let diode = self.gate_off.as_ref();
+        let v_diode = or_note(
+            diode
+                .map(|law| self.value(law, variables, -c.i, None, c.t_j))
+                .transpose(),
+        );
         Ok(PlecsValues {
-            e_on: energy(&self.turn_on)?,
-            e_off: energy(&self.turn_off)?,
-            r_on: r(c.t_j)?,
-            r_on_25: r(T_REF)?,
-            // Information: many files have no data at 25 °C or at this current.
-            v_diode: self
-                .gate_off
-                .as_ref()
-                .and_then(|law| self.value(law, variables, [-c.i, 0.0, c.t_j]).ok())
-                .map(f64::abs),
+            e_on,
+            e_off,
+            v_on,
+            r_on: v_on.map(|v| v / c.i),
+            r_on_25: v_on_25.map(|v| v / c.i),
+            v_diode: v_diode.map(f64::abs),
+            notes,
         })
     }
 
@@ -675,7 +703,7 @@ impl PlecsModel {
             for &t_j in temperatures {
                 for &v in &voltages {
                     for &i in &currents {
-                        e.push(self.value(law, &c.variables, [i, v, t_j])?);
+                        e.push(self.value(law, &c.variables, i, Some(v), t_j)?);
                     }
                 }
             }
@@ -704,28 +732,41 @@ impl PlecsModel {
             )));
         }
         let missing = |what: &str| bad(format!("has no {what}"));
-        let v = self.values(c)?;
-        let r_25 = v.r_on_25.ok_or_else(|| missing("conduction loss"))?;
-        if r_25 <= 0.0 {
-            return Err(bad("the on-state voltage must be > 0"));
+        if input.reviewer.trim().is_empty() {
+            return Err(bad(
+                "the record needs the name of the person who checked it",
+            ));
         }
-        // Second point of the straight line R_DS(on)(T).
-        let r_at = |t_j: f64| -> Result<(f64, f64)> {
-            let v = self.values(&PlecsConditions { t_j, ..c.clone() })?;
-            Ok((t_j, v.r_on.unwrap_or(r_25)))
+        let v = self.values(c)?;
+        let variables = self.with_defaults(&c.variables);
+        let r_at = |t: f64| -> Result<f64> {
+            let v = self.v_on(&variables, c.i, t)?;
+            let v = v.ok_or_else(|| missing("conduction loss"))?;
+            if v <= 0.0 {
+                return Err(bad(format!(
+                    "the on-state voltage at {t} °C is {v} V, it must be > 0"
+                )));
+            }
+            Ok(v / c.i)
         };
+        let r_25 = r_at(T_REF)?;
+        // Second point of the straight line R_DS(on)(T).
         let (t_hot, r_hot) = if (c.t_j - T_REF).abs() > 1.0 {
-            r_at(c.t_j)?
+            (c.t_j, r_at(c.t_j)?)
         } else {
             let top = self.t_j_max.filter(|t| *t > T_REF + 1.0);
             let lower = [150.0, 125.0, 100.0];
             top.into_iter()
                 .chain(lower.into_iter().filter(|t| top.is_none_or(|m| *t < m)))
-                .find_map(|t| r_at(t).ok())
+                .find_map(|t| Some((t, r_at(t).ok()?)))
                 .ok_or_else(|| missing("on-state voltage above 25 °C at these conditions"))?
         };
-        let conditions: Vec<String> = self
-            .with_defaults(&c.variables)
+        let slope = if (r_hot / r_25 - 1.0).abs() < 1e-9 {
+            "R_DS(on) without temperature dependence in the file".to_owned()
+        } else {
+            format!("R_DS(on) slope from 25 °C and {t_hot} °C")
+        };
+        let conditions: Vec<String> = variables
             .iter()
             .map(|(name, x)| format!("{name} = {x}"))
             .collect();
@@ -774,8 +815,7 @@ impl PlecsModel {
                     "not stated in the file".to_owned(),
                 ),
                 page: format!(
-                    "E_on, E_off, R_DS(on) at {} A, {} V, {} °C{}{}; R_DS(on) slope to {t_hot} °C; \
-                     thermal chain",
+                    "E_on, E_off, R_DS(on) at {} A, {} V, {} °C{}{}; {slope}; thermal chain",
                     c.i,
                     c.v,
                     c.t_j,
@@ -783,8 +823,9 @@ impl PlecsModel {
                     conditions.join(", ")
                 ),
                 url: input.url.clone().filter(|u| !u.trim().is_empty()),
-                extracted_by: ExtractedBy::AiImport {
-                    reviewer: input.reviewer.trim().to_owned(),
+                // Read by this parser, not by an AI model.
+                extracted_by: ExtractedBy::Manual {
+                    by: input.reviewer.trim().to_owned(),
                 },
             }),
         };
@@ -920,13 +961,11 @@ impl Formula {
                         .get(t)
                         .ok_or_else(|| format!("formula: no table \"{}\"", clip(t)))?;
                     let args = stack.split_off(stack.len().checked_sub(*n).ok_or_else(empty)?);
-                    table
-                        .at(
-                            &format!("table \"{}\"", clip(t)),
-                            &["first value", "second value", "third value"],
-                            &args,
-                        )
-                        .map_err(|e| e.to_string())?
+                    table.at(
+                        &format!("table \"{}\"", clip(t)),
+                        &["first value", "second value", "third value"],
+                        &args,
+                    )?
                 }
             };
             stack.push(x);
