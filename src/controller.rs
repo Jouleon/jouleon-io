@@ -47,8 +47,8 @@
 //!   array package of Rhai is not among them (`pad` with an array multiplies sizes), the few
 //!   functions of [`register_arrays`] are.
 //!
-//! The worst scripts found take one to two seconds for a call on a desktop and some ten MB; a normal call takes
-//! microseconds. Between two calls the observer of the run can stop it.
+//! The worst scripts found take one to two seconds for a call on a desktop and some ten MB;
+//! a normal call takes microseconds. Between two calls the observer of the run can stop it.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -63,7 +63,7 @@ use rhai::packages::{
 };
 use rhai::{
     Array, CallFnOptions, Dynamic, Engine, EvalAltResult, FuncRegistration, ImmutableString, Map,
-    Position, Scope, AST, INT,
+    ParseErrorType, Position, Scope, AST, INT,
 };
 use serde::{Deserialize, Serialize};
 
@@ -578,8 +578,24 @@ impl CircuitController {
             for i in &self.inputs {
                 add(input_signal(&n, i).map(|_| ()));
             }
+            let mut period = None;
             for o in &self.outputs {
-                add(output_period(schematic, o).map(|_| ()));
+                add(output_period(schematic, o).map(|t| period = period.or(Some(t))));
+            }
+            // The same for the times of the loop and for a switch in two outputs.
+            if let Some(t_sample) = self.t_sample.or(period) {
+                let mut l = ControlLoop::new(t_sample);
+                l.t_offset = self.t_offset;
+                add(loop_times(&l, &n));
+                l.t_offset = 0.0;
+                l.t_delay = self.t_delay.unwrap_or(t_sample);
+                add(loop_times(&l, &n));
+            }
+            let gates: Vec<&String> = self.outputs.iter().flat_map(|o| &o.gates).collect();
+            for (k, g) in gates.iter().enumerate() {
+                if gates[..k].contains(g) {
+                    add(Err(ControllerError::new(format!("{g} is set twice"))));
+                }
             }
             add(self.connect(schematic, &n).map(|_| ()));
         }
@@ -619,15 +635,27 @@ impl CircuitController {
         l.t_delay = self.t_delay.unwrap_or(t_sample);
         l.inputs = inputs;
         l.outputs = outputs;
-        l.validate(&netlist.circuit).map_err(|e| {
-            ControllerError::new(match e {
-                jouleon_core::Error::InvalidParameter(m) => {
-                    m.trim_start_matches("control loop: ").to_string()
-                }
-                other => other.to_string(),
-            })
-        })?;
+        l.validate(&netlist.circuit).map_err(loop_error)?;
         Ok((l, units))
+    }
+}
+
+/// An error of the core about the loop, without its prefix.
+fn loop_error(e: jouleon_core::Error) -> ControllerError {
+    ControllerError::new(match e {
+        jouleon_core::Error::InvalidParameter(m) => {
+            m.trim_start_matches("control loop: ").to_string()
+        }
+        other => other.to_string(),
+    })
+}
+
+/// Checks only the times of `l`, which has no outputs yet: the core checks them first, and that
+/// an output is missing is not reported here.
+fn loop_times(l: &ControlLoop, n: &SchematicNetlist) -> Result<(), ControllerError> {
+    match l.validate(&n.circuit).map_err(loop_error) {
+        Err(e) if !e.message.starts_with("no output") => Err(e),
+        _ => Ok(()),
     }
 }
 
@@ -921,9 +949,17 @@ impl State {
 /// Compiles `script` and checks that it has the functions.
 fn compile(script: &str) -> Result<(Engine, AST, bool), ControllerError> {
     let mut engine = engine();
-    let ast = engine
-        .compile(script)
-        .map_err(|e| ControllerError::at(e.err_type().to_string(), e.position()))?;
+    let ast = engine.compile(script).map_err(|e| {
+        let message = match e.err_type() {
+            ParseErrorType::ExprTooDeep => {
+                "this expression is too long or nested too deep; split it up, and write a \
+                     long chain of else if as a switch"
+                    .to_string()
+            }
+            other => other.to_string(),
+        };
+        ControllerError::at(message, e.position())
+    })?;
     let args = |name: &str| -> Vec<usize> {
         ast.iter_functions()
             .filter(|f| f.name == name)
@@ -986,6 +1022,11 @@ fn runtime_error(e: &EvalAltResult) -> ControllerError {
             format!("there is no value \"{name}\"")
         }
         EvalAltResult::ErrorRuntime(v, _) => v.to_string(),
+        // Rhai counts everything inside an array or map that is built in one expression.
+        EvalAltResult::ErrorDataTooLarge(..) => format!(
+            "a value is too large (at most {MAX_VALUES} entries in one expression); \
+             fill a large memory in several steps"
+        ),
         other => {
             // The text of Rhai ends with the position, which is reported separately.
             let mut bare = other.to_string();

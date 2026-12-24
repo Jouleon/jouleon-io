@@ -434,6 +434,70 @@ fn a_script_with_arrays_and_a_state_works() {
     assert!(signal("len").iter().all(|x| *x == 64.0));
 }
 
+/// Controllers as one writes them for a converter are within the limits and run closed loop.
+#[test]
+fn ordinary_controllers_are_not_refused() {
+    let s = schematic();
+    let with = |script: &str| {
+        let mut c = pi(&s);
+        c.script = script.into();
+        c
+    };
+    // Soft start as a state machine, inner limit of the measured current.
+    let soft = "
+        fn init(p) { #{ state: \"wait\", n: 0, v: 0.0, i: 0.0 } }
+        fn control(m, p) {
+            switch this.state {
+                \"wait\" => { this.n += 1; if this.n >= 5 { this.state = \"ramp\"; } }
+                \"ramp\" => { this.v += p.v_ref * p.t_s / 200e-6; if this.v >= p.v_ref { this.v = p.v_ref; this.state = \"run\"; } }
+                _ => ()
+            }
+            let e = this.v - m.v_out;
+            this.i = clamp(this.i + p.ki * p.t_s * e, 0.0, p.d_max);
+            let d = if this.state == \"wait\" { 0.0 } else { this.i + p.kp * e };
+            if m.i_l > 30.0 { d = 0.0; }
+            #{ duty: clamp(d, 0.0, p.d_max), v_set: this.v, running: this.state == \"run\" }
+        }";
+    let r = run(&s, Some(with(soft)), 400e-6).unwrap();
+    let t = r.controller.unwrap();
+    let signal = |n: &str| &t.signals.iter().find(|x| x.name == n).unwrap().values;
+    assert!(signal("v_set")[..5].iter().all(|v| *v == 0.0));
+    assert!((signal("v_set").last().unwrap() - 12.0).abs() < 1e-12);
+    // The largest buffer, two buffers filled in steps, and a chain of 20 cases.
+    let largest = "
+        fn init(p) { #{ buf: zeros(999), k: 0 } }
+        fn control(m, p) {
+            this.buf[this.k] = m.v_out;
+            this.k = (this.k + 1) % this.buf.len;
+            let sum = 0.0;
+            for v in this.buf { sum += v; }
+            #{ duty: 0.25, mean: sum / 999.0 }
+        }";
+    run(&s, Some(with(largest)), 50e-6).unwrap();
+    let two = "
+        fn control(m, p) {
+            if !(\"a\" in this) { this.a = zeros(900); this.b = zeros(900); }
+            this.a[0] = m.v_out; this.b[0] = m.i_l;
+            0.25
+        }";
+    run(&s, Some(with(two)), 50e-6).unwrap();
+    let chain = |n: usize| {
+        let more: String = (1..n)
+            .map(|k| format!(" else if m.v_out < {k}.0 {{ 0.2 }}"))
+            .collect();
+        format!("fn control(m, p) {{ if m.v_out < 0.0 {{ 0.1 }}{more} else {{ 0.3 }} }}")
+    };
+    run(&s, Some(with(&chain(20))), 50e-6).unwrap();
+    // Beyond the limits the message says what to do.
+    let e = script_error(&s, &chain(60));
+    assert!(e.message.contains("as a switch"), "{e:?}");
+    let e = script_error(
+        &s,
+        "fn init(p) { #{ a: zeros(600), b: zeros(600) } } fn control(m, p) { 0.2 }",
+    );
+    assert!(e.message.contains("in several steps"), "{e:?}");
+}
+
 /// The deepest scripts that compile run on a small stack.
 #[test]
 fn the_deepest_script_fits_on_a_small_stack() {
@@ -744,6 +808,52 @@ fn a_controller_that_was_broken_before_can_be_edited() {
     )
     .unwrap();
     controller(&fixed).unwrap().check(&s).unwrap();
+}
+
+/// A fault of one connection hides no other fault (review finding): one that an edit adds is
+/// refused, and repairing the first one afterwards is not refused because of the second.
+#[test]
+fn a_broken_connection_hides_no_fault_of_the_loop() {
+    let with = |change: &dyn Fn(&mut CircuitController)| {
+        let mut doc = project();
+        let mut c = pi(&schematic());
+        c.inputs[0].signal = "v(gone)".into();
+        change(&mut c);
+        let Study::Circuit { analysis, .. } = &mut doc.project.study else {
+            panic!("own circuit");
+        };
+        analysis.controller = Some(c);
+        doc
+    };
+    let doc = with(&|_| {});
+    for (key, value, message) in [
+        ("controller.t_offset", 1.0.into(), "t_offset"),
+        ("controller.t_delay", 1.0.into(), "t_delay"),
+        (
+            "controller.outputs",
+            "a = S1, b = S1".into(),
+            "S1 is set twice",
+        ),
+    ] {
+        let e = edit(&doc, &[(key, value)]).expect_err(message);
+        assert!(e.contains(message), "{e}");
+    }
+    let inputs = ("controller.inputs", "v_out = v(out)".into());
+    for doc in [
+        with(&|c| c.t_offset = 1.0),
+        with(&|c| c.t_delay = Some(1.0)),
+        with(&|c| {
+            c.t_offset = 1.0;
+            c.t_delay = Some(1.0);
+        }),
+        with(&|c| {
+            let mut second = c.outputs[0].clone();
+            second.name = "second".into();
+            c.outputs.push(second);
+        }),
+    ] {
+        edit(&doc, std::slice::from_ref(&inputs)).unwrap();
+    }
 }
 
 #[test]
