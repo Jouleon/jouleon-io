@@ -73,8 +73,9 @@ fn wire(points: &[(i32, i32)]) -> Wire {
 ///
 /// # Errors
 ///
-/// [`IoError::Invalid`] for another study, [`IoError::Calculation`] for an operating point
-/// the core rejects (`FlybackTemplate::windings`). `c_out`: `simulation.c_out` in F where set.
+/// [`IoError::Invalid`] for another study or a `c_out` that is not positive,
+/// [`IoError::Calculation`] for an operating point the core rejects
+/// (`FlybackTemplate::windings`). `c_out`: `simulation.c_out` in F where set.
 pub(super) fn schematic(study: &Study, c_out: Option<f64>) -> Result<Schematic, IoError> {
     let Study::Flyback {
         operating_point: op,
