@@ -198,6 +198,7 @@ fn result(
         mode: SimulationMode::Analytic,
         periodic: None,
         inductor: None,
+        capacitor: None,
         warnings: Vec::new(),
         clamp_loss,
     })

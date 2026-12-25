@@ -4,6 +4,36 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.0.0] - 2026-12-25
+
+### Added
+
+- File format version 15: `study.inductor` for the half bridge, boost, full bridge and push-pull
+  (until now only the buck) and `simulation.esr`, the series resistance of the output capacitor
+  (jouleon/jouleon#398, jouleon/jouleon#399). Files of version 1 to 14 open unchanged.
+- The inductor of these topologies counts in the total loss, the efficiency, the load profile and
+  the optimizer, and `magnetics_design_inputs`, `evaluate_magnetics_design` and
+  `propose_magnetics_design` accept it. `study_inductor_waveform` returns its inductance and
+  current, `Study::inductor` and `Study::inductor_slot` the stored data.
+- `ProjectResult::capacitor` (`CapacitorResult`): RMS current, ESR loss and voltage ripple of the
+  output capacitor of every topology that has one, in every mode; `study_capacitor_current`.
+  Sweep output `loss:capacitor`.
+- `apply_edits`: parameter `esr`, and `c_out` also for the full bridge, flyback and push-pull
+  (jouleon/jouleon-io#16).
+
+### Fixed
+
+- The push-pull schematic without `simulation.c_out` shows the capacitance that the simulation
+  uses (`PushPullTemplate::nominal_c_out`), not 100 µF (jouleon/jouleon-io#16).
+- With `jouleon-core` 3.6.0 the core-loss temperature factor also counts in the switching and
+  shooting modes.
+
+### Changed
+
+- Breaking: new public fields `inductor` in `Study::HalfBridge`, `Boost`, `FullBridge` and
+  `PushPull`, `Simulation::esr` and `ProjectResult::capacitor`.
+- Requires `jouleon-core` 3.6.0.
+
 ## [4.3.2] - 2026-12-25
 
 ### Fixed

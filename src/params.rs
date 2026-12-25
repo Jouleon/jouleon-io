@@ -43,9 +43,9 @@ pub enum ProjectParameter {
     /// Heat sink to ambient thermal resistance `thermal.r_sink_ambient` in K/W (shared heat
     /// sink only).
     SinkResistance,
-    /// Number of turns `study.inductor.turns` of a buck inductor (integer ≥ 1).
+    /// Number of turns `study.inductor.turns` of the filter inductor (integer ≥ 1).
     Turns,
-    /// Air gap `study.inductor.design.gap` in m of a buck inductor with magnetics design
+    /// Air gap `study.inductor.design.gap` in m of the filter inductor with magnetics design
     /// inputs.
     AirGap,
     /// Phase shift `phase_shift` in rad (DAB, since format version 11).
@@ -260,14 +260,11 @@ pub fn set_parameter(
     Ok(())
 }
 
-/// [`set_parameter`] for the inductor parameters of a buck study.
+/// [`set_parameter`] for the inductor parameters of a study with an inductor.
 fn set_inductor(project: &mut Project, param: ProjectParameter, value: f64) -> Result<(), IoError> {
-    let Study::Buck {
-        inductor: Some(l), ..
-    } = &mut project.study
-    else {
+    let Some(Some(l)) = project.study.inductor_slot() else {
         return Err(IoError::Invalid(format!(
-            "parameter {param} needs a buck study with an inductor (study.inductor)"
+            "parameter {param} needs a study with an inductor (study.inductor)"
         )));
     };
     match param {

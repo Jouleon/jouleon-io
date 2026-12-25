@@ -38,7 +38,7 @@ fn assert_rel(name: &str, got: f64, want: f64, rel: f64) {
 
 #[test]
 fn v3_files_and_examples_migrate_to_analytic_and_round_trip() {
-    assert_eq!(FORMAT_VERSION, 14);
+    assert_eq!(FORMAT_VERSION, 15);
     for text in [V3_BUCK, V3_HALF_BRIDGE, V3_B6, EXAMPLE_BUCK, EXAMPLE_B6] {
         let v: serde_json::Value = serde_json::from_str(text).unwrap();
         assert_eq!(v["format_version"], 3);

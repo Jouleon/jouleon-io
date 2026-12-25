@@ -78,6 +78,7 @@ impl ProjectV4 {
                     operating_point,
                     high_side,
                     low_side,
+                    inductor: None,
                     schematic: None,
                 },
                 StudyV4::B6 {

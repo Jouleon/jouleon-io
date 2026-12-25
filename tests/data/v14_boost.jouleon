@@ -1,0 +1,389 @@
+{
+  "format_version": 14,
+  "name": "Boost 400 V to 850 V, 10 kW",
+  "units": "si",
+  "parts": [
+    {
+      "id": "high_side",
+      "library_id": "G3R40MT12K",
+      "kind": "mosfet"
+    },
+    {
+      "id": "low_side",
+      "library_id": "G3R40MT12K",
+      "kind": "mosfet"
+    }
+  ],
+  "thermal": {
+    "type": "shared_heatsink",
+    "t_ambient": 40.0,
+    "r_sink_ambient": 0.6,
+    "devices": [
+      {
+        "part": "high_side",
+        "r_case_sink": 0.3
+      },
+      {
+        "part": "low_side",
+        "r_case_sink": 0.3
+      }
+    ]
+  },
+  "study": {
+    "type": "boost",
+    "operating_point": {
+      "v_in": 400.0,
+      "v_out": 850.0,
+      "i_out": 11.76,
+      "i_ripple": 5.0,
+      "f_sw": 100000.0
+    },
+    "high_side": "high_side",
+    "low_side": "low_side",
+    "schematic": {
+      "title": "Boost 400 V -> 850 V, 11.76 A, 100 kHz (synchronous rectifier, template)",
+      "symbols": [
+        {
+          "name": "V_in",
+          "kind": "voltage_source",
+          "params": {
+            "waveform": {
+              "Dc": {
+                "value": 400.0
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "LS",
+          "kind": "mosfet",
+          "params": {
+            "r_on": 0.0,
+            "r_off": 1000000000.0,
+            "gate": {
+              "f_sw": 100000.0,
+              "duty": 0.5294117647058824,
+              "phase": 0.0,
+              "t_dead": 0.0,
+              "complementary": false
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 4
+          },
+          "rotation": 0,
+          "mirror": false,
+          "part": "low_side"
+        },
+        {
+          "name": "HS",
+          "kind": "mosfet",
+          "params": {
+            "r_on": 0.0,
+            "r_off": 1000000000.0,
+            "gate": {
+              "f_sw": 100000.0,
+              "duty": 0.5294117647058824,
+              "phase": 0.0,
+              "t_dead": 0.0,
+              "complementary": true
+            }
+          },
+          "position": {
+            "x": 12,
+            "y": 0
+          },
+          "rotation": 90,
+          "mirror": false,
+          "part": "high_side"
+        },
+        {
+          "name": "L",
+          "kind": "inductor",
+          "params": {
+            "l": 0.0004235294117647059,
+            "i0": 22.49
+          },
+          "position": {
+            "x": 4,
+            "y": 0
+          },
+          "rotation": 270,
+          "mirror": false
+        },
+        {
+          "name": "C",
+          "kind": "capacitor",
+          "params": {
+            "c": 0.000018,
+            "v0": 850.0
+          },
+          "position": {
+            "x": 16,
+            "y": 4
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "I_load",
+          "kind": "current_source",
+          "params": {
+            "waveform": {
+              "Dc": {
+                "value": 11.76
+              }
+            }
+          },
+          "position": {
+            "x": 20,
+            "y": 4
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "ground",
+          "position": {
+            "x": 0,
+            "y": 6
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "ground",
+          "position": {
+            "x": 8,
+            "y": 6
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "ground",
+          "position": {
+            "x": 16,
+            "y": 6
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "ground",
+          "position": {
+            "x": 20,
+            "y": 6
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "in"
+          },
+          "position": {
+            "x": 0,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "sw"
+          },
+          "position": {
+            "x": 8,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "out"
+          },
+          "position": {
+            "x": 18,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "v_out",
+          "kind": "probe",
+          "position": {
+            "x": 16,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false
+        }
+      ],
+      "wires": [
+        {
+          "points": [
+            {
+              "x": 0,
+              "y": 2
+            },
+            {
+              "x": 0,
+              "y": 0
+            },
+            {
+              "x": 2,
+              "y": 0
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 6,
+              "y": 0
+            },
+            {
+              "x": 10,
+              "y": 0
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 8,
+              "y": 0
+            },
+            {
+              "x": 8,
+              "y": 2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 14,
+              "y": 0
+            },
+            {
+              "x": 20,
+              "y": 0
+            },
+            {
+              "x": 20,
+              "y": 2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 16,
+              "y": 0
+            },
+            {
+              "x": 16,
+              "y": 2
+            }
+          ]
+        }
+      ],
+      "junctions": [
+        {
+          "x": 8,
+          "y": 0
+        },
+        {
+          "x": 16,
+          "y": 0
+        }
+      ]
+    }
+  },
+  "simulation": {
+    "mode": "analytic",
+    "c_out": 7.5e-6
+  },
+  "load_profile": {
+    "channels": [
+      "load_current"
+    ],
+    "time": [
+      0.0,
+      60.0,
+      180.0,
+      240.0,
+      270.0,
+      360.0,
+      480.0,
+      600.0
+    ],
+    "values": [
+      [
+        4.0
+      ],
+      [
+        11.76
+      ],
+      [
+        6.0
+      ],
+      [
+        14.0
+      ],
+      [
+        8.0
+      ],
+      [
+        11.76
+      ],
+      [
+        4.0
+      ],
+      [
+        4.0
+      ]
+    ],
+    "interpolation": "step",
+    "repeat": 1,
+    "c_sink": 150.0
+  },
+  "sweep": {
+    "axes": [
+      {
+        "target": {
+          "project": "switching_frequency"
+        },
+        "range": {
+          "grid": {
+            "lower": 20000.0,
+            "upper": 200000.0,
+            "points": 11,
+            "spacing": "linear"
+          }
+        }
+      }
+    ]
+  }
+}

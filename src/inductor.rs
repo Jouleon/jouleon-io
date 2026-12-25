@@ -1,4 +1,5 @@
-//! The buck inductor of a project (since format version 5): core, winding and thermal path.
+//! The filter inductor of a project (buck since format version 5, half bridge, boost, full bridge
+//! and push-pull since version 15): core, winding and thermal path.
 //!
 //! These types store inputs only. [`crate::evaluate`] maps them to
 //! `jouleon_core::losses::InductorParams` (an F_R(f) given as a field-solver template is

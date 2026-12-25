@@ -1,7 +1,7 @@
-//! Magnetics design of a project's buck inductor (since format version 8): maps the
+//! Magnetics design of a project's filter inductor (since format version 8): maps the
 //! [`crate::InductorDesign`] inputs with the inductor's turns, material and winding to
-//! `jouleon_core::losses::MagneticDesign` and the buck operating point to its triangular
-//! `Excitation`, then calls the core's designer (`MagneticDesign::evaluate`,
+//! `jouleon_core::losses::MagneticDesign` and the operating point to its triangular
+//! `Excitation` ([`study_inductor_waveform`]), then calls the core's designer (`MagneticDesign::evaluate`,
 //! `propose_design`). Only data mapping; every formula lives in `jouleon-core`.
 
 use jouleon_core::losses::{
@@ -11,13 +11,14 @@ use jouleon_core::losses::{
 };
 
 use crate::evaluate::{inductor_fit_range, inductor_params};
+use crate::passives::study_inductor_waveform;
 use crate::{CoreMaterial, Inductor, IoError, Project, ProjectDocument, Study, ThermalSetup};
 
-/// The core's design inputs of a project's buck inductor: the design, the excitation of the
+/// The core's design inputs of a project's inductor: the design, the excitation of the
 /// operating point and the ambient temperature in °C.
 pub type MagneticsDesignInputs = (MagneticDesign, Excitation, f64);
 
-/// Maps the buck inductor of `project` to the core's designer inputs:
+/// Maps the filter inductor of `project` to the core's designer inputs:
 ///
 /// - core geometry: `jouleon_library::find_magnetic_core(design.core)`;
 /// - material: the library material of `inductor.core` (`MagneticMaterial::design_material`,
@@ -28,23 +29,21 @@ pub type MagneticsDesignInputs = (MagneticDesign, Excitation, f64);
 /// - gap: `design.gap`, `design.fringing`;
 /// - F_R(f): a tabulated or field-solver factor of `inductor.winding` overrides Dowell
 ///   (`FieldSolverOverrides::ac_factor`), otherwise the designer's Dowell model of its layout;
-/// - excitation: triangle at f_sw with I_dc = I_out, ΔI = i_ripple and D = V_out/V_in
-///   (`BuckOperatingPoint::duty`), ambient = `thermal.t_ambient`.
+/// - excitation: the triangular current of the operating point (buck: f_sw, I_dc = I_out,
+///   ΔI = i_ripple, D = V_out/V_in; other topologies: [`study_inductor_waveform`], in DCM a
+///   triangle with a zero-current interval), ambient = `thermal.t_ambient`.
 ///
 /// # Errors
 ///
-/// [`IoError::Invalid`] for a project without a buck inductor with `design`, an unknown core
+/// [`IoError::Invalid`] for a project without an inductor with `design`, an unknown core
 /// or material id, or a material without μ_r / B_sat; [`IoError::Calculation`] for invalid
 /// operating points and the F_R field solve.
 pub fn magnetics_design_inputs(project: &Project) -> Result<MagneticsDesignInputs, IoError> {
-    let Study::Buck {
-        operating_point,
-        inductor: Some(inductor),
-        ..
-    } = &project.study
-    else {
+    let Some(inductor) = project.study.inductor() else {
         return Err(IoError::Invalid(
-            "magnetics design needs a buck study with an inductor (study.inductor)".into(),
+            "magnetics design needs a study with an inductor (study.inductor of a buck, half \
+             bridge, boost, full bridge or push-pull)"
+                .into(),
         ));
     };
     let design = design_of(inductor)?;
@@ -127,12 +126,20 @@ pub fn magnetics_design_inputs(project: &Project) -> Result<MagneticsDesignInput
             inductance: None,
         },
     };
-    let op = operating_point.operating_point()?;
-    let excitation = Excitation::Triangle {
-        f: op.f_sw,
-        i_dc: op.i_out,
-        delta_i: op.i_ripple,
-        duty: op.duty(),
+    let excitation = match &project.study {
+        // Also without ripple (i_ripple = 0), where the inductance is undefined.
+        Study::Buck {
+            operating_point, ..
+        } => {
+            let op = operating_point.operating_point()?;
+            Excitation::Triangle {
+                f: op.f_sw,
+                i_dc: op.i_out,
+                delta_i: op.i_ripple,
+                duty: op.duty(),
+            }
+        }
+        _ => study_inductor_waveform(project)?.excitation,
     };
     Ok((magnetic, excitation, t_ambient(project)))
 }
@@ -159,7 +166,7 @@ fn t_ambient(project: &Project) -> f64 {
     }
 }
 
-/// Evaluates the magnetics design of the project's buck inductor
+/// Evaluates the magnetics design of the project's inductor
 /// ([`magnetics_design_inputs`], then `MagneticDesign::evaluate_with_fit_range` of the core
 /// with the material's Steinmetz fit range, [`inductor_fit_range`]): inductance from the
 /// reluctance model, flux densities, B_sat margin, core and winding loss, McLyman's surface
@@ -177,21 +184,18 @@ pub fn evaluate_magnetics_design(doc: &ProjectDocument) -> Result<MagneticDesign
         .map_err(IoError::Calculation)
 }
 
-/// Steinmetz fit range of the buck inductor's material ([`inductor_fit_range`]); `None` without
-/// a buck inductor.
+/// Steinmetz fit range of the inductor's material ([`inductor_fit_range`]); `None` without an
+/// inductor.
 fn project_fit_range(
     project: &Project,
 ) -> Result<Option<jouleon_core::losses::SteinmetzFitRange>, IoError> {
-    match &project.study {
-        Study::Buck {
-            inductor: Some(inductor),
-            ..
-        } => inductor_fit_range(inductor),
-        _ => Ok(None),
-    }
+    project
+        .study
+        .inductor()
+        .map_or(Ok(None), inductor_fit_range)
 }
 
-/// Turns / gap proposal for the project's buck inductor
+/// Turns / gap proposal for the project's inductor
 /// ([`propose_magnetics_design_with_t_max`] without a temperature limit).
 ///
 /// # Errors
@@ -204,7 +208,7 @@ pub fn propose_magnetics_design(
     propose_magnetics_design_with_t_max(doc, target, None)
 }
 
-/// Turns / gap proposal for the project's buck inductor
+/// Turns / gap proposal for the project's inductor
 /// (`jouleon_core::losses::propose_design_with_limits`) with the core, material, conductor and
 /// fringing setting of its design inputs, the requirements `target` (its `t_ambient` in °C is
 /// used as given), the highest component temperature `t_max` in °C (`None`: no limit; finite,

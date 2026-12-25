@@ -5,13 +5,14 @@
 //! older versions are migrated on load, newer ones are rejected with a clear error.
 //!
 //! The schema of the 1.x format (version 7) is specified in `docs/project-format.md`; the
-//! current version ([`FORMAT_VERSION`] = 14) adds optional sections (8), the own-circuit
+//! current version ([`FORMAT_VERSION`] = 15) adds optional sections (8), the own-circuit
 //! study (9, [`Study::Circuit`], run by [`simulate_schematic`]), library parts in the
 //! schematic (10), the v2.3.0 converter templates with a stored schematic on every
 //! template study (11, [`registry`]) and the transformer, core-material and lifetime keys
 //! (12, [`evaluate_transformer`]), the multi-parameter sweep (13, [`sweep_project`]) and the
-//! controller script of an own circuit (14, [`CircuitController`]); the migration history is in
-//! `SCHEMA.md`. This crate only stores data: it holds no
+//! controller script of an own circuit (14, [`CircuitController`]), the inductor of every
+//! topology with a plain filter inductor and the capacitor ESR (15, [`Study::inductor`],
+//! [`Simulation::esr`]); the migration history is in `SCHEMA.md`. This crate only stores data: it holds no
 //! physics and checks only structure (finite numbers, unique and resolvable ids), never
 //! physical validity, which `jouleon-core` checks when it calculates.
 //!
@@ -21,8 +22,9 @@
 //! given as a field-solver template). Depending on the project's [`Simulation`] settings it
 //! runs the analytic losses (mode 1) or the switching (mode 2) and shooting (mode 3)
 //! simulations of the core's converter templates; [`evaluate_with_waveforms`] also returns
-//! the core's one-period waveforms. A buck study may hold an [`Inductor`] whose core and
-//! winding losses are added to the result.
+//! the core's one-period waveforms. A buck, half-bridge, boost, full-bridge or push-pull study
+//! may hold an [`Inductor`] whose core and winding losses are added to the result; the output
+//! capacitor's RMS current and ESR loss are in [`ProjectResult::capacitor`].
 //!
 //! Since format version 7 a file may embed component definitions (user parts from the
 //! datasheet import) in its `components` section: [`ProjectDocument`] holds the project with
@@ -31,7 +33,7 @@
 //!
 //! Since format version 8 a project may hold a load profile (simulation mode 4,
 //! [`evaluate_mission`], CSV import [`parse_load_profile_csv`]), optimizer settings
-//! ([`optimize`], [`sweep`]) and magnetics design inputs on the buck inductor
+//! ([`optimize`], [`sweep`]) and magnetics design inputs on the filter inductor
 //! ([`evaluate_magnetics_design`]); [`set_parameter`] is the shared parameter → field mapping.
 //!
 //! Since format version 11 the [`registry`] describes every converter template (parameters
@@ -62,6 +64,7 @@ mod mission;
 mod optimizer;
 pub mod parallel;
 mod params;
+mod passives;
 pub mod plecs;
 pub mod registry;
 mod resonant;
@@ -128,6 +131,7 @@ pub use optimizer::{
     OptimizerSettings, ProjectOptimization, DEFAULT_MAX_EVALUATIONS, DEFAULT_X_TOL,
 };
 pub use params::{set_parameter, with_parameter, ProjectParameter};
+pub use passives::{study_capacitor_current, study_inductor_waveform, CapacitorResult};
 pub use registry::{
     set_template_choice, set_template_parts, set_template_value, template_choice, template_choices,
     template_default_project, template_default_study, template_info, template_parts,
@@ -155,7 +159,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Current project format version, written by [`ProjectFile::to_json`] and [`Project::to_json`].
-pub const FORMAT_VERSION: u32 = 14;
+pub const FORMAT_VERSION: u32 = 15;
 
 /// Oldest project format version that [`Project::from_json`] can still open (and migrate).
 pub const OLDEST_SUPPORTED_VERSION: u32 = 1;
@@ -183,7 +187,7 @@ pub fn check_file_size(bytes: u64) -> Result<(), IoError> {
     }
 }
 
-/// A Jouleon project (format version 14): parts, thermal setup, study, simulation settings and
+/// A Jouleon project (format version 15): parts, thermal setup, study, simulation settings and
 /// the optional load profile and optimizer settings.
 ///
 /// The format version is not a field: it is written by [`Project::to_json`] and checked by
@@ -412,6 +416,10 @@ pub enum Study {
         high_side: String,
         /// [`PartRef::id`] of the low-side switch (kind `mosfet`).
         low_side: String,
+        /// Output inductor whose core and winding losses are evaluated (since format version
+        /// 15); `None`: the inductor is ideal and not part of the loss balance.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inductor: Option<Inductor>,
         /// Schematic stored with the template project (since format version 11); `None`:
         /// none stored. Data only: the study is calculated from the operating point.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -448,6 +456,10 @@ pub enum Study {
         high_side: String,
         /// [`PartRef::id`] of the low-side (main) switch (kind `mosfet`).
         low_side: String,
+        /// Input inductor whose core and winding losses are evaluated (since format version
+        /// 15); `None`: the inductor is ideal and not part of the loss balance.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inductor: Option<Inductor>,
         /// Schematic stored with the template project (since format version 11); `None`:
         /// none stored. Data only: the study is calculated from the operating point.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -485,6 +497,10 @@ pub enum Study {
         /// [`PartRef::id`]s of the secondary rectifier bridge (kind `diode`, or
         /// `mosfet` for synchronous rectification), same order.
         rectifier: [String; 4],
+        /// Output inductor whose core and winding losses are evaluated (since format version
+        /// 15); `None`: the inductor is ideal and not part of the loss balance.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inductor: Option<Inductor>,
         /// Schematic stored with the template project (since format version 11); `None`:
         /// none stored. Data only: the study is calculated from the operating point.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -520,6 +536,10 @@ pub enum Study {
         /// [`PartRef::id`]s of the two secondary rectifiers (kind `diode` or
         /// `mosfet`), half winding a then b.
         rectifier: [String; 2],
+        /// Output inductor whose core and winding losses are evaluated (since format version
+        /// 15); `None`: the inductor is ideal and not part of the loss balance.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inductor: Option<Inductor>,
         /// Schematic stored with the template project (since format version 11); `None`:
         /// none stored. Data only: the study is calculated from the operating point.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -649,6 +669,13 @@ pub struct Simulation {
     /// Where set, it is also the output capacitor of the template schematic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub c_out: Option<f64>,
+    /// Equivalent series resistance of the output capacitor in Ω (≥ 0, since format version 15),
+    /// constant over frequency and temperature: its loss ESR·I_rms² counts in the total loss
+    /// and the efficiency, its voltage in the output ripple ([`ProjectResult::capacitor`]). In
+    /// every mode; the simulated circuit and the template schematic stay without it. `None`: no
+    /// ESR loss.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub esr: Option<f64>,
     /// `switching` / `shooting`, B6: output (fundamental) frequency in Hz (> 0, f_sw an
     /// integer multiple of it). The analytic operating point does not define it, so it is
     /// required for the B6 study (no default).
@@ -665,6 +692,7 @@ impl Simulation {
             ("ss_tol", self.ss_tol),
             ("h_max", self.h_max),
             ("c_out", self.c_out),
+            ("esr", self.esr),
             ("f_out", self.f_out),
         ] {
             if let Some(x) = x {
@@ -860,6 +888,17 @@ pub(crate) fn write_json(
         sweep: &project.sweep,
         components,
     })?)
+}
+
+/// The first version-15 feature the project uses, for messages; `None` if it uses none.
+fn v15_feature(p: &Project) -> Option<&'static str> {
+    if p.simulation.esr.is_some() {
+        Some("simulation.esr")
+    } else if !matches!(p.study, Study::Buck { .. }) && p.study.inductor().is_some() {
+        Some("study.inductor outside a buck study")
+    } else {
+        None
+    }
 }
 
 /// The first version-12 feature the project uses, for messages; `None` if it uses none.
@@ -1066,9 +1105,19 @@ pub(crate) fn read_document(s: &str) -> Result<(Project, Library), IoError> {
         // versions 10 to 12 moved there (migration v12 → v13: `migrate_circuit_sweep`).
         // Version 14 adds `study.analysis.controller` of an own circuit (migration v13 → v14:
         // nothing but the version).
-        9..=14 => serde_json::from_value::<Project>(value)?,
+        // Version 15 adds `study.inductor` of the half bridge, boost, full bridge and push-pull
+        // and `simulation.esr` (migration v14 → v15: nothing but the version).
+        9..=15 => serde_json::from_value::<Project>(value)?,
         v => return Err(IoError::UnsupportedVersion(v)),
     };
+    if version < 15 {
+        if let Some(what) = v15_feature(&project) {
+            return Err(IoError::Invalid(format!(
+                "format version {version} has no {what} (added in version 15); set \
+                 format_version to 15 to keep it"
+            )));
+        }
+    }
     if version < 14 {
         if let Study::Circuit {
             analysis:
@@ -1197,10 +1246,7 @@ impl Project {
         if let Some(w) = &self.sweep {
             w.validate()?;
         }
-        if let Study::Buck {
-            inductor: Some(l), ..
-        } = &self.study
-        {
+        if let Some(l) = self.study.inductor() {
             l.validate()?;
         }
         let invalid = |m: String| Err(IoError::Invalid(m));
@@ -1505,7 +1551,7 @@ mod tests {
     fn round_trip_is_lossless() {
         let p = full_project();
         let s = p.to_json().unwrap();
-        assert!(s.trim_start().starts_with("{\n  \"format_version\": 14,"));
+        assert!(s.trim_start().starts_with("{\n  \"format_version\": 15,"));
         let q = Project::from_json(&s).unwrap();
         assert_eq!(q, p);
         // Writing again gives the identical text.
@@ -1540,9 +1586,9 @@ mod tests {
 
     #[test]
     fn newer_version_is_rejected_with_clear_message() {
-        let s = edit(|v| v["format_version"] = 15.into());
+        let s = edit(|v| v["format_version"] = 16.into());
         let e = Project::from_json(&s).unwrap_err();
-        assert!(matches!(e, IoError::UnsupportedVersion(15)));
+        assert!(matches!(e, IoError::UnsupportedVersion(16)));
         assert!(e.is_newer_version());
         assert!(e.to_string().contains("newer"), "{e}");
         assert!(e.to_string().contains("update Jouleon"), "{e}");
@@ -1667,6 +1713,7 @@ mod tests {
             ss_tol: Some(1e-7),
             h_max: Some(5e-8),
             c_out: Some(100e-6),
+            esr: Some(2e-3),
             f_out: Some(50.0),
         }
     }
@@ -1709,7 +1756,7 @@ mod tests {
             v["simulation"],
             serde_json::json!({ "mode": "switching", "t_stop": 2e-3, "rel_tol": 1e-5,
                 "max_periods": 400, "ss_tol": 1e-7, "h_max": 5e-8, "c_out": 100e-6,
-                "f_out": 50.0 })
+                "esr": 2e-3, "f_out": 50.0 })
         );
     }
 

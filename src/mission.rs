@@ -11,10 +11,13 @@
 //! `HalfBridgeOperatingPoint::losses`, `B6OperatingPoint::igbt_losses` / `diode_losses`).
 //! Every formula lives in `jouleon-core`; this module only maps data.
 //!
-//! The mission covers the semiconductors and, since v2.10.0, the buck inductor: it is a
+//! The mission covers the semiconductors and the filter inductor (buck since v2.10.0, half
+//! bridge, boost, full bridge and push-pull since v5.0.0), but not the ESR loss of the output
+//! capacitor, which has no thermal model. The inductor is a
 //! one-node model attached to the network (`jouleon_core::mission::AttachedThermal`, R_th and
 //! the heat capacity `thermal.c_th` to ambient or to the heat-sink node, one-way as in mode 1)
-//! whose loss is `BuckOperatingPoint::inductor_losses` at its temperature. With
+//! whose loss is `BuckOperatingPoint::inductor_losses` (the other topologies:
+//! `InductorWaveform::losses`) at its temperature. With
 //! `load_profile.lifetime` the semiconductors' rainflow cycles give a Miner damage
 //! (`jouleon_core::mission::mission_lifetime`).
 
@@ -591,13 +594,11 @@ pub fn evaluate_mission_observed(
         }
         Study::Circuit { .. } => return Err(crate::evaluate::circuit_unsupported()),
     };
-    // The buck inductor as an attached one-node model (one-way, as in mode 1).
+    // The filter inductor as an attached one-node model (one-way, as in mode 1).
     let n_main = ids.len();
     let mut ids = ids;
-    let (inductor, attached) = match &project.study {
-        Study::Buck {
-            inductor: Some(l), ..
-        } => {
+    let (inductor, attached) = match project.study.inductor() {
+        Some(l) => {
             let reference = match (l.thermal.reference, &project.thermal) {
                 (ThermalReference::Ambient, _) => AttachedReference::Ambient,
                 // Node numbering of `SharedHeatsink::transient_network`: the sink is node 2n.
@@ -622,7 +623,7 @@ pub fn evaluate_mission_observed(
                 }],
             )
         }
-        _ => (None, Vec::new()),
+        None => (None, Vec::new()),
     };
     let channels = spec.channels.clone();
     let loss_fn = |_t: f64, op: &[f64], t_j: &[f64]| -> jouleon_core::Result<Vec<f64>> {
@@ -666,19 +667,22 @@ pub fn evaluate_mission_observed(
     })
 }
 
-/// Device name of the buck inductor in [`MissionEvaluation::devices`].
+/// Device name of the filter inductor in [`MissionEvaluation::devices`].
 pub const INDUCTOR_DEVICE: &str = "inductor";
 
-/// Inductor loss in W of the buck study of `project` at the winding temperature `t` in °C
-/// (`BuckOperatingPoint::inductor_losses` of the core, with the step's operating point).
+/// Inductor loss in W of the study of `project` at the winding temperature `t` in °C with the
+/// step's operating point (`BuckOperatingPoint::inductor_losses` of the core, for the other
+/// topologies `InductorWaveform::losses`).
 fn inductor_step_loss(project: &Project, params: &InductorParams, t: f64) -> Result<f64, IoError> {
     let Study::Buck {
         operating_point, ..
     } = &project.study
     else {
-        return Err(IoError::Invalid(
-            "the study changed its topology during the mission".into(),
-        ));
+        return Ok(crate::passives::study_inductor_waveform(project)?
+            .losses(params, t, None)
+            .map_err(IoError::Calculation)?
+            .losses
+            .total());
     };
     Ok(operating_point
         .operating_point()?

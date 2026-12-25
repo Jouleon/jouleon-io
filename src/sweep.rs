@@ -283,7 +283,8 @@ pub fn check_project_sweep(project: &Project, sweep: &ProjectSweep) -> Result<()
 pub struct SweepOutput {
     /// Key: `total_loss` (W), `efficiency` (1), `p_out` (W, template studies), `p_sources`
     /// (W, own circuit: power delivered by the sources), `t_j_max` (highest junction
-    /// temperature, °C), `t_sink` (°C), `loss:<device>` (W), `t_j:<device>` (°C) and, with
+    /// temperature, °C), `t_sink` (°C), `loss:<device>` (W; also `loss:inductor` and `loss:capacitor`),
+    /// `t_j:<device>` (°C) and, with
     /// optimizer settings, `objective` (unit of [`OptimizerObjective`]),
     /// `constraint:t_j_max` (K) and `constraint:b_peak_max` (T).
     pub key: String,
@@ -295,7 +296,7 @@ pub struct SweepOutput {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SweepPointResult {
     /// Result of a template study.
-    Template(ProjectResult),
+    Template(Box<ProjectResult>),
     /// Result of an own-circuit study.
     Circuit(CircuitSweepValues),
 }
@@ -684,6 +685,9 @@ fn evaluate(
     if let Some(l) = &r.inductor {
         put("loss:inductor".into(), "W", Some(l.p_core + l.p_winding));
     }
+    if let Some(c) = r.capacitor.filter(|c| c.p_esr > 0.0) {
+        put("loss:capacitor".into(), "W", Some(c.p_esr));
+    }
     for d in &r.devices {
         put(format!("t_j:{}", d.part), "°C", Some(d.t_j));
     }
@@ -712,7 +716,7 @@ fn evaluate(
     PointRecord {
         values,
         outcome,
-        result: Some(SweepPointResult::Template(r)),
+        result: Some(SweepPointResult::Template(Box::new(r))),
     }
 }
 
