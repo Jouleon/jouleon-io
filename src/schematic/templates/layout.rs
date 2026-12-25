@@ -31,8 +31,11 @@ pub const DEFAULT_F_OUT: f64 = 50.0;
 /// not define, and (for a project) the library parts whose on-state values at
 /// [`SCHEMATIC_T_J`] the symbols carry.
 pub(super) struct Context<'a> {
-    /// Output capacitance in F (buck, half bridge).
+    /// Output capacitance in F (buck, half bridge): `simulation.c_out`, else [`DEFAULT_C_OUT`].
     pub c_out: f64,
+    /// `simulation.c_out` in F as set in the project, `None`: the template's own drawing value
+    /// (boost, full bridge, flyback, push-pull).
+    pub c_out_set: Option<f64>,
     /// Output frequency in Hz (B6).
     pub f_out: f64,
     /// Largest integration step in s of the circuit project made from the schematic
@@ -51,6 +54,7 @@ impl<'a> Context<'a> {
     pub(super) fn with(sim: &Simulation, parts: Option<(&'a Project, &'a Library)>) -> Self {
         Self {
             c_out: sim.c_out.unwrap_or(DEFAULT_C_OUT),
+            c_out_set: sim.c_out,
             f_out: sim.f_out.unwrap_or(DEFAULT_F_OUT),
             h_max: sim.h_max,
             parts,

@@ -140,8 +140,9 @@ fn ideal_devices() -> Vec<TemplateDevice> {
 }
 
 /// The core template circuit of the drawn schematic: `study`'s operating point with
-/// [`FullBridgeTemplate::nominal_c_out`] and ideal devices, at 25 °C.
-pub(crate) fn template(study: &Study) -> Result<PeriodicTemplate, IoError> {
+/// the output capacitance `c_out` in F (`None`: [`FullBridgeTemplate::nominal_c_out`]) and
+/// ideal devices, at 25 °C.
+pub(crate) fn template(study: &Study, c_out: Option<f64>) -> Result<PeriodicTemplate, IoError> {
     let Study::FullBridge {
         operating_point: op,
         ..
@@ -150,27 +151,30 @@ pub(crate) fn template(study: &Study) -> Result<PeriodicTemplate, IoError> {
         return Err(IoError::Invalid("not a full-bridge study".into()));
     };
     let calc = IoError::Calculation;
-    let c_out = FullBridgeTemplate::nominal_c_out(op).map_err(calc)?;
+    let c_out = match c_out {
+        Some(c) => c,
+        None => FullBridgeTemplate::nominal_c_out(op).map_err(calc)?,
+    };
     let t = FullBridgeTemplate::from_operating_point(op, c_out, ideal_devices()).map_err(calc)?;
     Ok(PeriodicTemplate::FullBridge(t))
 }
 
 /// The schematic of the phase-shifted full bridge `study` (a [`Study::FullBridge`]): the
 /// template circuit of [`template`] placed by hand (module documentation), the switches and
-/// rectifiers naming the study's parts.
+/// rectifiers naming the study's parts. `c_out`: `simulation.c_out` in F where set.
 ///
 /// # Errors
 ///
 /// [`IoError::Invalid`] for another study, [`IoError::Calculation`] when the operating point
 /// has no template circuit (e.g. L_lk = 0 or ΔI = 0, or the core's range checks).
-pub(super) fn schematic(study: &Study) -> Result<Schematic, IoError> {
+pub(super) fn schematic(study: &Study, c_out: Option<f64>) -> Result<Schematic, IoError> {
     let Study::FullBridge {
         primary, rectifier, ..
     } = study
     else {
         return Err(IoError::Invalid("not a full-bridge study".into()));
     };
-    let tc = template(study)?
+    let tc = template(study, c_out)?
         .build(&[25.0; FULL_BRIDGE_DEVICES])
         .map_err(IoError::Calculation)?;
     let els = &tc.circuit.elements;
@@ -260,10 +264,10 @@ mod tests {
     #[test]
     fn schematic_is_the_template_circuit() {
         let study = template_default_study(TemplateTopology::FullBridge);
-        let s = schematic(&study).unwrap();
+        let s = schematic(&study, None).unwrap();
         assert!(s.validate().is_empty(), "{:?}", s.validate());
         let n = s.to_circuit().unwrap();
-        let tc = template(&study)
+        let tc = template(&study, None)
             .unwrap()
             .build(&[25.0; FULL_BRIDGE_DEVICES])
             .unwrap();
@@ -289,8 +293,11 @@ mod tests {
         {
             operating_point.l_lk = 0.0;
         }
-        assert!(matches!(schematic(&study), Err(IoError::Calculation(_))));
+        assert!(matches!(
+            schematic(&study, None),
+            Err(IoError::Calculation(_))
+        ));
         let buck = template_default_study(TemplateTopology::Buck);
-        assert!(matches!(schematic(&buck), Err(IoError::Invalid(_))));
+        assert!(matches!(schematic(&buck, None), Err(IoError::Invalid(_))));
     }
 }

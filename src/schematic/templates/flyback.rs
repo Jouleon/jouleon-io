@@ -8,8 +8,8 @@
 //! duty of the mode-1 model) and the clamp as diode
 //! plus constant clamp voltage. The switch and the rectifier name the study's parts; their
 //! own on-state values are ideal (r_on = 0 Ω, V_F0 = 0 V) and replaced by the part model in a
-//! project run. The output capacitor is drawn with [`C_OUT_DRAWN`] (the template takes
-//! `simulation.c_out`).
+//! project run. The output capacitor has the value `simulation.c_out`, or [`C_OUT_DRAWN`] while
+//! that is not set.
 //!
 //! Layout (grid units, x right, y down): the input rail `in` along y = 0 from V_in (x = 0) to
 //! the dotted primary end; the clamp (V_cl above D_cl) in the column x = 6 between the rail
@@ -35,7 +35,7 @@ use jouleon_core::circuit::Waveform;
 use super::super::{GridPoint, Rotation, Schematic, Symbol, SymbolData, SymbolWinding, Wire};
 use crate::{IoError, Study};
 
-/// Output capacitance drawn in the schematic, in F (the template uses `simulation.c_out`).
+/// Output capacitance in F drawn while the project sets no `simulation.c_out`.
 pub(crate) const C_OUT_DRAWN: f64 = 100e-6;
 
 fn sym(name: &str, data: SymbolData, x: i32, y: i32, rotation: Rotation) -> Symbol {
@@ -74,8 +74,8 @@ fn wire(points: &[(i32, i32)]) -> Wire {
 /// # Errors
 ///
 /// [`IoError::Invalid`] for another study, [`IoError::Calculation`] for an operating point
-/// the core rejects (`FlybackTemplate::windings`).
-pub(super) fn schematic(study: &Study) -> Result<Schematic, IoError> {
+/// the core rejects (`FlybackTemplate::windings`). `c_out`: `simulation.c_out` in F where set.
+pub(super) fn schematic(study: &Study, c_out: Option<f64>) -> Result<Schematic, IoError> {
     let Study::Flyback {
         operating_point: op,
         switch,
@@ -85,6 +85,13 @@ pub(super) fn schematic(study: &Study) -> Result<Schematic, IoError> {
     else {
         return Err(IoError::Invalid("not a flyback study".into()));
     };
+    let c_out = c_out.unwrap_or(C_OUT_DRAWN);
+    // The other layouts get this check from the core template that they are built from.
+    if !(c_out.is_finite() && c_out > 0.0) {
+        return Err(IoError::Invalid(format!(
+            "simulation.c_out = {c_out} F is not a positive number"
+        )));
+    }
     let windings = FlybackTemplate::windings(op).map_err(IoError::Calculation)?;
     let gate = FlybackTemplate::gate(op).map_err(IoError::Calculation)?;
     let winding = |w: &TemplateWinding| SymbolWinding {
@@ -158,7 +165,7 @@ pub(super) fn schematic(study: &Study) -> Result<Schematic, IoError> {
         sym(
             "C",
             SymbolData::Capacitor {
-                c: C_OUT_DRAWN,
+                c: c_out,
                 v0: op.v_out,
             },
             26,

@@ -20,7 +20,8 @@ use crate::{
 /// Buck, half bridge and B6 take the simulation inputs and the library values of `ctx`. The
 /// boost, DAB, full-bridge, flyback, push-pull, CLLC and bidirectional-CLL layouts draw ideal
 /// devices that name their parts (a circuit run takes the datasheet models from the parts)
-/// with their own drawing values; with a project the boost rectifier is drawn as a diode for
+/// with `simulation.c_out` where the template has an output capacitor and the project sets it,
+/// else with their own drawing values; with a project the boost rectifier is drawn as a diode for
 /// a diode placement ([`boost::schematic_for_project`]); the resonant layouts follow the power
 /// direction of the operating point (the receiving bridge as ideal diodes without parts).
 /// Their period is 1/f_sw.
@@ -51,15 +52,21 @@ pub(super) fn lay_out(study: &Study, ctx: &Context<'_>) -> Result<Laid, IoError>
         Study::FullBridge {
             operating_point: op,
             ..
-        } => Ok(switched(full_bridge::schematic(study)?, op.f_sw)),
+        } => Ok(switched(
+            full_bridge::schematic(study, ctx.c_out_set)?,
+            op.f_sw,
+        )),
         Study::Flyback {
             operating_point: op,
             ..
-        } => Ok(switched(flyback::schematic(study)?, op.f_sw)),
+        } => Ok(switched(flyback::schematic(study, ctx.c_out_set)?, op.f_sw)),
         Study::PushPull {
             operating_point: op,
             ..
-        } => Ok(switched(push_pull::schematic(study)?, op.f_sw)),
+        } => Ok(switched(
+            push_pull::schematic(study, ctx.c_out_set)?,
+            op.f_sw,
+        )),
         Study::Cllc {
             operating_point: op,
             ..
@@ -81,7 +88,8 @@ fn laid(project: &Project, components: &Library) -> Result<Laid, IoError> {
 
 /// The schematic of the template study of `project`: like
 /// [`template_schematic`](super::template_schematic), but with the project's
-/// `simulation.c_out` (buck, half bridge) and `simulation.f_out` (B6) where set, the boost
+/// `simulation.c_out` (every template with an output capacitor) and `simulation.f_out` (B6)
+/// where set, the boost
 /// rectifier drawn as a diode for a diode placement, and (buck, half bridge, B6) with the
 /// MOSFET / IGBT / diode values of the project's library parts (`components` are the
 /// project's embedded components, searched before the built-in library) at
