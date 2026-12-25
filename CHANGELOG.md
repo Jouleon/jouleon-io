@@ -4,6 +4,14 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.3.2] - 2026-12-25
+
+### Fixed
+
+- The template schematics of boost, full bridge, flyback and push-pull show the output capacitor
+  of the project (`simulation.c_out`) and hand it to the own circuit made from the template. They
+  drew their own value, whatever the user had entered. Without `simulation.c_out` nothing changes.
+
 ## [4.3.1] - 2026-12-24
 
 ### Changed
