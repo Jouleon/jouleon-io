@@ -4,6 +4,13 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.0.1] - 2026-12-25
+
+### Changed
+
+- Pin jouleon-core 3.6.1, jouleon-library 3.4.1 and jouleon-fem2d 3.0.7: the full bridge calculates with
+  a large leakage inductance that it refused before. No code change.
+
 ## [5.0.0] - 2026-12-25
 
 ### Added
