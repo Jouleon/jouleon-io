@@ -18,8 +18,9 @@
 //! | `r_sink_ambient` | heat sink to ambient in K/W (shared heat sink) |
 //! | `r_case_sink`, `r_case_sink.<part>` | case to heat sink in K/W (shared heat sink) |
 //! | `high_side`, `primary`, `primary.a_upper`, … | library id of the part of a role, or of one position of it |
-//! | `turns`, `gap` | turns and air gap in m of a buck inductor (the gap needs its design inputs) |
+//! | `turns`, `gap` | turns and air gap in m of the filter inductor (the gap needs its design inputs) |
 //! | `mode`, `c_out`, `f_out` | simulation mode, and the inputs that modes 2 and 3 need |
+//! | `esr` | series resistance of the output capacitor in Ω, its loss counts in every mode |
 //! | `name` | project name |
 //! | `R1.r`, `V1.value`, `Q1.part`, … | parameter of a symbol of an own circuit ([`crate::schematic::symbol_parameters`]), library id of its part |
 //! | `t_j` | fixed junction temperature in °C of an own circuit |
@@ -209,6 +210,8 @@ enum Target {
     Placement(String),
     Mode,
     COut,
+    /// `simulation.esr`.
+    Esr,
     FOut,
     /// Symbol index and parameter key of an own circuit.
     Symbol(usize, &'static str),
@@ -573,10 +576,7 @@ fn template_atoms(project: &Project, t: TemplateTopology, out: &mut Vec<Atom>) {
             });
         }
     }
-    if let Study::Buck {
-        inductor: Some(l), ..
-    } = study
-    {
+    if let Some(l) = study.inductor() {
         let p = ProjectParameter::Turns;
         out.push(Atom {
             symbol: "N".into(),
@@ -609,13 +609,25 @@ fn template_atoms(project: &Project, t: TemplateTopology, out: &mut Vec<Atom>) {
         )
     });
     match t {
-        TemplateTopology::Buck | TemplateTopology::HalfBridge | TemplateTopology::Boost => {
+        TemplateTopology::Buck
+        | TemplateTopology::HalfBridge
+        | TemplateTopology::Boost
+        | TemplateTopology::FullBridge
+        | TemplateTopology::Flyback
+        | TemplateTopology::PushPull => {
             out.push(Atom::number(
                 "c_out",
                 "F",
                 POSITIVE,
                 project.simulation.c_out,
                 Target::COut,
+            ));
+            out.push(Atom::number(
+                "esr",
+                "Ω",
+                NON_NEGATIVE,
+                project.simulation.esr,
+                Target::Esr,
             ));
         }
         TemplateTopology::B6 => out.push(Atom::number(
@@ -1341,6 +1353,7 @@ fn set(
             ThermalSetup::SharedHeatsink { devices, .. } => devices[*i].r_case_sink = x,
         },
         Target::COut => project.simulation.c_out = Some(x),
+        Target::Esr => project.simulation.esr = Some(x),
         Target::FOut => project.simulation.f_out = Some(x),
         Target::Symbol(i, k) => {
             if let Study::Circuit { schematic, .. } = &mut project.study {

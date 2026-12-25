@@ -59,7 +59,7 @@ pub struct OptimizerConstraints {
     /// Limit of the highest junction temperature in °C (finite).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t_j_max: Option<f64>,
-    /// Limit of the inductor's peak flux density B̂ in T (finite); needs a buck inductor with
+    /// Limit of the inductor's peak flux density B̂ in T (finite); needs an inductor with
     /// magnetics design inputs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub b_peak_max: Option<f64>,

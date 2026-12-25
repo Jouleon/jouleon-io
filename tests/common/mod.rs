@@ -86,6 +86,7 @@ pub fn half_bridge() -> Project {
             },
             high_side: "high_side".into(),
             low_side: "low_side".into(),
+            inductor: None,
             schematic: None,
         },
         simulation: jouleon_io::Simulation::default(),

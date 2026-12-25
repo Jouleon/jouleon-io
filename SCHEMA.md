@@ -1,6 +1,6 @@
 # `.jouleon` project file schema
 
-The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, version 12 the v2.10.0 transformer and lifetime keys, version 13 the multi-parameter sweep, and version 14 the controller script of an own circuit, below), every field with units and the compatibility promise:
+The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, version 12 the v2.10.0 transformer and lifetime keys, version 13 the multi-parameter sweep, version 14 the controller script of an own circuit, and version 15 the inductor of every topology with a filter inductor and the ESR of the output capacitor, below), every field with units and the compatibility promise:
 [`docs/project-format.md`](https://github.com/jouleon/jouleon/blob/main/docs/project-format.md). This file is the development
 history of each version.
 
@@ -23,7 +23,37 @@ Rules for every version:
   `jouleon-library`; since version 7 a project may embed further component records (with
   their provenance) in `components`.
 
-## Version 14 (current, Jouleon 3.6)
+## Version 15 (current)
+
+Version 15 is version 14 plus two optional inputs. A file of version 1 to 14 that has one of them
+is `IoError::Invalid` ("… added in version 15; set format_version to 15 to keep it").
+
+```jsonc
+"study": {
+  "type": "boost",                    // also half_bridge, full_bridge, push_pull (buck: version 5)
+  "inductor": { "l": 0.000424, "v_e": 0.00016, "a_e": 0.0008, "turns": 50, … }
+},
+"simulation": {
+  "mode": "analytic",
+  "c_out": 7.5e-6,                    // F
+  "esr": 0.005                        // Ω, ≥ 0, constant over frequency and temperature
+}
+```
+
+- `study.inductor` has the keys of the buck inductor (versions 5, 6, 8 and 12), `design`
+  included. The losses are those of the operating point's current (analytic) or of the simulated
+  current (switching, shooting) and count in the total loss, the efficiency and the load profile.
+  The inductance follows from `i_ripple`, so these four topologies need `i_ripple` > 0 with an
+  inductor (the buck also takes 0).
+- `simulation.esr` is the series resistance of the output capacitor of the buck, half bridge,
+  boost, full bridge, flyback and push-pull. Its loss ESR·I_rms² counts in the total loss and the
+  efficiency in every mode, its voltage in the output ripple. The simulated circuit and the
+  stored template schematic have no ESR, and a load profile does not include the loss.
+- **Migration v14 → v15:** nothing but the version.
+
+Example file of version 14: `tests/data/v14_boost.jouleon`.
+
+## Version 14 (Jouleon 3.6)
 
 Version 14 is version 13 plus the optional `controller` object in the `analysis` of an own-circuit
 study, `src/controller.rs`. A file of version 1 to 13 that has one is `IoError::Invalid`
@@ -117,7 +147,7 @@ in version 12; set format_version to 12 to keep it"). Field list:
   (`MissionOptions::rainflow_hysteresis`); `load_profile.lifetime` a
   `jouleon_core::mission::LifetimeModel` (`lesit` or `bayerer`, SI units). `evaluate_mission`
   then fills `MissionEvaluation.lifetime` (one entry per semiconductor).
-- With a buck inductor the mission attaches it as an extra device `"inductor"`
+- With a filter inductor the mission attaches it as an extra device `"inductor"`
   (`INDUCTOR_DEVICE`): a one-node RC model with `thermal.r_th` and `thermal.c_th` (0 or absent:
   quasi-static) referenced to the ambient or the shared heat sink.
 
@@ -451,7 +481,7 @@ Version 5 is version 4 with two changes:
    simulation }` stays as the format-4 split view for older callers (`From` conversions both
    ways; in that view `project.simulation` is ignored, `ProjectFile::to_json` and
    `evaluate_file` use `simulation`).
-2. **Optional buck inductor** in `study.inductor` (buck study only):
+2. **Optional buck inductor** in `study.inductor` (buck study only, from version 15 on every topology with a filter inductor):
 
 ```jsonc
 "study": {

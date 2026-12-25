@@ -11,7 +11,7 @@ use jouleon_core::topology::{BoostOperatingPoint, BoostRectifier};
 use jouleon_library::Library;
 
 use super::{
-    eta, invalid, library_igbt, library_mosfet, loss_total, options, per_device_r_th_ja, required,
+    eta, invalid, library_igbt, library_mosfet, options, per_device_r_th_ja, required,
     switch_result, two_device_thermal, DeviceResult, MosfetThermal, ProjectResult, TemplateSetup,
 };
 use crate::{IoError, PartKind, Project, Simulation, SimulationMode};
@@ -114,16 +114,16 @@ pub(super) fn analytic(
     } else {
         switch_result(high_side, &losses.high_side, t_j.0)
     };
-    let total = loss_total(losses.total(), &None, Vec::new())?;
     Ok(ProjectResult {
         devices: vec![rectifier, switch_result(low_side, &losses.low_side, t_j.1)],
-        total_loss: total.total,
-        efficiency: eta(op.p_out(), total.total)?,
+        total_loss: losses.total(),
+        efficiency: eta(op.p_out(), losses.total())?,
         t_sink,
         mode: SimulationMode::Analytic,
         periodic: None,
         inductor: None,
-        warnings: total.warnings,
+        capacitor: None,
+        warnings: Vec::new(),
         clamp_loss: None,
     })
 }
@@ -157,6 +157,5 @@ pub(super) fn template_setup(
             (high_side.to_string(), p.is_diode()),
             (low_side.to_string(), false),
         ],
-        inductor: None,
     })
 }

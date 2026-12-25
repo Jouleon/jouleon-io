@@ -799,7 +799,7 @@ fn a_controller_round_trips_and_needs_version_14() {
     assert_eq!(back.to_json().unwrap(), text);
     // One line of the script is one line of the file.
     assert!(text.contains("\"fn control(m, p) {\",\n"), "{text}");
-    let old = text.replacen("\"format_version\": 14,", "\"format_version\": 13,", 1);
+    let old = text.replacen("\"format_version\": 15,", "\"format_version\": 13,", 1);
     let e = ProjectDocument::from_json(&old).unwrap_err().to_string();
     assert!(e.contains("added in version 14"), "{e}");
     // The script as one text is read as well, e.g. from an assistant.
@@ -1075,9 +1075,9 @@ fn a_switch_may_have_a_plus_in_its_name() {
 
 /// `v13_boost.jouleon` is the boost example as release 3.5.0 has it.
 #[test]
-fn a_stored_v13_file_opens_and_is_written_as_version_14() {
+fn a_stored_v13_file_opens_and_is_written_in_the_current_version() {
     let text = include_str!("data/v13_boost.jouleon");
-    let current = text.replacen("\"format_version\": 13,", "\"format_version\": 14,", 1);
+    let current = text.replacen("\"format_version\": 13,", "\"format_version\": 15,", 1);
     assert_ne!(current, text);
     let doc = ProjectDocument::from_json(text).unwrap();
     assert_eq!(doc.to_json().unwrap(), current);

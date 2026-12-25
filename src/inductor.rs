@@ -1,4 +1,5 @@
-//! The buck inductor of a project (since format version 5): core, winding and thermal path.
+//! The filter inductor of a project (buck since format version 5, half bridge, boost, full bridge
+//! and push-pull since version 15): core, winding and thermal path.
 //!
 //! These types store inputs only. [`crate::evaluate`] maps them to
 //! `jouleon_core::losses::InductorParams` (an F_R(f) given as a field-solver template is
@@ -14,11 +15,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::IoError;
 
-/// Inductor of a buck study (the output inductor between switch node and output).
+/// Filter inductor of a study: the output inductor of buck, half bridge, full bridge and
+/// push-pull, the input inductor of the boost.
 ///
-/// The inductor current is the operating point's I_out plus its triangular ripple `i_ripple`
-/// (continuous conduction); the flux swing follows from the voltages, N and A_e
-/// (`BuckOperatingPoint::inductor_flux_swing`).
+/// Its inductance and current follow from the operating point and its ripple `i_ripple`
+/// ([`crate::study_inductor_waveform`]), the flux swing from L, the current, N and A_e.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Inductor {
     /// Inductance in H (finite, > 0), optional and informational: the loss model takes the
