@@ -481,7 +481,7 @@ Version 5 is version 4 with two changes:
    simulation }` stays as the format-4 split view for older callers (`From` conversions both
    ways; in that view `project.simulation` is ignored, `ProjectFile::to_json` and
    `evaluate_file` use `simulation`).
-2. **Optional buck inductor** in `study.inductor` (buck study only):
+2. **Optional buck inductor** in `study.inductor` (buck study only, from version 15 on every topology with a filter inductor):
 
 ```jsonc
 "study": {
