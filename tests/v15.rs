@@ -5,11 +5,13 @@
 //! `tests/data/v14_boost.jouleon` is the boost of the get-started guide as release 3.9.0 stored
 //! it: 400 V to 850 V, 11.76 A, 5 A ripple, 100 kHz, C_out = 7.5 µF.
 
+use jouleon_core::circuit::Control;
 use jouleon_core::losses::Excitation;
 use jouleon_io::{
     apply_edits, evaluate_document, evaluate_magnetics_design, evaluate_mission,
-    magnetics_design_inputs, set_parameter, template_default_project, Edit, EditValue, IoError,
-    Project, ProjectDocument, ProjectLoadProfile, ProjectParameter, ProjectResult, SimulationMode,
+    magnetics_design_inputs, set_parameter, sweep_project, template_default_project, Edit,
+    EditValue, IoError, Project, ProjectDocument, ProjectLoadProfile, ProjectParameter,
+    ProjectResult, ProjectSweep, ProjectSweepAxis, SimulationMode, SweepRange, SweepTarget,
     TemplateTopology, INDUCTOR_DEVICE,
 };
 use jouleon_library::Library;
@@ -206,6 +208,30 @@ fn a_negative_or_non_finite_esr_is_an_error() {
         let mut doc = ProjectDocument::from_json(V14_BOOST).unwrap();
         doc.project.simulation.esr = Some(bad);
         assert!(evaluate_document(&doc).is_err(), "{bad}");
+        assert!(doc.project.simulation.validate().is_err(), "{bad}");
+    }
+}
+
+/// `loss:capacitor` is a sweep output as soon as an ESR is set, also where the ripple is 0.
+#[test]
+fn the_esr_loss_is_a_sweep_output() {
+    let mut doc = ProjectDocument::from_json(V14_BOOST).unwrap();
+    let sweep = ProjectSweep {
+        axes: vec![ProjectSweepAxis {
+            target: SweepTarget::Project(ProjectParameter::LoadCurrent),
+            range: SweepRange::Values(vec![0.0, 11.76]),
+        }],
+        outputs: Vec::new(),
+    };
+    doc.project.simulation.esr = None;
+    let r = sweep_project(&doc, &sweep, &mut |_| Control::Continue).unwrap();
+    assert!(r.output("loss:capacitor").is_none());
+    doc.project.simulation.esr = Some(5e-3);
+    let r = sweep_project(&doc, &sweep, &mut |_| Control::Continue).unwrap();
+    let k = r.output("loss:capacitor").unwrap();
+    assert_eq!(r.outputs[k].unit, "W");
+    for p in &r.points {
+        assert!(p.values[k].unwrap() > 0.0);
     }
 }
 

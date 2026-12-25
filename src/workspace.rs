@@ -400,7 +400,8 @@ pub fn unit_of_key(key: &str) -> Option<&'static str> {
         | "v_f0" | "v_ce0" | "v0" | "v_0_ref" | "v" | "amplitude" => "V",
         "i_out" | "i_ripple" | "i_ref" | "i_c_nom" | "i_peak" | "i_l_avg" | "i0" | "i" => "A",
         "f_sw" | "f" | "f_m" | "f_min" | "f_max" | "f_out" => "Hz",
-        "r_ds_on_25" | "r_on" | "r_off" | "r_dc_20" | "r_g_on" | "r_g_off" | "r_ref" | "r" => "Ω",
+        "r_ds_on_25" | "r_on" | "r_off" | "r_dc_20" | "r_g_on" | "r_g_off" | "r_ref" | "r"
+        | "esr" => "Ω",
         "r_th" | "r_case_sink" | "r_sink_ambient" | "r_case_ambient" | "r_th_case_ambient" => "K/W",
         "l" | "l_leak" | "l_lk" | "l_m" | "l_p" | "l_s" | "l_r1" | "l_r2" => "H",
         "c" | "c_out" | "c_s" | "c_r1" | "c_r2" => "F",

@@ -143,6 +143,19 @@ pub fn study_capacitor_current(project: &Project) -> Result<Option<CapacitorCurr
     .map_err(IoError::Calculation)
 }
 
+/// `true` for the topologies of [`study_capacitor_current`].
+fn has_output_capacitor(study: &Study) -> bool {
+    matches!(
+        study,
+        Study::Buck { .. }
+            | Study::HalfBridge { .. }
+            | Study::Boost { .. }
+            | Study::FullBridge { .. }
+            | Study::PushPull { .. }
+            | Study::Flyback { .. }
+    )
+}
+
 /// Element names of the filter inductor and the output capacitor in the core's template
 /// circuit of `study`.
 fn element_names(study: &Study) -> (&'static str, &'static str) {
@@ -215,7 +228,7 @@ pub(crate) fn add_passives(
     }
     let esr = sim.esr.unwrap_or(0.0);
     result.capacitor = match periodic {
-        Some(r) if study_capacitor_current(project)?.is_some() => {
+        Some(r) if has_output_capacitor(&project.study) => {
             let c = r.capacitor(c_name, esr).map_err(calc)?;
             Some(CapacitorResult {
                 i_rms: c.i_rms,
@@ -237,11 +250,12 @@ pub(crate) fn add_passives(
         },
     };
     let p_esr = result.capacitor.map_or(0.0, |c| c.p_esr);
+    // `total_loss` so far: semiconductors, clamp and a buck's analytic inductor. Checked here
+    // (finite, ≥ 0) also when nothing is added.
+    let parts = LossTotal::new(result.total_loss, added.as_ref(), Vec::new()).map_err(calc)?;
     if added.is_none() && p_esr == 0.0 {
         return Ok(());
     }
-    // `total_loss` so far: semiconductors, clamp and a buck's analytic inductor.
-    let parts = LossTotal::new(result.total_loss, added.as_ref(), Vec::new()).map_err(calc)?;
     result.total_loss = LossBalance::new(parts, p_esr).map_err(calc)?.total;
     if let Some(p_out) = study_output_power(project) {
         result.efficiency = eta(Ok(p_out), result.total_loss)?;

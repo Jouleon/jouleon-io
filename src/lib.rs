@@ -684,7 +684,7 @@ pub struct Simulation {
 }
 
 impl Simulation {
-    /// Structural check: every number that is given is finite.
+    /// Structural check: every number that is given is finite, `esr` is not negative.
     pub fn validate(&self) -> Result<(), IoError> {
         for (name, x) in [
             ("t_stop", self.t_stop),
@@ -702,6 +702,11 @@ impl Simulation {
                     )));
                 }
             }
+        }
+        if let Some(esr) = self.esr.filter(|&x| x < 0.0) {
+            return Err(IoError::Invalid(format!(
+                "simulation.esr = {esr} Ω must not be negative"
+            )));
         }
         Ok(())
     }

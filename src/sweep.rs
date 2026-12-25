@@ -685,7 +685,7 @@ fn evaluate(
     if let Some(l) = &r.inductor {
         put("loss:inductor".into(), "W", Some(l.p_core + l.p_winding));
     }
-    if let Some(c) = r.capacitor.filter(|c| c.p_esr > 0.0) {
+    if let Some(c) = r.capacitor.filter(|_| p.simulation.esr.is_some()) {
         put("loss:capacitor".into(), "W", Some(c.p_esr));
     }
     for d in &r.devices {

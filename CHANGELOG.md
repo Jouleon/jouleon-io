@@ -21,18 +21,20 @@ All notable changes to `jouleon-io` are listed here. The format follows
 - `apply_edits`: parameter `esr`, and `c_out` also for the full bridge, flyback and push-pull
   (jouleon/jouleon-io#16).
 
+### Changed
+
+- **Breaking:** the study variants `HalfBridge`, `Boost`, `FullBridge` and `PushPull` have the new
+  field `inductor`, `Simulation` the field `esr` and `ProjectResult` the field `capacitor`.
+- **Breaking:** `SweepPointResult::Template` holds a `Box<ProjectResult>`.
+- `Simulation::validate` rejects a negative `esr` before a simulation runs.
+- Requires `jouleon-core` 3.6.0.
+
 ### Fixed
 
 - The push-pull schematic without `simulation.c_out` shows the capacitance that the simulation
   uses (`PushPullTemplate::nominal_c_out`), not 100 µF (jouleon/jouleon-io#16).
 - With `jouleon-core` 3.6.0 the core-loss temperature factor also counts in the switching and
   shooting modes.
-
-### Changed
-
-- Breaking: new public fields `inductor` in `Study::HalfBridge`, `Boost`, `FullBridge` and
-  `PushPull`, `Simulation::esr` and `ProjectResult::capacitor`.
-- Requires `jouleon-core` 3.6.0.
 
 ## [4.3.2] - 2026-12-25
 

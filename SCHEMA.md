@@ -43,6 +43,8 @@ is `IoError::Invalid` ("… added in version 15; set format_version to 15 to kee
 - `study.inductor` has the keys of the buck inductor (versions 5, 6, 8 and 12), `design`
   included. The losses are those of the operating point's current (analytic) or of the simulated
   current (switching, shooting) and count in the total loss, the efficiency and the load profile.
+  The inductance follows from `i_ripple`, so these four topologies need `i_ripple` > 0 with an
+  inductor (the buck also takes 0).
 - `simulation.esr` is the series resistance of the output capacitor of the buck, half bridge,
   boost, full bridge, flyback and push-pull. Its loss ESR·I_rms² counts in the total loss and the
   efficiency in every mode, its voltage in the output ripple. The simulated circuit and the
@@ -145,7 +147,7 @@ in version 12; set format_version to 12 to keep it"). Field list:
   (`MissionOptions::rainflow_hysteresis`); `load_profile.lifetime` a
   `jouleon_core::mission::LifetimeModel` (`lesit` or `bayerer`, SI units). `evaluate_mission`
   then fills `MissionEvaluation.lifetime` (one entry per semiconductor).
-- With a buck inductor the mission attaches it as an extra device `"inductor"`
+- With a filter inductor the mission attaches it as an extra device `"inductor"`
   (`INDUCTOR_DEVICE`): a one-node RC model with `thermal.r_th` and `thermal.c_th` (0 or absent:
   quasi-static) referenced to the ambient or the shared heat sink.
 
