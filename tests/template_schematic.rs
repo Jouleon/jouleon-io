@@ -533,3 +533,26 @@ fn the_output_capacitor_of_the_project_is_drawn() {
         }
     }
 }
+
+/// Without `simulation.c_out` the push-pull schematic shows the capacitance that the simulation
+/// uses (jouleon/jouleon-io#16). Hand value for 1 % ripple of the triangular current at 2·f_sw:
+/// C = ΔI/(8·2·f_sw·0.01·V_out).
+#[test]
+fn the_push_pull_draws_the_nominal_capacitance() {
+    let p = template_default_project(TemplateTopology::PushPull);
+    let Study::PushPull {
+        operating_point: op,
+        ..
+    } = &p.study
+    else {
+        panic!("not a push-pull study")
+    };
+    let by_hand = op.i_ripple / (16.0 * op.f_sw * 0.01 * op.v_out);
+    let drawn = output_capacitance(&project_template_schematic(&p, &Library::default()).unwrap());
+    let nominal = jouleon_core::circuit::templates::PushPullTemplate::nominal_c_out(op).unwrap();
+    assert_eq!(drawn, nominal);
+    assert!(
+        (drawn - by_hand).abs() < 1e-9 * by_hand,
+        "{drawn} {by_hand}"
+    );
+}

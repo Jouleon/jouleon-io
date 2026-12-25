@@ -12,7 +12,8 @@
 //! read from the core template built for the operating point (no values are computed here).
 //! The switches and the rectifiers name the study's parts; their own on-state values are
 //! ideal (r_on = 0 Ω, V_F0 = 0 V) and replaced by the part model in a project run. The output
-//! capacitor has the value `simulation.c_out`, or [`C_OUT_DRAWN`] while that is not set.
+//! capacitor has the value `simulation.c_out`, or the core's [`PushPullTemplate::nominal_c_out`]
+//! while that is not set, the value modes 2 and 3 calculate with.
 //!
 //! Layout (grid units, x right, y down): the transformer at (18, 10). Primary side, from the
 //! left: V_cl (x = 0), the clamp diodes on the `cl` column (x = 4), V_in (x = 8) fed from the
@@ -40,9 +41,6 @@ use jouleon_core::losses::{DiodeParams, MosfetParams};
 
 use super::super::{GridPoint, Rotation, Schematic, Symbol, SymbolData, SymbolWinding, Wire};
 use crate::{IoError, Study};
-
-/// Output capacitance in F drawn while the project sets no `simulation.c_out`.
-pub(crate) const C_OUT_DRAWN: f64 = 100e-6;
 
 fn sym(name: &str, data: SymbolData, x: i32, y: i32, rotation: Rotation) -> Symbol {
     Symbol {
@@ -111,7 +109,10 @@ pub(super) fn schematic(study: &Study, c_out: Option<f64>) -> Result<Schematic, 
     else {
         return Err(IoError::Invalid("not a push-pull study".into()));
     };
-    let c_out = c_out.unwrap_or(C_OUT_DRAWN);
+    let c_out = match c_out {
+        Some(c) => c,
+        None => PushPullTemplate::nominal_c_out(op).map_err(IoError::Calculation)?,
+    };
     let t = PushPullTemplate::from_operating_point(op, c_out, ideal_devices())
         .map_err(IoError::Calculation)?;
     let [gate_a, gate_b] = t.gates();
