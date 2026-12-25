@@ -10,7 +10,7 @@ use jouleon_core::circuit::losses::circuit_losses;
 use jouleon_core::circuit::templates::{simulate_periodic, JunctionTemperature};
 use jouleon_core::circuit::{Control, PeriodicMode, PeriodicOptions};
 use jouleon_io::schematic::templates::{project_template_schematic, template_schematic};
-use jouleon_io::schematic::Severity;
+use jouleon_io::schematic::{Severity, SymbolData};
 use jouleon_io::{
     periodic_inputs, simulate_circuit_project, simulate_schematic, template_default_project,
     CircuitAnalysisMode, DeviceToAmbient, IoError, Project, Simulation, SimulationMode, Study,
@@ -475,5 +475,61 @@ fn resonant_receiving_bridge_runs_as_synchronous_rectifier() {
             "{t}: {} vs {total} W (rel {d:e})",
             run.device_loss()
         );
+    }
+}
+
+/// Value in F of the output capacitor of `s` (`C` or `C_out`).
+fn output_capacitance(s: &jouleon_io::schematic::Schematic) -> f64 {
+    let found: Vec<f64> = s
+        .symbols
+        .iter()
+        .filter(|x| matches!(x.name.as_str(), "C" | "C_out"))
+        .filter_map(|x| match x.data {
+            SymbolData::Capacitor { c, .. } => Some(c),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "{}: {found:?}", s.title);
+    found[0]
+}
+
+/// The output capacitor that the user enters (`simulation.c_out`) is the one in the stored
+/// schematic and in the own circuit made from it, for every template that has one. Boost,
+/// full bridge, flyback and push-pull drew their own value instead (until 4.3.1).
+#[test]
+fn the_output_capacitor_of_the_project_is_drawn() {
+    for t in [
+        TemplateTopology::Buck,
+        TemplateTopology::HalfBridge,
+        TemplateTopology::Boost,
+        TemplateTopology::FullBridge,
+        TemplateTopology::Flyback,
+        TemplateTopology::PushPull,
+    ] {
+        let mut p = template_default_project(t);
+        let library = Library::default();
+        let drawn = output_capacitance(&project_template_schematic(&p, &library).unwrap());
+        assert!(drawn > 0.0, "{t}");
+
+        // A value that no template draws by itself.
+        p.simulation.c_out = Some(7.3e-6);
+        let s = project_template_schematic(&p, &library).unwrap();
+        assert_eq!(output_capacitance(&s), 7.3e-6, "{t}");
+        p.refresh_template_schematic(&library).unwrap();
+        let stored = p.study.template_schematic().unwrap();
+        assert_eq!(output_capacitance(stored), 7.3e-6, "{t}");
+        let own = p.to_circuit_project(&library).unwrap();
+        let Study::Circuit { schematic, .. } = &own.study else {
+            panic!("{t}: not a circuit study")
+        };
+        assert_eq!(output_capacitance(schematic), 7.3e-6, "{t}");
+
+        // A capacitance that no circuit can have is an error, and the stored schematic stays.
+        for bad in [0.0, -1e-6, f64::NAN] {
+            p.simulation.c_out = Some(bad);
+            assert!(p.refresh_template_schematic(&library).is_err(), "{t} {bad}");
+            let stored = p.study.template_schematic().unwrap();
+            assert_eq!(output_capacitance(stored), 7.3e-6, "{t} {bad}");
+        }
     }
 }

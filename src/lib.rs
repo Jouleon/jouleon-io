@@ -643,9 +643,10 @@ pub struct Simulation {
     /// of the switching period, 1/(100·f_sw) with f_sw of the study's operating point.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub h_max: Option<f64>,
-    /// `switching` / `shooting`, buck, half bridge and boost: output capacitance of the template
-    /// circuit in F (> 0). The analytic operating point does not define it, so it is
-    /// required for these studies (no default).
+    /// Output capacitance of the template circuit in F (> 0). The analytic operating point does
+    /// not define it: `switching` / `shooting` require it for buck, half bridge, boost and
+    /// flyback (no default); full bridge and push-pull use the core's nominal value without it.
+    /// Where set, it is also the output capacitor of the template schematic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub c_out: Option<f64>,
     /// `switching` / `shooting`, B6: output (fundamental) frequency in Hz (> 0, f_sw an

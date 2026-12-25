@@ -7,7 +7,7 @@ resolver = "2"
 members = [".", "jouleon-surrogate"]
 
 [workspace.package]
-version = "4.3.1"
+version = "4.3.2"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/jouleon/jouleon-io"

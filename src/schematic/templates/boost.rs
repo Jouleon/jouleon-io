@@ -20,9 +20,9 @@
 //! the study's placement ids in [`Symbol::part`], and a project run
 //! ([`crate::simulate_circuit_project`]) replaces the ideal values by the datasheet model of
 //! those parts. The initial state, the duty, L and the load are the core template's
-//! ([`BoostTemplate::from_operating_point`]); the output capacitance is the core's
-//! [`BoostTemplate::nominal_c_out`] rounded up to two significant digits (a drawing value: the
-//! study's own `c_out` is `simulation.c_out`).
+//! ([`BoostTemplate::from_operating_point`]); the output capacitance is the project's
+//! `simulation.c_out`, and while that is not set the core's [`BoostTemplate::nominal_c_out`]
+//! rounded up to two significant digits (a drawing value).
 //!
 //! The rectifier `HS` is a MOSFET symbol (synchronous boost) or, for a placement of kind
 //! `diode`, a diode symbol (asynchronous boost). The study alone does not know the kind of
@@ -52,11 +52,12 @@ enum Rect {
 /// [`IoError::Invalid`] for a study that is not a boost; [`IoError::Calculation`] when the
 /// core's mode-3 template cannot be built for the operating point (ripple 0, invalid values).
 pub(super) fn schematic(study: &Study) -> Result<Schematic, IoError> {
-    layout(study, Rect::Mosfet)
+    layout(study, Rect::Mosfet, None)
 }
 
 /// The schematic of the boost study of `project`: the rectifier `HS` is drawn as a diode when
-/// the placement `study.high_side` has kind `diode`, else as a MOSFET.
+/// the placement `study.high_side` has kind `diode`, else as a MOSFET; the output capacitor has
+/// the value `simulation.c_out` where set.
 ///
 /// # Errors
 ///
@@ -76,6 +77,7 @@ pub fn schematic_for_project(project: &Project) -> Result<Schematic, IoError> {
         } else {
             Rect::Mosfet
         },
+        project.simulation.c_out,
     )
 }
 
@@ -126,7 +128,8 @@ fn round_up_2(x: f64) -> f64 {
     (x / e).ceil() * e
 }
 
-fn layout(study: &Study, rect: Rect) -> Result<Schematic, IoError> {
+/// `c_out`: output capacitance in F, `None` for the drawing value.
+fn layout(study: &Study, rect: Rect, c_out: Option<f64>) -> Result<Schematic, IoError> {
     let Study::Boost {
         operating_point: op,
         high_side,
@@ -158,10 +161,11 @@ fn layout(study: &Study, rect: Rect) -> Result<Schematic, IoError> {
             e_scaling: EnergyScaling::linear(1.0, 1.0, 25.0),
         }),
     };
-    // The core's nominal output capacitor, rounded up to a readable drawing value.
-    let c_out = round_up_2(
-        BoostTemplate::nominal_c_out(op, rect == Rect::Mosfet).map_err(IoError::Calculation)?,
-    );
+    let c_out = match c_out {
+        Some(c) => c,
+        // The core's nominal output capacitor, rounded up to a readable drawing value.
+        None => round_up_2(BoostTemplate::nominal_c_out(op, rect == Rect::Mosfet).map_err(calc)?),
+    };
     let t = BoostTemplate::from_operating_point(op, c_out, &rectifier, &ideal_fet).map_err(calc)?;
     let tc = PeriodicTemplate::Boost(t.clone())
         .build(&[25.0, 25.0])

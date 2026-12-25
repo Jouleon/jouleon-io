@@ -12,7 +12,7 @@
 //! read from the core template built for the operating point (no values are computed here).
 //! The switches and the rectifiers name the study's parts; their own on-state values are
 //! ideal (r_on = 0 Ω, V_F0 = 0 V) and replaced by the part model in a project run. The output
-//! capacitor is drawn with [`C_OUT_DRAWN`] (the template takes `simulation.c_out`).
+//! capacitor has the value `simulation.c_out`, or [`C_OUT_DRAWN`] while that is not set.
 //!
 //! Layout (grid units, x right, y down): the transformer at (18, 10). Primary side, from the
 //! left: V_cl (x = 0), the clamp diodes on the `cl` column (x = 4), V_in (x = 8) fed from the
@@ -41,7 +41,7 @@ use jouleon_core::losses::{DiodeParams, MosfetParams};
 use super::super::{GridPoint, Rotation, Schematic, Symbol, SymbolData, SymbolWinding, Wire};
 use crate::{IoError, Study};
 
-/// Output capacitance drawn in the schematic, in F (the template uses `simulation.c_out`).
+/// Output capacitance in F drawn while the project sets no `simulation.c_out`.
 pub(crate) const C_OUT_DRAWN: f64 = 100e-6;
 
 fn sym(name: &str, data: SymbolData, x: i32, y: i32, rotation: Rotation) -> Symbol {
@@ -99,8 +99,9 @@ fn ideal_devices() -> Vec<TemplateDevice> {
 /// # Errors
 ///
 /// [`IoError::Invalid`] for another study, [`IoError::Calculation`] for an operating point
-/// the core rejects (`PushPullTemplate::from_operating_point`).
-pub(super) fn schematic(study: &Study) -> Result<Schematic, IoError> {
+/// the core rejects (`PushPullTemplate::from_operating_point`). `c_out`: `simulation.c_out` in F
+/// where set.
+pub(super) fn schematic(study: &Study, c_out: Option<f64>) -> Result<Schematic, IoError> {
     let Study::PushPull {
         operating_point: op,
         switches,
@@ -110,7 +111,8 @@ pub(super) fn schematic(study: &Study) -> Result<Schematic, IoError> {
     else {
         return Err(IoError::Invalid("not a push-pull study".into()));
     };
-    let t = PushPullTemplate::from_operating_point(op, C_OUT_DRAWN, ideal_devices())
+    let c_out = c_out.unwrap_or(C_OUT_DRAWN);
+    let t = PushPullTemplate::from_operating_point(op, c_out, ideal_devices())
         .map_err(IoError::Calculation)?;
     let [gate_a, gate_b] = t.gates();
     let i_v = t.i_valley();
@@ -228,7 +230,7 @@ pub(super) fn schematic(study: &Study) -> Result<Schematic, IoError> {
         sym(
             "C_out",
             SymbolData::Capacitor {
-                c: C_OUT_DRAWN,
+                c: c_out,
                 v0: op.v_out,
             },
             42,
