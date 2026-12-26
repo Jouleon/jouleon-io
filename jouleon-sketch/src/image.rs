@@ -216,15 +216,15 @@ impl GrayImage {
         for y in 0..h {
             let (y0, y1) = cell(y, h, self.height);
             for &(x0, x1) in &xs {
-                let mut sum = 0u32;
+                let mut sum = 0u64;
                 for yy in y0..y1 {
                     let row = yy * self.width as usize;
                     sum += self.pixels[row + x0..row + x1]
                         .iter()
-                        .map(|&p| u32::from(p))
-                        .sum::<u32>();
+                        .map(|&p| u64::from(p))
+                        .sum::<u64>();
                 }
-                pixels.push((sum / ((y1 - y0) * (x1 - x0)) as u32) as u8);
+                pixels.push((sum / ((y1 - y0) * (x1 - x0)) as u64) as u8);
             }
         }
         (

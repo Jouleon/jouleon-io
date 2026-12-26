@@ -3,14 +3,19 @@
 //! [`recognise_templates`] compares the netlist of any [`Schematic`] (imported from a photo, drawn
 //! in the editor, from SPICE) with the ten converter templates of the [`crate::registry`];
 //! [`template_project`] makes the template project with the values the schematic holds. Rules only,
-//! no learning and no physics: the circuit graph must be the one of the converter.
+//! no learning and no physics: switches, diodes, inductors and windings must form the circuit of
+//! the converter, sources and load must lie at its ports.
 //!
-//! What does not belong to the converter itself is set aside and listed in
-//! [`TemplateMatch::left_out`]: snubbers, clamps, input filters, sense resistors, blocking
-//! capacitors, devices and capacitors in parallel. Some converters are the same circuit read from
-//! the other side (a buck and a boost with two switches): the source decides, and with sources on
-//! both sides both are returned. If nothing fits exactly, a circuit that differs in one or two
-//! places is returned with [`TemplateMatch::differences`].
+//! What does not change the converter is set aside and listed in [`TemplateMatch::left_out`]:
+//! snubbers, clamps, input filters, sense resistors, blocking capacitors in a bridge, capacitors
+//! across a device or between the rails. A resistor, capacitor or current source at any other
+//! place is a difference ([`TemplateHintCode::ExtraParts`]).
+//!
+//! Buck, boost and buck-boost are the same cell with other ports. The source decides; without one
+//! the ground symbol, the load and the named wires must show the ports. If that leaves two
+//! converters (two switches with a source or no load on either side), both are returned. If
+//! nothing fits exactly, a circuit that differs in one or two places is returned with
+//! [`TemplateMatch::differences`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,6 +36,7 @@ const DIODE_PART: &str = "example-igbt-1200v";
 /// How a drawn circuit differs from a converter, or what its template does otherwise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum TemplateHintCode {
     /// Switch and diode have changed places.
     Swapped,
@@ -42,6 +48,8 @@ pub enum TemplateHintCode {
     SourceReversed,
     /// A winding has its dot at the other end.
     Dots,
+    /// Resistors, capacitors or current sources at a place where they change the converter.
+    ExtraParts,
     /// The template calculates a MOSFET in the place of this diode (synchronous rectifier).
     CalculatedAsMosfet,
     /// The template calculates an IGBT with diode in the place of this switch.
@@ -50,6 +58,7 @@ pub enum TemplateHintCode {
 
 /// A difference or note with the symbols concerned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TemplateHint {
     /// What it is.
     pub code: TemplateHintCode,
@@ -59,6 +68,7 @@ pub struct TemplateHint {
 
 /// A converter found in a schematic.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TemplateMatch {
     /// The converter.
     pub topology: TemplateTopology,
@@ -80,9 +90,27 @@ pub struct TemplateMatch {
     pub c_out: Option<f64>,
 }
 
-/// Which parameters of a schematic are only starting values and say nothing about the converter.
-/// Called with the symbol name and `value`, `gate`, `turns`, `dots`, `l_m` or `l_leak`.
-pub type Assumed<'a> = dyn Fn(&str, &str) -> bool + 'a;
+/// A parameter of a symbol that may be a mere starting value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SymbolParameter {
+    /// Resistance, capacitance, inductance, DC value of a source.
+    Value,
+    /// Switching frequency of a switch.
+    Gate,
+    /// Turns of a transformer.
+    Turns,
+    /// Winding directions of a transformer.
+    Dots,
+    /// Magnetizing inductance of a transformer.
+    MagnetizingInductance,
+    /// Leakage inductances of a transformer.
+    LeakageInductance,
+}
+
+/// Which parameters of a schematic are only starting values and say nothing about the converter:
+/// called with the symbol name and the parameter.
+pub type Assumed<'a> = dyn Fn(&str, SymbolParameter) -> bool + 'a;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Class {
@@ -233,6 +261,15 @@ const STAR: u8 = 5;
 /// Number of net variables of a pattern.
 const NETS: usize = 9;
 
+/// What an element that bridges a net of two leads belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Branch {
+    /// In series with a winding: symbol and winding number.
+    Winding(usize, usize),
+    /// In series with a source or a named terminal.
+    Source,
+}
+
 /// The circuit as elements between nets.
 #[derive(Clone)]
 struct Net {
@@ -245,6 +282,10 @@ struct Net {
     out: Vec<El>,
     /// Symbols of the lower halves of split supplies, with their upper half.
     halves: Vec<(usize, usize)>,
+    /// Symbols bridged by [`Cut::Series`].
+    bridged: Vec<usize>,
+    /// Symbol → what it is in series with, before any cut.
+    branches: BTreeMap<usize, Branch>,
 }
 
 impl Net {
@@ -256,6 +297,8 @@ impl Net {
             ground: BTreeSet::new(),
             out: Vec::new(),
             halves: Vec::new(),
+            bridged: Vec::new(),
+            branches: BTreeMap::new(),
         };
         for (i, (y, pins)) in s.symbols.iter().zip(&nets.pins).enumerate() {
             let el = |class, a, b, directed| El {
@@ -395,7 +438,7 @@ impl Net {
                     }
                 })
             });
-            if let Some((r, c, n)) = snubber.filter(|x| !self.named.contains(&x.2)) {
+            if let Some((r, c, n)) = snubber {
                 debug_assert!(self.degree(n) == 2);
                 self.set_aside(r.max(c));
                 self.set_aside(r.min(c));
@@ -439,18 +482,53 @@ impl Net {
         }
     }
 
+    /// An inductor drawn beside a winding.
+    fn beside_winding(&self, e: &El) -> bool {
+        let beside = |w: &El| w.class == Class::Winding && w.on(e.a, e.b);
+        e.class == Class::L && self.els.iter().any(beside)
+    }
+
+    /// Follows the leads of element `i` through R, L and C to a winding or a source.
+    fn branch(&self, i: usize) -> Option<Branch> {
+        let mut found = None;
+        for start in [self.els[i].a, self.els[i].b] {
+            let (mut k, mut n) = (i, start);
+            for _ in 0..self.els.len() {
+                let others: Vec<(usize, &El)> = self
+                    .at(n)
+                    .filter(|(q, e)| *q != k && !self.beside_winding(e))
+                    .collect();
+                match others[..] {
+                    [(_, e)] if e.class == Class::Winding => {
+                        return Some(Branch::Winding(e.symbol, e.winding));
+                    }
+                    [(_, e)] if e.class == Class::V => found = Some(Branch::Source),
+                    [] if self.named.contains(&n) => found = Some(Branch::Source),
+                    [(q, e)] if matches!(e.class, Class::R | Class::L | Class::C) => {
+                        (k, n) = (q, e.other(n));
+                        continue;
+                    }
+                    _ => {}
+                }
+                break;
+            }
+        }
+        found
+    }
+
     /// Reductions that may or may not be right; each is tried.
     fn options(&self) -> Vec<Cut> {
         let mut out = Vec::new();
         for (i, e) in self.els.iter().enumerate() {
-            if matches!(e.class, Class::R | Class::L | Class::C)
-                && [e.a, e.b].iter().any(|n| self.degree(*n) == 2)
-            {
+            let end = |n: &usize| match self.degree(*n) {
+                1 => e.class == Class::L && self.named.contains(n),
+                d => d == 2,
+            };
+            if matches!(e.class, Class::R | Class::L | Class::C) && [e.a, e.b].iter().any(end) {
                 out.push(Cut::Series(e.symbol));
             }
             // A magnetising inductor drawn beside the winding.
-            let beside = |w: &El| w.class == Class::Winding && w.on(e.a, e.b);
-            if e.class == Class::L && self.els.iter().any(beside) {
+            if self.beside_winding(e) {
                 out.push(Cut::Parallel(e.symbol));
             }
             // Clamp: diodes into a net that holds only R, C and sources to one other net.
@@ -472,6 +550,18 @@ impl Net {
         out
     }
 
+    /// Bridged elements in series with a winding.
+    fn series(&self, class: Class, winding: &El) -> Vec<&El> {
+        let at = Branch::Winding(winding.symbol, winding.winding);
+        let mut out = self.out.iter().collect::<Vec<_>>();
+        out.retain(|e| {
+            e.class == class
+                && self.bridged.contains(&e.symbol)
+                && self.branches.get(&e.symbol) == Some(&at)
+        });
+        out
+    }
+
     fn cut(&mut self, cut: Cut) {
         let find = |n: &Net, symbol: usize| n.els.iter().position(|e| e.symbol == symbol);
         match cut {
@@ -479,6 +569,7 @@ impl Net {
                 if let Some(i) = find(self, symbol) {
                     let (a, b) = (self.els[i].a, self.els[i].b);
                     self.set_aside(i);
+                    self.bridged.push(symbol);
                     self.merge(a.max(b), a.min(b));
                 }
             }
@@ -588,6 +679,60 @@ impl Search<'_> {
         }
     }
 
+    /// Names of R, C and I at a place where they change the converter.
+    fn stray(
+        &self,
+        input: (Option<usize>, Option<usize>),
+        output: Option<(Option<usize>, Option<usize>)>,
+    ) -> Vec<String> {
+        let net = self.net;
+        let bridge = matches!(
+            self.pattern.topology,
+            TemplateTopology::FullBridge | TemplateTopology::Dab
+        );
+        let at = |e: &El, p: (Option<usize>, Option<usize>)| matches!(p, (Some(a), Some(b)) if e.on(a, b));
+        let returns = (input.1, output.and_then(|o| o.1));
+        let rails: Vec<usize> = [Some(input), output]
+            .into_iter()
+            .flatten()
+            .flat_map(|(p, n)| [p, n])
+            .flatten()
+            .collect();
+        let ok = |e: &El| {
+            let device = |o: &El| o.core() && o.on(e.a, e.b);
+            let loose = |n: usize| net.degree(n) == 1 && !net.named.contains(&n);
+            let ends = [e.a, e.b];
+            match e.class {
+                Class::I => output.is_some_and(|o| at(e, o)),
+                Class::R | Class::C if ends.into_iter().any(loose) => true,
+                // The load of an inverter.
+                Class::R | Class::C if output.is_none() => {
+                    at(e, input) || !ends.iter().any(|n| rails.contains(n))
+                }
+                Class::C => ends.iter().all(|n| rails.contains(n)) || net.els.iter().any(device),
+                Class::R => {
+                    at(e, input)
+                        || output.is_some_and(|o| at(e, o))
+                        || at(e, returns)
+                        || net.els.iter().any(device)
+                }
+                _ => true,
+            }
+        };
+        let here = net.els.iter().filter(|e| !ok(e));
+        let bridged = net.out.iter().filter(|e| {
+            net.bridged.contains(&e.symbol)
+                && match (e.class, net.branches.get(&e.symbol)) {
+                    (Class::C, Some(Branch::Winding(..))) => !bridge,
+                    (Class::C, _) | (Class::L, None) => true,
+                    _ => false,
+                }
+        });
+        here.chain(bridged)
+            .map(|e| self.schematic.symbols[e.symbol].name.clone())
+            .collect()
+    }
+
     /// All places are filled: do sources, load and dots fit as well?
     fn finish(&mut self) {
         let var = |v: u8| self.nets[usize::from(v)];
@@ -626,15 +771,54 @@ impl Search<'_> {
                 diff.push(hint(TemplateHintCode::SourceReversed, vec![self.name(i)]));
             }
         }
-        // Something shows that the ports are ports: an element across, or a named wire.
-        let shown = |(p, n): (Option<usize>, Option<usize>)| {
+        // Something shows that the ports are ports: an element across, or named wires.
+        let across = |(p, n): (Option<usize>, Option<usize>), classes: &[Class]| {
             let (Some(p), Some(n)) = (p, n) else {
                 return false;
             };
-            self.net.els.iter().any(|e| !e.core() && e.on(p, n)) || self.net.named.contains(&p)
+            let mut els = self.net.els.iter();
+            els.any(|e| classes.contains(&e.class) && e.on(p, n))
+        };
+        let shown = |port: (Option<usize>, Option<usize>)| {
+            across(port, &[Class::V, Class::R, Class::C, Class::I])
+                || matches!(port, (Some(p), Some(n))
+                    if self.net.named.contains(&p) && self.net.named.contains(&n))
         };
         if (sources && !fed) || (!sources && !shown(input)) || !output.is_none_or(shown) {
             return;
+        }
+        if !sources {
+            // Without a source ground is a return, and the load is not at the input.
+            let returns = [input.1, output.and_then(|o| o.1), star];
+            let mut ground = self.net.ground.iter();
+            let load = [Class::R, Class::I];
+            if !ground.all(|g| returns.contains(&Some(*g)))
+                || across(input, &load) && !output.is_some_and(|o| across(o, &load))
+            {
+                return;
+            }
+        }
+        let stray = self.stray(input, output);
+        if !stray.is_empty() {
+            if self.slack == 0 {
+                return;
+            }
+            diff.push(hint(TemplateHintCode::ExtraParts, stray));
+        }
+        // One series capacitor makes a CLL converter, and it is on the primary side.
+        if self.pattern.topology == TemplateTopology::Dab {
+            let on = |role: &str| {
+                let k = self.pattern.slots.iter().position(|s| s.3 == role);
+                k.is_some_and(|k| {
+                    !self
+                        .net
+                        .series(Class::C, &self.net.els[self.of[k]])
+                        .is_empty()
+                })
+            };
+            if on("secondary") && !on("primary") {
+                return;
+            }
         }
         // A load current flows out of the plus of the output.
         for (i, e) in self.net.els.iter().enumerate() {
@@ -674,7 +858,8 @@ impl Search<'_> {
             let name = self.name(*w);
             // All dots at the other ends is the same transformer.
             let turned = flips.iter().filter(|(_, f)| *f).count();
-            if turned != 0 && turned != flips.len() && !(self.assumed)(&name, "dots") {
+            if turned != 0 && turned != flips.len() && !(self.assumed)(&name, SymbolParameter::Dots)
+            {
                 diff.push(hint(TemplateHintCode::Dots, vec![name]));
             }
         }
@@ -724,6 +909,9 @@ pub fn recognise_templates(schematic: &Schematic, assumed: &Assumed) -> Vec<Temp
         return Vec::new();
     }
     net.simplify();
+    net.branches = (0..net.els.len())
+        .filter_map(|i| Some((net.els[i].symbol, net.branch(i)?)))
+        .collect();
     for slack in [0, 2] {
         let options = net.options();
         // Few reductions first: what can stay, stays.
@@ -800,26 +988,19 @@ fn describe(
         net.els.iter().find(|e| e.class == class && on(e, p))
     };
 
-    // Side of the transformer an element set aside belongs to.
-    let first_secondary = usize::from(pattern.secondary).min(NETS);
-    let on_side = |e: &El, secondary: bool| {
-        let (a, b) = if secondary {
-            (first_secondary, NETS)
-        } else {
-            (0, first_secondary)
-        };
-        fit.nets[a..b].iter().flatten().any(|n| e.touches(*n))
+    let place = |role: &str| {
+        let k = pattern.slots.iter().position(|p| p.3 == role)?;
+        Some(&net.els[fit.of[k]])
     };
-    // Bridged elements have both ends on one net.
-    let series = |class: Class, secondary: bool| -> Vec<&El> {
-        let e = net.out.iter();
-        e.filter(|e| e.class == class && e.a == e.b && on_side(e, secondary))
-            .collect()
+    let primary = place("primary").or_else(|| place("primary_a"));
+    let secondary = place("secondary").or_else(|| place("secondary_a"));
+    let series = |class: Class, side: Option<&El>| -> Vec<&El> {
+        side.map_or(Vec::new(), |w| net.series(class, w))
     };
     let topology = if pattern.topology == TemplateTopology::Dab {
         match (
-            series(Class::C, false).is_empty(),
-            series(Class::C, true).is_empty(),
+            series(Class::C, primary).is_empty(),
+            series(Class::C, secondary).is_empty(),
         ) {
             (true, true) => TemplateTopology::Dab,
             (false, false) => TemplateTopology::Cllc,
@@ -834,7 +1015,7 @@ fn describe(
     let mut values: BTreeMap<&str, f64> = BTreeMap::new();
     let value = |e: &El| -> Option<f64> {
         let y = &s.symbols[e.symbol];
-        if assumed(&y.name, "value") {
+        if assumed(&y.name, SymbolParameter::Value) {
             return None;
         }
         match &y.data {
@@ -901,10 +1082,6 @@ fn describe(
     used.extend(output_caps.iter().map(|e| e.symbol));
     used.extend(at_port(Class::R, output).iter().map(|e| e.symbol));
     used.extend(at_port(Class::C, Some(input)).iter().map(|e| e.symbol));
-    let place = |role: &str| {
-        let k = pattern.slots.iter().position(|p| p.3 == role)?;
-        Some(&net.els[fit.of[k]])
-    };
     set("l", place("inductor").and_then(value));
     // Gate of the first switch.
     let gate = pattern
@@ -915,7 +1092,7 @@ fn describe(
         .find_map(|(_, i)| {
             let y = &s.symbols[net.els[*i].symbol];
             match &y.data {
-                _ if assumed(&y.name, "gate") => None,
+                _ if assumed(&y.name, SymbolParameter::Gate) => None,
                 SymbolData::Switch { gate, .. }
                 | SymbolData::Mosfet { gate, .. }
                 | SymbolData::Igbt { gate, .. } => Some(gate.f_sw),
@@ -923,12 +1100,10 @@ fn describe(
             }
         });
     set("f_sw", gate);
-    let primary = place("primary").or_else(|| place("primary_a"));
-    let secondary = place("secondary").or_else(|| place("secondary_a"));
     if let (Some(p), Some(q)) = (primary, secondary) {
         let y = &s.symbols[p.symbol];
         if let SymbolData::Transformer { windings, l_m, .. } = &y.data {
-            if !assumed(&y.name, "turns") {
+            if !assumed(&y.name, SymbolParameter::Turns) {
                 set(
                     "n",
                     Some(windings[p.winding].turns / windings[q.winding].turns),
@@ -938,24 +1113,25 @@ fn describe(
             let parallel = net.out.iter().find(beside);
             used.extend(parallel.map(|e| e.symbol));
             // Referred to winding 1 of the symbol: only the primary as winding 1 is taken over.
-            let own = (!assumed(&y.name, "l_m") && p.winding == 0).then_some(*l_m);
+            let own = (!assumed(&y.name, SymbolParameter::MagnetizingInductance) && p.winding == 0)
+                .then_some(*l_m);
             let v = parallel.map_or(own, value);
             set("l_m", v);
             set("l_p", v);
             for (key, w) in [("l_r1", p), ("l_r2", q)] {
-                if !assumed(&y.name, "l_leak") {
+                if !assumed(&y.name, SymbolParameter::LeakageInductance) {
                     set(key, Some(windings[w.winding].l_leak));
                 }
             }
         }
         for (key, class, side) in [
-            ("l_s", Class::L, false),
-            ("l_lk", Class::L, false),
-            ("l_r1", Class::L, false),
-            ("c_r1", Class::C, false),
-            ("c_s", Class::C, false),
-            ("l_r2", Class::L, true),
-            ("c_r2", Class::C, true),
+            ("l_s", Class::L, primary),
+            ("l_lk", Class::L, primary),
+            ("l_r1", Class::L, primary),
+            ("c_r1", Class::C, primary),
+            ("c_s", Class::C, primary),
+            ("l_r2", Class::L, secondary),
+            ("c_r2", Class::C, secondary),
         ] {
             if info.parameter(key).is_some() {
                 let list = series(class, side);

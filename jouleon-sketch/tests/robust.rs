@@ -1,6 +1,8 @@
 //! Any picture and any boxes are valid input: no panic, finite coordinates, valid indices.
 
-use jouleon_sketch::{trace, CrossingChoice, GapTo, GrayImage, Point, Rect, TraceOptions};
+use jouleon_sketch::{
+    trace, CrossingChoice, GapTo, GrayImage, Net, Point, Rect, Trace, TraceOptions,
+};
 
 /// xorshift64: reproducible noise without a dependency.
 struct Noise(u64);
@@ -34,6 +36,7 @@ fn check(image: &GrayImage, parts: &[Rect], texts: &[Rect], options: &TraceOptio
         match g.target {
             GapTo::Net(n) => assert!(n < t.nets.len()),
             GapTo::Part(p) => assert!(p < parts.len()),
+            _ => {}
         }
     }
     assert!(t.crossings.iter().all(|c| finite(c.at)));
@@ -59,14 +62,13 @@ fn random_pictures_and_boxes() {
                 .collect()
         };
         let (parts, texts) = (boxes(&mut r), boxes(&mut r));
-        let options = TraceOptions {
-            crossings: (0..round % 3)
-                .map(|i| CrossingChoice {
-                    at: Point::new(r.up_to(200) as f32, r.up_to(200) as f32),
-                    connected: i == 0,
-                })
-                .collect(),
-        };
+        let mut options = TraceOptions::default();
+        options.crossings = (0..round % 3)
+            .map(|i| CrossingChoice {
+                at: Point::new(r.up_to(200) as f32, r.up_to(200) as f32),
+                connected: i == 0,
+            })
+            .collect();
         check(&image, &parts, &texts, &options);
     }
 }
@@ -89,6 +91,9 @@ fn strange_boxes() {
             f32::INFINITY,
         ),
         Rect::new(1e30, 1e30, -1e30, 1e30),
+        // Large, finite and over the picture.
+        Rect::new(-1e30, -1e30, 100.0, 100.0),
+        Rect::new(100.0, 50.0, 1e30, 1e9),
         Rect::new(50.0, 90.0, 50.0, 90.0),
         Rect::new(290.0, 190.0, 250.0, 60.0),
     ];
@@ -116,4 +121,86 @@ fn plain_and_black_pages() {
             );
         }
     }
+}
+
+/// Lines 4 px wide on a white page.
+fn page(w: u32, h: u32, lines: &[[u32; 4]]) -> GrayImage {
+    let mut px = vec![230; (w * h) as usize];
+    for &[x0, y0, x1, y1] in lines {
+        for y in y0.saturating_sub(2)..y1 + 2 {
+            for x in x0.saturating_sub(2)..x1 + 2 {
+                px[(y * w + x) as usize] = 10;
+            }
+        }
+    }
+    GrayImage::new(w, h, px).unwrap()
+}
+
+fn square(x: f32, y: f32, half: f32) -> Rect {
+    Rect::new(x - half, y - half, x + half, y + half)
+}
+
+/// Parts per net.
+fn parts(t: &Trace) -> Vec<Vec<usize>> {
+    let of = |n: &Net| {
+        let mut p: Vec<usize> = n.contacts.iter().map(|c| c.part).collect();
+        p.sort_unstable();
+        p.dedup();
+        p
+    };
+    t.nets.iter().map(of).collect()
+}
+
+/// Two wires cross a third one close to each other; the user decides about one of them only.
+#[test]
+fn a_decision_is_for_one_crossing() {
+    let image = page(
+        600,
+        400,
+        &[
+            [60, 200, 540, 200],
+            [280, 60, 280, 340],
+            [304, 60, 304, 340],
+        ],
+    );
+    let boxes = [
+        square(40.0, 200.0, 20.0),
+        square(560.0, 200.0, 20.0),
+        square(276.0, 50.0, 10.0),
+        square(308.0, 50.0, 10.0),
+        square(276.0, 350.0, 10.0),
+        square(308.0, 350.0, 10.0),
+    ];
+    let plain = trace(&image, &boxes, &[], &TraceOptions::default());
+    // No wire counts for the box next to its own.
+    assert_eq!(parts(&plain), [vec![0, 1], vec![2, 4], vec![3, 5]]);
+    assert_eq!(plain.crossings.len(), 2);
+    let mut options = TraceOptions::default();
+    options.crossings.push(CrossingChoice {
+        at: Point::new(278.0, 202.0),
+        connected: true,
+    });
+    let t = trace(&image, &boxes, &[], &options);
+    assert_eq!(parts(&t), [vec![0, 1, 2, 4], vec![3, 5]]);
+    let decided: Vec<bool> = t.crossings.iter().map(|c| c.decided).collect();
+    assert_eq!(decided.iter().filter(|d| **d).count(), 1, "{t:?}");
+}
+
+#[test]
+fn boxes_that_touch_are_marked() {
+    let image = page(400, 200, &[[70, 100, 330, 100]]);
+    let boxes = [
+        Rect::new(60.0, 60.0, 200.0, 140.0),
+        Rect::new(201.0, 60.0, 340.0, 140.0),
+    ];
+    let t = trace(&image, &boxes, &[], &TraceOptions::default());
+    assert_eq!(parts(&t), [vec![0, 1]]);
+    assert!(t.nets[0].touching);
+}
+
+#[test]
+fn a_large_photo_is_reduced_without_overflow() {
+    let image = GrayImage::new(5000, 5000, vec![255; 25_000_000]).unwrap();
+    let (small, _) = image.reduced(1);
+    assert_eq!(small.pixels(), [255]);
 }

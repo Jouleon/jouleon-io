@@ -10,17 +10,51 @@ use crate::schematic::{GridPoint, Rotation, Schematic, Symbol, SymbolData, Symbo
 /// Free grid units around the drawing for wires.
 const MARGIN: i32 = 8;
 
+/// Largest drawing wires are searched on, grid points. A larger one gets labels.
+const MAX_CELLS: i64 = 1_000_000;
+
+/// Search steps for all wires of a drawing together; what is left then gets labels.
+const MAX_STEPS: usize = 5_000_000;
+
 /// Draws `review`; the nets of the result are checked against the review.
 pub(super) fn draw(review: &SketchReview, title: &str) -> Schematic {
-    let parts: Vec<&ReviewPart> = review.parts.iter().filter(|p| p.data.is_some()).collect();
+    // A review may come from outside: only pins the symbol has and nets that exist.
+    let usable: Vec<ReviewPart> = review
+        .parts
+        .iter()
+        .filter_map(|p| {
+            let mut p = p.clone();
+            let symbol = symbol(&p)?;
+            p.pins.truncate(symbol.pins().len());
+            for pin in &mut p.pins {
+                pin.net = pin.net.filter(|n| *n < review.nets.len());
+            }
+            Some(p)
+        })
+        .collect();
+    let parts: Vec<&ReviewPart> = usable.iter().collect();
     let symbols = arrange(&parts);
-    let mut s = route(review, &parts, symbols.clone());
-    if !same_nets(&s, &parts) {
-        // Not expected (the rules of the router exclude it), but a wrong net must never pass.
-        s = labels_only(review, &parts, symbols);
-    }
+    let wired = route(review, &parts, symbols.clone());
+    // Not expected (the rules of the router exclude it), but a wrong net must never pass.
+    let mut s = wired
+        .filter(|s| same_nets(s, review, &parts))
+        .unwrap_or_else(|| labels_only(review, &parts, symbols));
     s.title = title.to_string();
     s
+}
+
+/// The symbol of a part, not placed yet.
+fn symbol(p: &ReviewPart) -> Option<Symbol> {
+    let data = p.data.clone()?;
+    let named = !matches!(data.kind(), SymbolKind::Ground | SymbolKind::NetLabel);
+    Some(Symbol {
+        name: if named { p.name.clone() } else { String::new() },
+        data,
+        position: GridPoint::default(),
+        rotation: p.rotation,
+        mirror: false,
+        part: None,
+    })
 }
 
 /// Half width and half height of a symbol with its pins, grid units.
@@ -54,21 +88,7 @@ fn groups(values: &[f32], tolerance: f32) -> (Vec<usize>, Vec<f32>) {
 
 /// Places the symbols in rows and columns like in the photo.
 fn arrange(parts: &[&ReviewPart]) -> Vec<Symbol> {
-    let mut symbols: Vec<Symbol> = parts
-        .iter()
-        .filter_map(|p| {
-            let data = p.data.clone()?;
-            let named = !matches!(data.kind(), SymbolKind::Ground | SymbolKind::NetLabel);
-            Some(Symbol {
-                name: if named { p.name.clone() } else { String::new() },
-                data,
-                position: GridPoint::default(),
-                rotation: p.rotation,
-                mirror: false,
-                part: None,
-            })
-        })
-        .collect();
+    let mut symbols: Vec<Symbol> = parts.iter().filter_map(|p| symbol(p)).collect();
     // Typical length of a drawn part: 4 grid units.
     let mut sizes: Vec<f32> = parts
         .iter()
@@ -134,23 +154,36 @@ struct Board {
     w: i32,
     h: i32,
     cells: Vec<Cell>,
+    /// Working memory of [`Board::way`] per cell and direction: number of the search it was
+    /// written in, cost, state before.
+    search: Vec<(u32, u32, u32)>,
+    number: u32,
+    /// Steps left for all searches.
+    steps: usize,
 }
 
 const STEPS: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
 
 impl Board {
-    fn new(symbols: &[Symbol]) -> Board {
+    /// `None` for a drawing too large to search.
+    fn new(symbols: &[Symbol]) -> Option<Board> {
         let pins: Vec<GridPoint> = symbols.iter().flat_map(Symbol::pins).collect();
         let e = |v: fn(&GridPoint) -> i32| {
             let lo = pins.iter().map(v).min().unwrap_or(0) - MARGIN;
             (lo, pins.iter().map(v).max().unwrap_or(0) + MARGIN - lo + 1)
         };
         let ((x, w), (y, h)) = (e(|p| p.x), e(|p| p.y));
+        if i64::from(w) * i64::from(h) > MAX_CELLS {
+            return None;
+        }
         let mut b = Board {
             origin: GridPoint::new(x, y),
             w,
             h,
             cells: vec![Cell::default(); (w * h) as usize],
+            search: vec![(0, 0, 0); (w * h) as usize * 4],
+            number: 0,
+            steps: MAX_STEPS,
         };
         for s in symbols {
             let (hx, hy) = half(s);
@@ -173,7 +206,7 @@ impl Board {
                 }
             }
         }
-        b
+        Some(b)
     }
 
     fn index(&self, p: GridPoint) -> Option<usize> {
@@ -192,30 +225,36 @@ impl Board {
     }
 
     /// The cheapest way for `net` from one of the cells `from` to one of `to`, as cells.
-    fn way(&self, net: usize, from: &BTreeSet<usize>, to: &BTreeSet<usize>) -> Option<Vec<usize>> {
-        let states = self.cells.len() * 4;
-        let mut cost = vec![u32::MAX; states];
-        let mut back = vec![usize::MAX; states];
+    fn way(
+        &mut self,
+        net: usize,
+        from: &BTreeSet<usize>,
+        to: &BTreeSet<usize>,
+    ) -> Option<Vec<usize>> {
+        const START: u32 = u32::MAX;
+        self.number += 1;
+        let number = self.number;
         let mut heap = BinaryHeap::new();
         for &i in from {
             // A branch puts a vertex here: not where another net crosses.
             if !self.crossed(i, net) {
                 for d in 0..4 {
-                    cost[i * 4 + d] = 0;
+                    self.search[i * 4 + d] = (number, 0, START);
                     heap.push(Reverse((0, i * 4 + d)));
                 }
             }
         }
         while let Some(Reverse((c, s))) = heap.pop() {
-            if c > cost[s] {
+            if c > self.search[s].1 {
                 continue;
             }
+            self.steps = self.steps.checked_sub(1)?;
             let (i, d) = (s / 4, s % 4);
             if to.contains(&i) {
                 let mut path = vec![i];
                 let mut s = s;
-                while back[s] != usize::MAX {
-                    s = back[s];
+                while self.search[s].2 != START {
+                    s = self.search[s].2 as usize;
                     if path.last() != Some(&(s / 4)) {
                         path.push(s / 4);
                     }
@@ -250,9 +289,8 @@ impl Board {
                     k += 8;
                 }
                 let t = j * 4 + e;
-                if k < cost[t] {
-                    cost[t] = k;
-                    back[t] = s;
+                if self.search[t].0 != number || k < self.search[t].1 {
+                    self.search[t] = (number, k, s as u32);
                     heap.push(Reverse((k, t)));
                 }
             }
@@ -308,9 +346,13 @@ fn tag(name: &str, at: GridPoint) -> Symbol {
     }
 }
 
-/// Connects the symbols with wires.
-fn route(review: &SketchReview, parts: &[&ReviewPart], mut symbols: Vec<Symbol>) -> Schematic {
-    let mut board = Board::new(&symbols);
+/// Connects the symbols with wires. `None` if the drawing is too large.
+fn route(
+    review: &SketchReview,
+    parts: &[&ReviewPart],
+    mut symbols: Vec<Symbol>,
+) -> Option<Schematic> {
+    let mut board = Board::new(&symbols)?;
     let nets = members(review, parts);
     let pins: Vec<Vec<GridPoint>> = symbols.iter().map(Symbol::pins).collect();
     let cell = |board: &Board, (i, j): (usize, usize)| board.index(pins[i][j]);
@@ -408,12 +450,12 @@ fn route(review: &SketchReview, parts: &[&ReviewPart], mut symbols: Vec<Symbol>)
         .map(|(p, _)| *p)
         .collect();
     symbols.extend(tags);
-    Schematic {
+    Some(Schematic {
         title: String::new(),
         symbols,
         wires,
         junctions,
-    }
+    })
 }
 
 /// Every pin with a label of its net, no wires.
@@ -437,8 +479,9 @@ fn labels_only(
     }
 }
 
-/// True if two pins are on one net of `s` exactly when they are in the review.
-fn same_nets(s: &Schematic, parts: &[&ReviewPart]) -> bool {
+/// True if two pins are on one net of `s` exactly when they are in the review, and ground is the
+/// net `0` of the review.
+fn same_nets(s: &Schematic, review: &SketchReview, parts: &[&ReviewPart]) -> bool {
     let nets = s.nets();
     let mut there: BTreeMap<usize, Option<usize>> = BTreeMap::new();
     let mut back: BTreeMap<usize, usize> = BTreeMap::new();
@@ -461,7 +504,17 @@ fn same_nets(s: &Schematic, parts: &[&ReviewPart]) -> bool {
             }
         }
     }
-    true
+    let grounds = s.symbols.iter().zip(&nets.pins);
+    let grounds: BTreeSet<usize> = grounds
+        .filter(|(y, _)| y.kind() == SymbolKind::Ground)
+        .filter_map(|(_, pins)| pins.first().copied())
+        .collect();
+    let wanted: BTreeSet<usize> = back
+        .iter()
+        .filter(|(n, _)| review.nets[**n].name == "0")
+        .map(|(_, d)| *d)
+        .collect();
+    grounds == wanted
 }
 
 #[cfg(test)]
@@ -522,6 +575,15 @@ mod tests {
                 }));
                 d.parts.push(p);
             }
+            // Sometimes a ground chosen by the user, and labels that sort before `0`.
+            if r.up_to(2) == 0 {
+                d.ground = pins.get(r.up_to(pins.len())).cloned();
+            }
+            for p in &mut d.parts {
+                p.text = ["+5V", "-", "GND", "out"]
+                    .get(r.up_to(6))
+                    .map(|t| t.to_string());
+            }
             let nets = 1 + r.up_to(8);
             d.read_nets = vec![Vec::new(); nets];
             for p in pins {
@@ -532,14 +594,14 @@ mod tests {
             }
             let v = review(&d, None);
             let parts: Vec<&ReviewPart> = v.parts.iter().collect();
-            let s = route(&v, &parts, arrange(&parts));
+            let s = route(&v, &parts, arrange(&parts)).unwrap();
             assert!(
-                same_nets(&s, &parts),
+                same_nets(&s, &v, &parts),
                 "{}",
                 serde_json::to_string(&d).unwrap()
             );
             let l = labels_only(&v, &parts, arrange(&parts));
-            assert!(same_nets(&l, &parts));
+            assert!(same_nets(&l, &v, &parts));
         }
     }
 }

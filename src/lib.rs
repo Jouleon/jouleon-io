@@ -141,7 +141,8 @@ pub use optimizer::{
 pub use params::{set_parameter, with_parameter, ProjectParameter};
 pub use passives::{study_capacitor_current, study_inductor_waveform, CapacitorResult};
 pub use recognise::{
-    recognise_templates, template_project, Assumed, TemplateHint, TemplateHintCode, TemplateMatch,
+    recognise_templates, template_project, Assumed, SymbolParameter, TemplateHint,
+    TemplateHintCode, TemplateMatch,
 };
 pub use registry::{
     set_template_choice, set_template_parts, set_template_value, template_choice, template_choices,

@@ -31,16 +31,22 @@ pub struct Contact {
 
 /// A connected wire: every contact is on one net.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Net {
     /// Contacts with part boxes. A box can occur twice (a wire around a part, or a box drawn over
     /// a branch).
     pub contacts: Vec<Contact>,
     /// Centre lines of the wire for display, px. Empty for parts that touch each other.
     pub lines: Vec<Vec<Point>>,
+    /// No wire is seen: the boxes of two parts touch or overlap, with ink running from one into
+    /// the other.
+    #[serde(default)]
+    pub touching: bool,
 }
 
 /// Four strokes that meet in one place.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Crossing {
     /// Place, px.
     pub at: Point,
@@ -55,6 +61,7 @@ pub struct Crossing {
 /// What lies opposite of a loose wire end.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum GapTo {
     /// Another net (index in [`Trace::nets`]).
     Net(usize),
@@ -65,6 +72,7 @@ pub enum GapTo {
 /// A wire end that stops shortly before another wire or a part. It is **not** connected; the
 /// user decides.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Gap {
     /// Net of the loose end (index in [`Trace::nets`]).
     pub net: usize,
@@ -78,6 +86,7 @@ pub struct Gap {
 
 /// Options of [`trace`].
 #[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 pub struct TraceOptions {
     /// Decisions of the user about crossings.
     pub crossings: Vec<CrossingChoice>,
@@ -85,6 +94,7 @@ pub struct TraceOptions {
 
 /// Result of [`trace`]. Coordinates are px of the image given.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Trace {
     /// Wires with at least one contact, in order of their first contact (part order).
     pub nets: Vec<Net>,
@@ -196,6 +206,7 @@ pub fn trace(image: &GrayImage, parts: &[Rect], texts: &[Rect], options: &TraceO
     nets.extend(touching.into_iter().map(|contacts| Net {
         contacts,
         lines: Vec::new(),
+        touching: true,
     }));
 
     let mut out = Trace {
@@ -486,6 +497,19 @@ fn connect(
             }
         }
     }
+    // Every decision of the user belongs to the one crossing nearest to it.
+    let limit = 0.03 * w.max(depth.len() / w.max(1)) as f32;
+    let mut choice_of: BTreeMap<usize, &CrossingChoice> = BTreeMap::new();
+    for x in choices {
+        let nearest = (0..at_node.len())
+            .filter(|n| at_node[*n].len() >= 4)
+            .map(|n| (n, x.at.distance(middle(&g.nodes[n]))))
+            .filter(|(_, d)| *d <= limit)
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((n, _)) = nearest {
+            choice_of.insert(n, x);
+        }
+    }
     let mut crossings = Vec::new();
     for (n, around) in at_node.iter().enumerate() {
         let c = middle(&g.nodes[n]);
@@ -508,11 +532,7 @@ fn connect(
             .fold(0.0, f32::max);
         // Two plain strokes that cross are 0.7 stroke widths deep in the middle.
         let dot = dot_depth > 1.05 * stroke + 0.5;
-        let limit = 0.03 * w.max(depth.len() / w.max(1)) as f32;
-        let choice = choices
-            .iter()
-            .filter(|x| x.at.distance(c) <= limit)
-            .min_by(|a, b| a.at.distance(c).total_cmp(&b.at.distance(c)));
+        let choice = choice_of.get(&n).copied();
         let connected = match (choice, pairs) {
             (_, None) => true,
             (Some(x), _) => x.connected,
@@ -593,8 +613,10 @@ impl Work<'_> {
         let (w, h) = (self.mask.w as i32, self.mask.h as i32);
         let mut out: Vec<(Contact, usize)> = Vec::new();
         for (part, b) in self.boxes.iter().enumerate() {
-            let (x0, x1) = (b.x0.round() as i32, b.x1.round() as i32);
-            let (y0, y1) = (b.y0.round() as i32, b.y1.round() as i32);
+            // A box may reach far over the edge of the picture.
+            let within = |v: f32, n: i32| v.round().clamp(-1.0, n as f32 + 1.0) as i32;
+            let (x0, x1) = (within(b.x0, w), within(b.x1, w));
+            let (y0, y1) = (within(b.y0, h), within(b.y1, h));
             if x1 < 0 || y1 < 0 || x0 > w || y0 > h || x1 <= x0 || y1 <= y0 {
                 continue;
             }
@@ -658,7 +680,15 @@ impl Work<'_> {
                 let e = &self.graph.edges[i];
                 let tips = [(e.ends[0], e.path[0]), (e.ends[1], e.path[e.len() - 1])];
                 for (end, tip) in tips {
-                    if end == End::Free && b.distance(px(tip)) <= close(self.stroke) {
+                    // An end that lies at another box belongs to that one.
+                    let taken = |tip: Point| {
+                        let others = self.boxes.iter().enumerate();
+                        others
+                            .filter(|(k, o)| *k != part && o.width() > 0.0 && o.height() > 0.0)
+                            .any(|(_, o)| o.distance(tip) <= 1.5)
+                    };
+                    let near = b.distance(px(tip)) <= close(self.stroke);
+                    if end == End::Free && near && !taken(px(tip)) {
                         let g = self.groups.find(i);
                         if out[before..].iter().all(|(_, o)| *o != g) {
                             let at = Point::new(

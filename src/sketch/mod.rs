@@ -26,6 +26,7 @@ pub use jouleon_sketch::{
 };
 pub use value::{hand_value_unit, parse_hand_value, parse_turns};
 
+use crate::recognise::SymbolParameter;
 use crate::schematic::{
     pin_offsets, transform, transformer_pin_offsets, GridPoint, PinDef, Rotation, Schematic,
     SymbolData, SymbolKind, SymbolWinding,
@@ -33,6 +34,10 @@ use crate::schematic::{
 
 /// Most parts a draft may hold.
 pub const MAX_PARTS: usize = 300;
+
+/// Most entries each other list of a draft may hold (texts, crossings, joins, read nets, pins of a
+/// read net).
+pub const MAX_ENTRIES: usize = 5000;
 
 /// A side of a part box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +104,7 @@ impl Side {
 
 /// One part found in the photo.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DraftPart {
     /// Name, unique in the draft (R1, C2, …), as drawn or numbered by the recogniser.
     pub name: String,
@@ -109,9 +115,10 @@ pub struct DraftPart {
     /// Box around the symbol without its label, px of the photo.
     #[serde(rename = "box")]
     pub area: Rect,
-    /// The side of the box with the first pin: `plus`, `anode`, `drain`, `collector`, `a`; the
-    /// output of an amplifier; winding 1 of a transformer. `None`: not known. Matters only for
-    /// parts with a direction.
+    /// The side of the box with the first pin: `plus`, `anode`, `drain`, `collector`; the end the
+    /// arrow of a current source starts from (the current flows from `a` through the source to
+    /// `b`); the output of an amplifier. `None`: not known. Matters only for parts with a
+    /// direction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_pin: Option<Side>,
     /// Transformer only: per winding (left to right, then top to bottom) true if the dot is at the
@@ -137,6 +144,24 @@ pub struct DraftPart {
     pub label: Option<String>,
 }
 
+impl DraftPart {
+    /// A part with nothing known but its name, kind and box (px).
+    pub fn new(name: impl Into<String>, kind: Option<SymbolKind>, area: Rect) -> Self {
+        DraftPart {
+            name: name.into(),
+            kind,
+            area,
+            first_pin: None,
+            dots_reversed: Vec::new(),
+            pins: None,
+            text: None,
+            value: None,
+            confidence: None,
+            label: None,
+        }
+    }
+}
+
 /// A pin, by part name and pin name ([`pin_offsets`]).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct PinRef {
@@ -155,6 +180,7 @@ impl std::fmt::Display for PinRef {
 /// What was recognised in a photo and what the user decided about it. JSON for the app and the
 /// tools; it is never stored in a project file.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SketchDraft {
     /// Width of the photo the coordinates refer to, px.
     pub width: u32,
@@ -171,7 +197,8 @@ pub struct SketchDraft {
     /// Pins the user connected (a gap closed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub joins: Vec<[PinRef; 2]>,
-    /// [`SketchIssue::key`]s the user looked at and accepted.
+    /// [`SketchIssue::key`]s the user looked at and accepted; they are not reported again. Only
+    /// the user can say this: whoever takes a draft from a recogniser clears the list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accepted: Vec<String>,
     /// Ground where none is drawn: the net of this pin becomes the reference.
@@ -186,6 +213,7 @@ pub struct SketchDraft {
 /// What an issue is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum IssueCode {
     /// The symbol is not known to Jouleon; it is left out.
     UnknownPart,
@@ -201,18 +229,27 @@ pub enum IssueCode {
     Gap,
     /// Two wires cross: connected or not?
     Crossing,
-    /// One wire connects all pins of a part.
+    /// One wire connects both ends of a part or of a winding.
     ShortedPart,
     /// A wire meets a part away from its pins and is left out.
     SideContact,
-    /// The recogniser read other connections than the wires show.
+    /// The recogniser read other connections than the wires show, or separate nets where a wire
+    /// connects.
     NetsDiffer,
+    /// Two part boxes touch and are taken as connected without a wire to be seen.
+    TouchingParts,
     /// The pattern of the paper is as dark as the drawing.
     PaperPattern,
     /// The writing next to the part could not be read as a value.
     ValueUnreadable,
     /// No value is written; the editor default is used.
     ValueMissing,
+    /// The value is far from usual ones; probably a prefix was not read.
+    ValueUnlikely,
+    /// Devices whose parameters are starting values of the editor; a type name is not looked up.
+    StartingParameters,
+    /// An entry of the draft cannot be used: a pin that does not exist, a wrong number of pins.
+    DraftEntry,
     /// Nothing is connected to ground; the simulation needs a reference.
     NoGround,
     /// The gate wire is left out: Jouleon drives gates by a PWM parameter.
@@ -224,6 +261,7 @@ pub enum IssueCode {
 /// How much an issue matters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum IssueLevel {
     /// The schematic would be wrong or incomplete: to be answered first.
     Question,
@@ -235,6 +273,7 @@ pub enum IssueLevel {
 
 /// One open question about the draft.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SketchIssue {
     /// Stable name of this question; [`SketchDraft::accepted`] takes it.
     pub key: String,
@@ -261,6 +300,7 @@ pub struct SketchIssue {
 /// Where the value of a part comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ValueSource {
     /// Read from the photo.
     Read,
@@ -272,6 +312,7 @@ pub enum ValueSource {
 
 /// A pin of a part in the photo.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ReviewPin {
     /// Pin name.
     pub name: String,
@@ -283,6 +324,7 @@ pub struct ReviewPin {
 
 /// A part of the draft as it will be placed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ReviewPart {
     /// [`DraftPart::name`].
     pub name: String,
@@ -299,14 +341,21 @@ pub struct ReviewPart {
     pub value: Option<f64>,
     /// Unit of `value`.
     pub unit: Option<String>,
-    /// Origin of the value (of the turns for a transformer), `None` for a kind without one.
+    /// Origin of the value, for a transformer of its turns. A device without a single value
+    /// (transistor, diode, switch, amplifier) has the starting parameters of the editor:
+    /// [`ValueSource::Default`]. `None` for a kind without parameters.
     pub value_source: Option<ValueSource>,
+    /// Transformer: the dots were read or the pins were given; otherwise all windings are taken
+    /// as dotted at the top.
+    #[serde(default)]
+    pub dots_known: bool,
     /// The symbol with its parameters.
     pub data: Option<SymbolData>,
 }
 
 /// A net of the draft: at least two pins, or a ground or label symbol with one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ReviewNet {
     /// `0` for ground, the name of a label, else `n1`, `n2`, ….
     pub name: String,
@@ -318,6 +367,7 @@ pub struct ReviewNet {
 
 /// Result of [`review`].
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SketchReview {
     /// Parts in draft order.
     pub parts: Vec<ReviewPart>,
@@ -332,9 +382,10 @@ impl SketchDraft {
     ///
     /// # Errors
     ///
-    /// [`crate::IoError`] for malformed JSON, more than [`MAX_PARTS`] parts, or a coordinate that is
-    /// not finite.
+    /// [`crate::IoError`] for malformed JSON (also a number out of range), text over the size limit
+    /// of all files, more than [`MAX_PARTS`] parts, or a list with more than [`MAX_ENTRIES`].
     pub fn from_json(text: &str) -> Result<Self, crate::IoError> {
+        crate::check_file_size(text.len() as u64)?;
         let d: SketchDraft = serde_json::from_str(text)?;
         if d.parts.len() > MAX_PARTS {
             return Err(crate::IoError::Invalid(format!(
@@ -342,11 +393,18 @@ impl SketchDraft {
                 d.parts.len()
             )));
         }
-        let finite = |r: &Rect| [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite());
-        if let Some(p) = d.parts.iter().find(|p| !finite(&p.area)) {
+        let inner = d.read_nets.iter().map(Vec::len);
+        let pins = d.parts.iter().flat_map(|p| p.pins.as_ref().map(Vec::len));
+        let longest = [
+            d.texts.len(),
+            d.crossings.len(),
+            d.joins.len(),
+            d.read_nets.len(),
+        ];
+        let longest = longest.into_iter().chain(inner).chain(pins).max();
+        if longest.is_some_and(|n| n > MAX_ENTRIES) {
             return Err(crate::IoError::Invalid(format!(
-                "sketch draft: the box of {} is not finite",
-                p.name
+                "sketch draft: a list with more than {MAX_ENTRIES} entries"
             )));
         }
         Ok(d)
@@ -381,16 +439,13 @@ pub fn trace_draft(image: &GrayImage, draft: &SketchDraft) -> Trace {
     let to = |r: &Rect| Rect::new(r.x0 * kx, r.y0 * ky, r.x1 * kx, r.y1 * ky);
     let parts: Vec<Rect> = draft.parts.iter().map(|p| to(&p.area)).collect();
     let texts: Vec<Rect> = draft.texts.iter().map(to).collect();
-    let options = TraceOptions {
-        crossings: draft
-            .crossings
-            .iter()
-            .map(|c| CrossingChoice {
-                at: Point::new(c.at.x * kx, c.at.y * ky),
-                ..*c
-            })
-            .collect(),
-    };
+    let mut options = TraceOptions::default();
+    options
+        .crossings
+        .extend(draft.crossings.iter().map(|c| CrossingChoice {
+            at: Point::new(c.at.x * kx, c.at.y * ky),
+            ..*c
+        }));
     let mut t = jouleon_sketch::trace(image, &parts, &texts, &options);
     let back = |p: &mut Point| *p = Point::new(p.x / kx, p.y / ky);
     for n in &mut t.nets {
@@ -510,7 +565,10 @@ fn place(part: &DraftPart, contacts: &[Point]) -> (Placed, Option<IssueCode>) {
     let mut problem = None;
     let (defs, rotation, auto): (&'static [PinDef], Rotation, Vec<Point>) = match kind {
         SymbolKind::Transformer => {
-            let given = part.pins.as_ref().map_or(0, |p| p.len() / 2);
+            let given = match part.pins.as_ref().map(Vec::len) {
+                Some(n @ (4 | 6 | 8)) => n / 2,
+                _ => 0,
+            };
             let found = windings(&area, contacts);
             let count = match (&found, given) {
                 (_, 2..=4) => given,
@@ -633,8 +691,8 @@ fn turned(area: &Rect, defs: &'static [PinDef], r: Rotation) -> Vec<Point> {
 }
 
 /// Distributes the wires at a part to its pins: per contact the pin, `None` for a wire that
-/// belongs to no pin.
-fn assign(part: &DraftPart, placed: &Placed, contacts: &[Point]) -> Vec<Option<usize>> {
+/// belongs to no pin. A centre tap is one contact with two pins, listed at the end.
+fn assign(part: &DraftPart, placed: &Placed, contacts: &[Point]) -> Vec<(usize, Option<usize>)> {
     let nearest = |c: &Point| {
         (0..placed.at.len()).min_by(|a, b| {
             placed.at[*a]
@@ -643,7 +701,16 @@ fn assign(part: &DraftPart, placed: &Placed, contacts: &[Point]) -> Vec<Option<u
         })
     };
     if placed.defs.len() != 2 {
-        return contacts.iter().map(nearest).collect();
+        let mut out: Vec<(usize, Option<usize>)> =
+            contacts.iter().map(nearest).enumerate().collect();
+        for (j, pin) in placed.at.iter().enumerate() {
+            let same = |i: &usize| contacts[*i].distance(*pin) < 0.5;
+            if out.iter().all(|(_, p)| *p != Some(j)) {
+                let tap = (0..contacts.len()).find(same);
+                out.extend(tap.map(|i| (i, Some(j))));
+            }
+        }
+        return out;
     }
     let area = part.area.ordered();
     let side = |p: Point| Side::nearest(&area, p);
@@ -667,7 +734,7 @@ fn assign(part: &DraftPart, placed: &Placed, contacts: &[Point]) -> Vec<Option<u
             out[i] = Some(k);
         }
     }
-    out
+    out.into_iter().enumerate().collect()
 }
 
 /// Disjoint sets of pins.
@@ -772,7 +839,8 @@ fn data_of(
         return (data, None, Some(source));
     }
     if hand_value_unit(kind).is_none() {
-        return (data, None, None);
+        let device = !matches!(kind, SymbolKind::Ground | SymbolKind::Probe);
+        return (data, None, device.then_some(ValueSource::Default));
     }
     let usable = |v: &f64| {
         v.is_finite()
@@ -808,6 +876,16 @@ fn data_of(
         value = Some(*slot);
     }
     (data, value, Some(source))
+}
+
+/// A value nobody writes in a circuit of power electronics; usually the prefix was not read.
+fn unlikely(kind: SymbolKind, v: f64) -> bool {
+    match kind {
+        SymbolKind::Resistor => v >= 1e9,
+        SymbolKind::Capacitor => v >= 0.1,
+        SymbolKind::Inductor => v >= 10.0,
+        _ => false,
+    }
 }
 
 /// Joins the parts of the draft with the wires of the photo and lists every open question.
@@ -914,6 +992,23 @@ pub fn review(draft: &SketchDraft, trace: Option<&Trace>) -> SketchReview {
                 p,
             ));
         }
+        if let Some(given) = p.pins.as_ref().map(Vec::len) {
+            if !q.defs.is_empty() && given != q.defs.len() {
+                issues.push(at_part(
+                    issue(
+                        IssueCode::DraftEntry,
+                        IssueLevel::Check,
+                        &p.name,
+                        format!(
+                            "{}: {given} pin places are given, the symbol has {}; they are not used",
+                            p.name,
+                            q.defs.len()
+                        ),
+                    ),
+                    p,
+                ));
+            }
+        }
         if let (Some(code), Some(m)) = (problem, what) {
             issues.push(at_part(issue(code, IssueLevel::Question, &p.name, m), p));
         }
@@ -947,7 +1042,8 @@ pub fn review(draft: &SketchDraft, trace: Option<&Trace>) -> SketchReview {
         }
         let points: Vec<Point> = contacts[i].iter().map(|x| x.1).collect();
         let pins = assign(&draft.parts[i], &placed[i], &points);
-        for ((net, at), pin) in contacts[i].iter().zip(pins) {
+        for (c, pin) in pins {
+            let (net, at) = &contacts[i][c];
             match pin {
                 Some(j) => on_net[*net].push((i, j)),
                 None => side.push((i, *net, *at)),
@@ -976,9 +1072,33 @@ pub fn review(draft: &SketchDraft, trace: Option<&Trace>) -> SketchReview {
                 .to_string(),
         ));
     }
+    // Entries that name a pin of a known part wrongly, or no part at all.
+    let refs = draft.joins.iter().flatten().chain(&draft.ground);
+    let lost: BTreeSet<String> = refs
+        .chain(draft.read_nets.iter().flatten())
+        .filter(|r| {
+            let part = draft.parts.iter().position(|p| p.name == r.part);
+            find_pin(r).is_none() && part.is_none_or(|i| !placed[i].defs.is_empty())
+        })
+        .map(PinRef::to_string)
+        .collect();
+    if !lost.is_empty() {
+        let list: Vec<&str> = lost.iter().take(10).map(String::as_str).collect();
+        issues.push(issue(
+            IssueCode::DraftEntry,
+            IssueLevel::Check,
+            "pins",
+            format!(
+                "The draft names pins that do not exist: {}",
+                list.join(", ")
+            ),
+        ));
+    }
+    // What holds besides the wires: the user's joins, equal names.
+    let mut same: Vec<(usize, usize)> = Vec::new();
     for [a, b] in &draft.joins {
         if let (Some(a), Some(b)) = (find_pin(a), find_pin(b)) {
-            sets.join(first[a.0] + a.1, first[b.0] + b.1);
+            same.push((first[a.0] + a.1, first[b.0] + b.1));
         }
     }
     // Ground symbols and labels of the same name are one net.
@@ -998,7 +1118,7 @@ pub fn review(draft: &SketchDraft, trace: Option<&Trace>) -> SketchReview {
             _ => continue,
         };
         match named.get(&name) {
-            Some(o) => sets.join(*o, first[i]),
+            Some(o) => same.push((*o, first[i])),
             None => {
                 named.insert(name, first[i]);
             }
@@ -1007,12 +1127,14 @@ pub fn review(draft: &SketchDraft, trace: Option<&Trace>) -> SketchReview {
 
     if let Some((i, j)) = draft.ground.as_ref().and_then(find_pin) {
         match named.get("0") {
-            Some(o) => sets.join(*o, first[i] + j),
+            Some(o) => same.push((*o, first[i] + j)),
             None => {
                 named.insert("0".into(), first[i] + j);
             }
         }
     }
+
+    same.iter().for_each(|(a, b)| sets.join(*a, *b));
 
     // --- Nets.
     let mut members: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
@@ -1023,9 +1145,10 @@ pub fn review(draft: &SketchDraft, trace: Option<&Trace>) -> SketchReview {
         }
     }
     let mut name_of: BTreeMap<usize, String> = BTreeMap::new();
-    for (name, pin) in &named {
+    // Ground wins over a label on the same net.
+    let ground = named.get_key_value("0");
+    for (name, pin) in ground.into_iter().chain(&named) {
         let root = sets.find(*pin);
-        // `0` sorts first, so ground wins over a label on the same net.
         name_of.entry(root).or_insert_with(|| name.clone());
     }
     let mut net_of: BTreeMap<usize, usize> = BTreeMap::new();
@@ -1095,7 +1218,7 @@ pub fn review(draft: &SketchDraft, trace: Option<&Trace>) -> SketchReview {
                     })
                     .map(|j| (k, j))
             }
-            GapTo::Part(_) => None,
+            _ => None,
         };
         let Some((k, l)) = other else { continue };
         if (k, l) == (i, j) || sets.find(first[i] + j) == sets.find(first[k] + l) {
@@ -1149,14 +1272,27 @@ pub fn review(draft: &SketchDraft, trace: Option<&Trace>) -> SketchReview {
         issues.push(at_part(x, p));
     }
     for (i, p) in draft.parts.iter().enumerate() {
-        let k = placed[i].defs.len();
-        if k == 2 && sets.find(first[i]) == sets.find(first[i] + 1) {
+        let count = placed[i].defs.len();
+        let windings = p.kind == Some(SymbolKind::Transformer);
+        if count != 2 && !windings {
+            continue;
+        }
+        for w in 0..count / 2 {
+            let a = first[i] + 2 * w;
+            if sets.find(a) != sets.find(a + 1) {
+                continue;
+            }
+            let what = if windings {
+                format!("{} winding {}", p.name, w + 1)
+            } else {
+                p.name.clone()
+            };
             issues.push(at_part(
                 issue(
                     IssueCode::ShortedPart,
                     IssueLevel::Question,
-                    &p.name,
-                    format!("Both ends of {} are on the same wire", p.name),
+                    &what,
+                    format!("Both ends of {what} are on the same wire"),
                 ),
                 p,
             ));
@@ -1235,6 +1371,59 @@ pub fn review(draft: &SketchDraft, trace: Option<&Trace>) -> SketchReview {
                 "Squared or lined paper: thin strokes may be missing".to_string(),
             ));
         }
+        for net in t.nets.iter().filter(|n| n.touching) {
+            let [a, b] = net.contacts[..] else { continue };
+            let (Some(p), Some(q)) = (draft.parts.get(a.part), draft.parts.get(b.part)) else {
+                continue;
+            };
+            let mut x = issue(
+                IssueCode::TouchingParts,
+                IssueLevel::Check,
+                &format!("{}/{}", p.name, q.name),
+                format!("{} and {} touch and are taken as connected", p.name, q.name),
+            );
+            x.at = Some(a.at);
+            issues.push(x);
+        }
+        // Where a wire connects what the recogniser read as two nets.
+        let mut read = Sets((0..total).collect());
+        let mut seen: BTreeSet<usize> = BTreeSet::new();
+        for net in &draft.read_nets {
+            let pins: Vec<usize> = net
+                .iter()
+                .filter_map(find_pin)
+                .map(|(i, j)| first[i] + j)
+                .collect();
+            pins.windows(2).for_each(|w| read.join(w[0], w[1]));
+            // A pin alone says nothing.
+            if pins.len() > 1 {
+                seen.extend(pins);
+            }
+        }
+        same.iter().for_each(|(a, b)| read.join(*a, *b));
+        for pins in members.values() {
+            let mut of: BTreeMap<usize, (usize, usize)> = BTreeMap::new();
+            for (i, j) in pins {
+                if seen.contains(&(first[*i] + j)) {
+                    of.entry(read.find(first[*i] + j)).or_insert((*i, *j));
+                }
+            }
+            let mut found = of.into_values();
+            let Some(a) = found.next() else { continue };
+            for b in found {
+                let (x, y) = (pin_ref(a.0, a.1), pin_ref(b.0, b.1));
+                let mut i = issue(
+                    IssueCode::NetsDiffer,
+                    IssueLevel::Check,
+                    &format!("{x}={y}"),
+                    format!(
+                        "The wires in the photo connect {x} with {y}, the recognition does not"
+                    ),
+                );
+                i.at = placed[b.0].at.get(b.1).copied();
+                issues.push(i);
+            }
+        }
         // Where the recogniser saw a connection the wires do not show.
         for net in &draft.read_nets {
             let pins: Vec<(usize, usize)> = net.iter().filter_map(find_pin).collect();
@@ -1268,6 +1457,7 @@ pub fn review(draft: &SketchDraft, trace: Option<&Trace>) -> SketchReview {
 
     // --- Values.
     let mut parts = Vec::with_capacity(n);
+    let mut starting: Vec<String> = Vec::new();
     for (i, p) in draft.parts.iter().enumerate() {
         let q = &placed[i];
         let usable = p.kind.filter(|_| !q.defs.is_empty());
@@ -1275,8 +1465,31 @@ pub fn review(draft: &SketchDraft, trace: Option<&Trace>) -> SketchReview {
             Some(k) => data_of(p, k, q.defs.len()),
             None => (None, None, None),
         };
-        if source == Some(ValueSource::Default) {
-            let text = p.text.as_deref().unwrap_or_default().trim();
+        let text = p.text.as_deref().unwrap_or_default().trim();
+        let transformer = usable == Some(SymbolKind::Transformer);
+        if transformer {
+            starting.push(format!("{} (inductances)", p.name));
+        } else if source == Some(ValueSource::Default) && value.is_none() {
+            starting.push(match text {
+                "" => p.name.clone(),
+                t if t == p.name => p.name.clone(),
+                t => format!("{} ({t})", p.name),
+            });
+        }
+        if let (Some(v), Some(ValueSource::Read), Some(k)) = (value, source, usable) {
+            if unlikely(k, v) {
+                let unit = hand_value_unit(k).unwrap_or_default();
+                let m = format!(
+                    "{}: \"{text}\" was read as {v} {unit}; is a prefix missing?",
+                    p.name
+                );
+                issues.push(at_part(
+                    issue(IssueCode::ValueUnlikely, IssueLevel::Check, &p.name, m),
+                    p,
+                ));
+            }
+        }
+        if source == Some(ValueSource::Default) && (value.is_some() || transformer) {
             let what = if p.kind == Some(SymbolKind::Transformer) {
                 "turns ratio"
             } else {
@@ -1320,8 +1533,17 @@ pub fn review(draft: &SketchDraft, trace: Option<&Trace>) -> SketchReview {
             value,
             unit: usable.and_then(hand_value_unit).map(String::from),
             value_source: source,
+            dots_known: transformer && (!p.dots_reversed.is_empty() || p.pins.is_some()),
             data,
         });
+    }
+    if !starting.is_empty() {
+        issues.push(issue(
+            IssueCode::StartingParameters,
+            IssueLevel::Info,
+            "page",
+            format!("Starting parameters are used for {}", starting.join(", ")),
+        ));
     }
     if !named.contains_key("0") && parts.iter().any(|p| p.kind.is_some_and(|k| k.is_element())) {
         let mut x = issue(
@@ -1355,6 +1577,24 @@ impl SketchReview {
     /// replaced by net labels.
     pub fn to_schematic(&self, title: &str) -> Schematic {
         layout::draw(self, title)
+    }
+
+    /// True if this parameter of the part is only a starting value, not read or entered: for
+    /// [`crate::recognise_templates`]. Gate signals and the inductances of a transformer are
+    /// never read.
+    pub fn assumed(&self, part: &str, parameter: SymbolParameter) -> bool {
+        let Some(p) = self.parts.iter().find(|p| p.name == part) else {
+            return false;
+        };
+        match parameter {
+            SymbolParameter::Value | SymbolParameter::Turns => {
+                p.value_source == Some(ValueSource::Default)
+            }
+            SymbolParameter::Dots => !p.dots_known,
+            SymbolParameter::Gate
+            | SymbolParameter::MagnetizingInductance
+            | SymbolParameter::LeakageInductance => true,
+        }
     }
 
     /// Issues that should be answered before the circuit is taken over.

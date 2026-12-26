@@ -1,14 +1,16 @@
 //! Recognition of the converter templates ([`jouleon_io::recognise_templates`]). Expected circuits
 //! are the ones of the textbooks, written as netlists here.
 
+use std::collections::BTreeMap;
+
 use jouleon_io::schematic::templates::template_schematic;
-use jouleon_io::schematic::{Schematic, Symbol};
+use jouleon_io::schematic::{GridPoint, Schematic, Symbol, Wire};
 use jouleon_io::{
     evaluate, recognise_templates, template_default_study, template_project, template_value,
-    PartKind, TemplateHintCode as Code, TemplateMatch, TemplateTopology as T,
+    PartKind, SymbolParameter, TemplateHintCode as Code, TemplateMatch, TemplateTopology as T,
 };
 
-fn all_meant(_: &str, _: &str) -> bool {
+fn all_meant(_: &str, _: SymbolParameter) -> bool {
     false
 }
 
@@ -48,9 +50,12 @@ fn every_template_recognises_itself() {
 /// A schematic from a netlist, one element per line: name, nets in the order of the symbol's pins
 /// (drain source, anode cathode, plus minus, dotted end first per winding). The first letters of
 /// the name give the kind: M MOSFET, Z IGBT, S switch, D, L, C, R, V, I, T transformer. Net 0 is
-/// ground, `Out…` nets get a label.
+/// ground; a net that starts with a capital letter gets a label, all others are plain wires.
 fn circuit(lines: &str) -> Schematic {
-    let mut symbols = Vec::new();
+    let mut symbols: Vec<Symbol> = Vec::new();
+    let mut wires: Vec<Vec<GridPoint>> = Vec::new();
+    let (mut rows, mut ends) = (BTreeMap::new(), BTreeMap::<String, Vec<i32>>::new());
+    let mut bus = 20;
     for (k, line) in lines
         .lines()
         .map(str::trim)
@@ -100,27 +105,56 @@ fn circuit(lines: &str) -> Schematic {
             }
             c => panic!("{c}"),
         };
-        let x = 20 * k as i32;
+        let x = 40 * k as i32;
         let symbol: Symbol = serde_json::from_value(serde_json::json!({
             "name": name, "kind": kind, "params": params, "position": {"x": x, "y": 0}
         }))
         .unwrap();
-        for (net, p) in nets.iter().zip(symbol.pins()) {
-            // A label names the net; unnamed nets are not told apart from named ones here.
-            let tag = if *net == "0" {
-                serde_json::json!({"kind": "ground", "position": p})
-            } else {
-                serde_json::json!({"kind": "net_label", "params": {"net": net}, "position": p})
-            };
-            symbols.push(serde_json::from_value(tag).unwrap());
+        // Every pin goes sideways to a column of its own and down to the bus of its net.
+        for (j, (net, p)) in nets.iter().zip(symbol.pins()).enumerate() {
+            let left = p.x < x || p.x == x && j == 0;
+            let column = x + (5 + 2 * j as i32) * if left { -1 } else { 1 };
+            let row = *rows.entry(net.to_string()).or_insert_with(|| {
+                bus += 4;
+                bus
+            });
+            let at = |x, y| GridPoint::new(x, y);
+            wires.push(vec![p, at(column, p.y), at(column, row)]);
+            ends.entry(net.to_string()).or_default().push(column);
         }
         assert_eq!(nets.len(), symbol.pins().len(), "{line}");
         symbols.push(symbol);
     }
-    Schematic {
-        symbols,
-        ..Schematic::default()
+    for (net, columns) in &ends {
+        let (a, b) = (columns.iter().min().unwrap(), columns.iter().max().unwrap());
+        let start = GridPoint::new(*a, rows[net]);
+        wires.push(vec![start, GridPoint::new(b + 1, rows[net])]);
+        let tag = match net.as_str() {
+            "0" => serde_json::json!({"kind": "ground", "position": start}),
+            n if n.starts_with(char::is_uppercase) => {
+                serde_json::json!({"kind": "net_label", "params": {"net": n}, "position": start})
+            }
+            _ => continue,
+        };
+        symbols.push(serde_json::from_value(tag).unwrap());
     }
+    let s = Schematic {
+        symbols,
+        wires: wires.into_iter().map(|points| Wire { points }).collect(),
+        ..Schematic::default()
+    };
+    // The wires connect what the netlist says and nothing else.
+    let nets = s.nets();
+    let mut names: BTreeMap<usize, &str> = BTreeMap::new();
+    let lines = lines.lines().map(str::trim).filter(|l| !l.is_empty());
+    for (line, pins) in lines.zip(&nets.pins) {
+        for (net, k) in line.split_whitespace().skip(1).zip(pins) {
+            assert_eq!(*names.entry(*k).or_insert(net), net, "{line}");
+        }
+    }
+    let distinct: std::collections::BTreeSet<_> = names.values().collect();
+    assert_eq!(distinct.len(), names.len(), "{names:?}");
+    s
 }
 
 /// The matches of a netlist as `topology` strings, exact ones only.
@@ -248,7 +282,7 @@ fn flyback_needs_its_dots() {
     assert_eq!(m[0].differences[0].code, Code::Dots);
     assert!(template_project(&m[0], "").is_err());
     // Dots that were only assumed do not count.
-    let dots = |_: &str, what: &str| what == "dots";
+    let dots = |_: &str, what: SymbolParameter| what == SymbolParameter::Dots;
     assert!(recognise_templates(&s, &dots)[0].differences.is_empty());
 }
 
@@ -366,4 +400,90 @@ fn any_circuit_gets_an_answer_soon() {
     println!("slowest: {slowest:?}");
     // Debug build on a busy machine; the release build is far faster.
     assert!(slowest.as_secs_f64() < 5.0, "{slowest:?}");
+}
+
+/// Without a source the ground symbol, the load and the named wires decide.
+#[test]
+fn terminals_instead_of_a_source() {
+    let found = |lines: &str| -> Vec<T> { exact(lines).iter().map(|m| m.topology).collect() };
+    // Inverting buck-boost: the cell of the buck, but ground is at the inductor.
+    let cell = "M1 Vin sw\n L1 sw 0\n D1 out sw\n C1 out 0\n R1 out 0";
+    assert_eq!(found(cell), []);
+    assert_eq!(found(&cell.replace("out", "Vout")), []);
+    let boost = "L1 Vin sw\n M1 sw 0\n D1 sw out\n C1 out 0\n R1 out 0";
+    assert_eq!(found(boost), [T::Boost]);
+    assert_eq!(found(&boost.replace("out", "Vout")), [T::Boost]);
+    let buck = "M1 Vin sw\n D1 0 sw\n L1 sw Vout\n C1 Vout 0";
+    assert_eq!(found(buck), [T::Buck]);
+    // Nothing tells where the input is.
+    assert_eq!(
+        found("M1 a sw\n D1 0 sw\n L1 sw out\n C1 out 0\n R1 out 0"),
+        []
+    );
+    // An input filter behind a terminal.
+    let m = one("L9 Vin p\n C9 p 0\n M1 p sw\n D1 0 sw\n L1 sw Vout\n C1 Vout 0");
+    assert_eq!((m.topology, value(&m, "l")), (T::Buck, Some(47e-6)));
+    assert_eq!(m.left_out, ["L9"]);
+}
+
+/// Resistors, capacitors and current sources that change the converter are a difference.
+#[test]
+fn extra_parts_at_the_wrong_place() {
+    let buck = "V1 in 0\n M1 in sw\n D1 0 sw\n C1 out 0\n R1 out 0\n";
+    let fed = "M1 in sw\n D1 0 sw\n L1 sw out\n C1 out 0\n R1 out 0\n";
+    let flyback = "M1 d 0\n D1 s out\n C1 out 0\n R1 out 0\n V1 in 0\n";
+    for (lines, t, extra) in [
+        (format!("{buck} L1 sw x\n C5 x out"), T::Buck, "C5"),
+        (format!("{buck} L1 sw out\n R5 in out"), T::Buck, "R5"),
+        (format!("{buck} L1 sw out\n I5 in sw"), T::Buck, "I5"),
+        (format!("{flyback} C5 in x\n T1 x d 0 s"), T::Flyback, "C5"),
+        (
+            "V1 in 0\n L1 in sw\n M1 sw 0\n D1 sw x\n C5 x out\n C1 out 0\n R1 out 0".into(),
+            T::Boost,
+            "C5",
+        ),
+    ] {
+        let m = recognise_templates(&circuit(&lines), &all_meant);
+        let found = m.iter().find(|m| m.topology == t);
+        let d = &found
+            .unwrap_or_else(|| panic!("{lines}: {m:#?}"))
+            .differences;
+        assert_eq!((d.len(), d[0].code), (1, Code::ExtraParts), "{lines}");
+        assert_eq!(d[0].parts, [extra], "{lines}");
+    }
+    assert_eq!(exact(&format!("{fed} I1 0 in")), []);
+    // At these places they change nothing: across a device, between the rails.
+    let m = one(&format!("{buck} L1 sw out\n C5 sw 0\n R6 in 0\n C7 in out"));
+    assert_eq!(m.topology, T::Buck);
+}
+
+#[test]
+fn an_input_filter_is_no_leakage_inductance() {
+    let filter = "V1 bat 0\n L9 bat p\n C9 p 0\n";
+    let m = one(&format!(
+        "{filter} M1 p a\n M2 a 0\n M3 p b\n M4 b 0\n T1 a b c d\n D1 c r\n D2 g c\n
+         D3 d r\n D4 g d\n L1 r o\n C1 o g\n R1 o g"
+    ));
+    assert_eq!((m.topology, value(&m, "l_lk")), (T::FullBridge, None));
+    assert_eq!(m.left_out, ["L9"]);
+    let m = one(&format!(
+        "{filter} M1 d 0\n T1 p d 0 s\n D1 s out\n C1 out 0\n R1 out 0"
+    ));
+    assert_eq!((m.topology, value(&m, "l_lk")), (T::Flyback, None));
+    assert_eq!(m.left_out, ["L9"]);
+}
+
+/// The template has its resonant tank on the primary side: drawn on the other side, the circuit
+/// is read from there.
+#[test]
+fn a_cll_converter_is_read_from_the_side_of_its_capacitor() {
+    let bridges = "V1 p 0\n M1 p a\n M2 a 0\n M3 p b\n M4 b 0\n
+                   M5 o c\n M6 c g\n M7 o d\n M8 d g\n V2 o g\n";
+    let m = one(&format!("{bridges} T1 a b y d\n C5 y c"));
+    assert_eq!(m.topology, T::BidirectionalCll);
+    assert_eq!(value(&m, "c_s"), Some(100e-6));
+    // 12 turns at the first bridge, 6 at the one with the capacitor.
+    assert_eq!(value(&m, "n"), Some(0.5));
+    let place = |r: &str| m.parts.iter().find(|p| p.0 == r).unwrap().1.clone();
+    assert!(["M5", "M7"].contains(&place("a_upper").as_str()), "{m:#?}");
 }

@@ -6,10 +6,10 @@ use std::collections::BTreeSet;
 
 use jouleon_io::schematic::{Severity, SymbolData, SymbolKind};
 use jouleon_io::sketch::{
-    review, trace_draft, GrayImage, IssueCode, IssueLevel, PinRef, SketchDraft, SketchReview,
-    ValueSource,
+    review, trace_draft, DraftPart, GrayImage, IssueCode, IssueLevel, PinRef, SketchDraft,
+    SketchReview, Trace, ValueSource,
 };
-use jouleon_io::{TemplateHintCode, TemplateTopology};
+use jouleon_io::{SymbolParameter, TemplateHintCode, TemplateTopology};
 use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
 use zune_jpeg::JpegDecoder;
 
@@ -382,4 +382,225 @@ fn a_sketch_is_compared_with_the_templates_as_drawn() {
     assert_eq!(codes, [TemplateHintCode::Swapped]);
     // The single-switch forward converter is no template.
     assert_eq!(found(forward()), []);
+}
+
+fn codes(r: &SketchReview) -> BTreeSet<IssueCode> {
+    r.issues.iter().map(|i| i.code).collect()
+}
+
+/// A trace with the given contacts per net, `(part, x, y)`.
+fn trace_of(nets: &[&[(usize, f32, f32)]], gaps: serde_json::Value) -> Trace {
+    let contact =
+        |c: &(usize, f32, f32)| serde_json::json!({ "part": c.0, "at": { "x": c.1, "y": c.2 } });
+    let nets: Vec<_> = nets
+        .iter()
+        .map(|n| {
+            let c: Vec<_> = n.iter().map(contact).collect();
+            serde_json::json!({ "contacts": c, "lines": [] })
+        })
+        .collect();
+    serde_json::from_value(serde_json::json!({
+        "nets": nets, "gaps": gaps, "crossings": [], "stroke_width": 3.0,
+        "printed_paper": false, "pattern_left": false,
+    }))
+    .unwrap()
+}
+
+/// Transformer at 100..200 × 100..300, resistors left and right of it.
+fn transformer_draft(extra: &str) -> SketchDraft {
+    draft(&format!(
+        r#"{{ "width": 600, "height": 400, "parts": [
+        {{ "name": "X1", "kind": "transformer", "text": "4:1:1",
+          "box": {{ "x0": 100, "y0": 100, "x1": 200, "y1": 300 }} {extra} }},
+        {{ "name": "R1", "kind": "resistor", "text": "10",
+          "box": {{ "x0": 20, "y0": 150, "x1": 40, "y1": 250 }} }},
+        {{ "name": "R2", "kind": "resistor", "text": "10",
+          "box": {{ "x0": 300, "y0": 150, "x1": 320, "y1": 250 }} }} ] }}"#
+    ))
+}
+
+#[test]
+fn a_centre_tap_belongs_to_two_windings() {
+    let d = transformer_draft("");
+    let t = trace_of(
+        &[
+            &[(0, 100.0, 120.0), (1, 30.0, 150.0)],
+            &[(0, 100.0, 280.0), (1, 30.0, 250.0)],
+            &[(0, 200.0, 120.0), (2, 310.0, 150.0)],
+            &[(0, 200.0, 200.0), (2, 310.0, 250.0)],
+            &[(0, 200.0, 280.0)],
+        ],
+        serde_json::json!([]),
+    );
+    let r = review(&d, Some(&t));
+    let tap = |n: &BTreeSet<String>| n.contains("X1 b2") && n.contains("X1 a3");
+    assert!(nets(&r).iter().any(|n| tap(n) && n.contains("R2 b")));
+    let open: Vec<_> = r
+        .issues
+        .iter()
+        .filter(|i| i.code == IssueCode::OpenPin)
+        .collect();
+    assert_eq!(open.len(), 1, "{open:?}"); // only the third lead, X1 b3
+    assert!(open[0].message.contains("X1 b3"));
+}
+
+#[test]
+fn wrong_entries_of_a_draft_are_reported() {
+    // Seven pins for a transformer: 4, 6 or 8 are possible. The gap leads to it.
+    let pins = r#", "pins": [ {"x":1,"y":1}, {"x":1,"y":1}, {"x":1,"y":1}, {"x":1,"y":1},
+        {"x":1,"y":1}, {"x":1,"y":1}, {"x":1,"y":1} ]"#;
+    let mut d = transformer_draft(pins);
+    let gap = serde_json::json!([{ "net": 0, "from": { "x": 60.0, "y": 120.0 },
+        "to": { "x": 100.0, "y": 120.0 }, "target": { "part": 0 } }]);
+    let t = trace_of(&[&[(1, 30.0, 150.0)], &[(0, 200.0, 120.0)]], gap);
+    let r = review(&d, Some(&t));
+    let entry = r.issues.iter().find(|i| i.code == IssueCode::DraftEntry);
+    assert!(entry.unwrap().message.contains("7 pin places"));
+    assert!(codes(&r).contains(&IssueCode::Windings) && codes(&r).contains(&IssueCode::Gap));
+    let x1 = &r.parts[0];
+    assert_eq!(x1.pins.len(), 4);
+    // Names that do not exist.
+    d.parts[0].pins = None;
+    d.joins = vec![[pin("R1", "a"), pin("R9", "a")]];
+    d.read_nets = vec![vec![pin("R1", "top"), pin("R2", "a")]];
+    let r = review(&d, Some(&t));
+    let entry = r.issues.iter().find(|i| i.code == IssueCode::DraftEntry);
+    let m = &entry.unwrap().message;
+    assert!(m.contains("R1 top") && m.contains("R9 a"), "{m}");
+}
+
+#[test]
+fn a_wire_around_a_winding_is_a_question() {
+    let d = transformer_draft("");
+    let t = trace_of(
+        &[
+            &[(0, 100.0, 120.0), (1, 30.0, 150.0)],
+            &[(0, 100.0, 280.0), (1, 30.0, 250.0)],
+            &[(0, 200.0, 120.0), (0, 200.0, 280.0)],
+        ],
+        serde_json::json!([]),
+    );
+    let r = review(&d, Some(&t));
+    let short = r.issues.iter().find(|i| i.code == IssueCode::ShortedPart);
+    assert_eq!(short.unwrap().key, "shorted_part:X1 winding 2");
+}
+
+#[test]
+fn a_connection_the_recogniser_did_not_see_is_reported() {
+    let (photo, mut d) = loop_draft(0);
+    d.parts[2].first_pin = serde_json::from_str("\"bottom\"").unwrap();
+    let t = trace_draft(&photo, &d);
+    d.read_nets = vec![
+        vec![pin("V1", "plus"), pin("R1", "a")],
+        vec![pin("R1", "b"), pin("D1", "cathode")],
+        vec![pin("V1", "minus"), pin("D1", "anode")],
+    ];
+    assert!(!codes(&review(&d, Some(&t))).contains(&IssueCode::NetsDiffer));
+    // One net read as two, each with a second pin.
+    d.read_nets[1] = vec![pin("R1", "b"), pin("R1", "a")];
+    d.read_nets[0] = vec![pin("V1", "plus"), pin("D1", "cathode")];
+    let r = review(&d, Some(&t));
+    let m: Vec<_> = r
+        .issues
+        .iter()
+        .filter(|i| i.key.contains('='))
+        .map(|i| &i.message)
+        .collect();
+    assert_eq!(m.len(), 2, "{m:?}");
+}
+
+/// Ground chosen by the user on a net with a label that sorts before `0`.
+#[test]
+fn ground_wins_over_any_label() {
+    for label in ["-", "+5V", "Vin-", "#1"] {
+        let mut d = draft(
+            r#"{ "width": 600, "height": 400, "parts": [
+            { "name": "V1", "kind": "voltage_source", "first_pin": "top", "text": "48V",
+              "box": { "x0": 70, "y0": 160, "x1": 130, "y1": 240 } },
+            { "name": "R1", "kind": "resistor", "text": "4k7",
+              "box": { "x0": 250, "y0": 160, "x1": 290, "y1": 240 } },
+            { "name": "N1", "kind": "net_label",
+              "box": { "x0": 20, "y0": 290, "x1": 40, "y1": 310 } } ],
+            "read_nets": [
+              [ { "part": "V1", "pin": "plus" }, { "part": "R1", "pin": "a" } ],
+              [ { "part": "V1", "pin": "minus" }, { "part": "R1", "pin": "b" },
+                { "part": "N1", "pin": "net" } ] ],
+            "ground": { "part": "V1", "pin": "minus" } }"#,
+        );
+        d.parts[2].text = Some(label.into());
+        let r = review(&d, None);
+        assert!(
+            r.nets.iter().any(|n| n.name == "0"),
+            "{label}: {:?}",
+            r.nets
+        );
+        let s = r.to_schematic("");
+        let grounds = s.symbols.iter().filter(|s| s.kind() == SymbolKind::Ground);
+        assert_eq!(grounds.count(), 1, "{label}");
+        s.to_circuit().unwrap();
+    }
+}
+
+#[test]
+fn starting_parameters_and_odd_values_are_named() {
+    let (photo, mut d) = loop_draft(0);
+    d.parts[2].text = Some("1N4148".into());
+    d.parts[1].kind = Some(SymbolKind::Capacitor);
+    d.parts[1].text = Some("100".into());
+    let r = review(&d, Some(&trace_draft(&photo, &d)));
+    let message = |c: IssueCode| &r.issues.iter().find(|i| i.code == c).unwrap().message;
+    assert!(message(IssueCode::StartingParameters).contains("D1 (1N4148)"));
+    assert!(message(IssueCode::ValueUnlikely).contains("100 F"));
+    let assumed = |p, x| r.assumed(p, x);
+    assert!(assumed("D1", SymbolParameter::Value) && !assumed("R1", SymbolParameter::Value));
+    assert!(assumed("V1", SymbolParameter::Gate) && !assumed("V1", SymbolParameter::Value));
+}
+
+/// A review that comes back from outside may name nets and pins that do not exist.
+#[test]
+fn a_damaged_review_is_drawn_without_a_panic() {
+    let (photo, d) = loop_draft(0);
+    let r = review(&d, Some(&trace_draft(&photo, &d)));
+    let mut v = serde_json::to_value(&r).unwrap();
+    v["parts"][0]["pins"][0]["net"] = 99.into();
+    let extra = v["parts"][1]["pins"][0].clone();
+    v["parts"][1]["pins"].as_array_mut().unwrap().push(extra);
+    v["parts"][2]["pins"] = serde_json::json!([]);
+    let r: SketchReview = serde_json::from_value(v).unwrap();
+    assert_eq!(
+        r.to_schematic("")
+            .symbols
+            .iter()
+            .filter(|s| !s.name.is_empty())
+            .count(),
+        3
+    );
+}
+
+/// The most parts a draft may hold, each in a row and column of its own.
+#[test]
+fn a_large_drawing_takes_no_minutes() {
+    let mut d = SketchDraft::default();
+    (d.width, d.height) = (30_000, 30_000);
+    let mut ends = [Vec::new(), Vec::new()];
+    for i in 0..300 {
+        let (x, name) = (100.0 * i as f32, format!("R{i}"));
+        let area = jouleon_io::sketch::Rect::new(x, x, x + 20.0, x + 60.0);
+        ends[0].push(pin(&name, "a"));
+        ends[1].push(pin(&name, "b"));
+        d.parts
+            .push(DraftPart::new(name, Some(SymbolKind::Resistor), area));
+    }
+    d.read_nets = ends.into();
+    let r = review(&d, None);
+    for n in [300, 90] {
+        let mut r = r.clone();
+        r.parts.truncate(n);
+        let start = std::time::Instant::now();
+        let s = r.to_schematic("");
+        let nets: BTreeSet<usize> = s.nets().pins[..n].iter().flatten().copied().collect();
+        assert_eq!(nets.len(), 2);
+        // Debug build; seconds, not minutes.
+        assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+    }
 }
