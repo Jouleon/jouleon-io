@@ -87,7 +87,8 @@ impl Mask {
     }
 
     /// Typical stroke width in px: median over the ink pixels (every second row and column) of
-    /// the shorter of the horizontal and the vertical run through the pixel.
+    /// the shorter of the horizontal and the vertical run through the pixel. Runs over three times
+    /// the median by length do not count: the edge of a dark table beside the paper is no stroke.
     pub fn stroke_width(&self) -> f32 {
         let mut hist = [0usize; 64];
         let run = |x: usize, y: usize, dx: i32, dy: i32| {
@@ -109,15 +110,23 @@ impl Mask {
                 }
             }
         }
-        let total: usize = hist.iter().sum();
-        let mut seen = 0;
-        for (n, c) in hist.iter().enumerate() {
-            seen += c;
-            if total > 0 && 2 * seen >= total {
-                return n as f32;
+        let median = |weight: &dyn Fn(usize) -> f64| {
+            let total: f64 = (1..64).map(weight).sum();
+            let mut seen = 0.0;
+            (1..64).find(|n| {
+                seen += weight(*n);
+                total > 0.0 && 2.0 * seen >= total
+            })
+        };
+        let by_length = median(&|n| hist[n] as f64 / n as f64).unwrap_or(1);
+        let strokes = |n: usize| {
+            if n <= 3 * by_length {
+                hist[n] as f64
+            } else {
+                0.0
             }
-        }
-        1.0
+        };
+        median(&strokes).unwrap_or(1) as f32
     }
 }
 

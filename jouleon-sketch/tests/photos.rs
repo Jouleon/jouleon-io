@@ -109,3 +109,22 @@ fn crossings_without_a_dot() {
 fn many_parts() {
     case!("C170_D1_P1").assert_all();
 }
+
+/// Boxes as a language model read them from the photo: not exact, but good enough.
+#[test]
+fn boxes_read_by_a_language_model() {
+    let c = case!("C182_D1_P1");
+    c.assert_all();
+    assert!(c.trace.printed_paper && !c.trace.pattern_left);
+    // The bus capacitor's wire crosses that of the bridge, the rectifier's that of the winding.
+    let apart = c.trace.crossings.iter().filter(|x| !x.connected).count();
+    assert_eq!(apart, 2, "{:?}", c.trace.crossings);
+}
+
+/// The dark table around the paper does not count as thick strokes: dots are still seen.
+#[test]
+fn paper_on_a_dark_table() {
+    let c = case!("C222_D1_P1");
+    c.assert_all();
+    assert!(c.trace.stroke_width < 6.0, "{}", c.trace.stroke_width);
+}

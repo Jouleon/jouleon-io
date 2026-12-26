@@ -152,7 +152,7 @@ pub fn trace(image: &GrayImage, parts: &[Rect], texts: &[Rect], options: &TraceO
     let stroke = found.mask.stroke_width().max(1.0);
     let ink = found
         .mask
-        .closed((0.6 * stroke).round().clamp(1.0, 3.0) as usize);
+        .closed((0.75 * stroke).round().clamp(1.0, 3.0) as usize);
     let mut mask = ink.clone();
     for b in &boxes {
         for (x, y) in pixels(b, mask.w, mask.h) {
@@ -469,6 +469,17 @@ fn tidy(mut g: Graph, boxes: &[Rect], stroke: f32) -> Graph {
     g
 }
 
+/// Median depth along an edge, px: half of its stroke width and half a pixel.
+fn middle_depth(e: &Edge, depth: &[f32], w: usize) -> f32 {
+    let mut d: Vec<f32> = e
+        .path
+        .iter()
+        .map(|(x, y)| depth[*y as usize * w + *x as usize])
+        .collect();
+    d.sort_by(f32::total_cmp);
+    d.get(d.len() / 2).copied().unwrap_or(0.0)
+}
+
 type FoundCrossing = (Crossing, Vec<usize>);
 
 /// Joins the edges that meet at nodes. At a node of four edges that continue straight in pairs,
@@ -530,8 +541,16 @@ fn connect(
             .iter()
             .map(|(x, y)| depth[*y as usize * w + *x as usize])
             .fold(0.0, f32::max);
-        // Two plain strokes that cross are 0.7 stroke widths deep in the middle.
-        let dot = dot_depth > 1.05 * stroke + 0.5;
+        // Two plain strokes that cross are 0.7 stroke widths deep in the middle, 1.4 times the
+        // depth of one stroke; a dot is at least twice as deep. The pen is not the same
+        // everywhere, so the strokes that meet here are the measure (typical one).
+        let mut strokes: Vec<f32> = around
+            .iter()
+            .map(|e| middle_depth(&g.edges[e.0], depth, w))
+            .collect();
+        strokes.sort_by(f32::total_cmp);
+        let typical = strokes.get(strokes.len() / 2).copied().unwrap_or(0.0);
+        let dot = dot_depth > 1.95 * typical.max(0.4 * stroke) + 0.5;
         let choice = choice_of.get(&n).copied();
         let connected = match (choice, pairs) {
             (_, None) => true,

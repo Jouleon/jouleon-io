@@ -10,7 +10,8 @@ at most 1600 px, saved again as JPEG. The files keep their names (`C<circuit>_D<
 Each `.json` file holds the part boxes and the label boxes of the dataset's annotation (px of the
 reduced photo; part names are ours) and `nets`: the nets **read from the photo by hand** before
 the program ran, never taken from its output. Symbols the tracing cannot use (frames around a
-transformer, a lamp cut in two boxes) are left out.
+transformer, a lamp cut in two boxes) are left out. For `C182` and `C222` the boxes were read from
+the reduced photo by a language model (Claude Opus 5.6) that did not know the annotation.
 
 | Photo | Why |
 |-------|-----|
@@ -19,3 +20,5 @@ transformer, a lamp cut in two boxes) are left out.
 | `C91_D1_P1` | squared paper |
 | `C161_D1_P1` | dark photo, five crossings without a dot, writing on a wire |
 | `C170_D1_P1` | many parts, crossings |
+| `C182_D1_P1` | resonant converter with bridge rectifiers, lined paper, shadow |
+| `C222_D1_P1` | three-phase converter with six IGBTs, squared paper on a dark table |
