@@ -4,10 +4,10 @@
 # vX.Y.Z (release-plz.toml).
 [workspace]
 resolver = "2"
-members = [".", "jouleon-surrogate"]
+members = [".", "jouleon-sketch", "jouleon-surrogate"]
 
 [workspace.package]
-version = "5.0.1"
+version = "5.1.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/jouleon/jouleon-io"
@@ -15,13 +15,17 @@ homepage = "https://github.com/jouleon/jouleon"
 rust-version = "1.95"
 
 [workspace.dependencies]
+# Decodes the test photos of the sketch import (dev-dependency only). MIT OR Apache-2.0 OR Zlib,
+# pure Rust; no default features: no SIMD, the photos are small.
+zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
 # Git tags of the public repos (stage A of the multi-repo plan); the `version` makes the switch
 # to crates.io (stage B) a one-line change. Local work across repos: `[patch]` written by
 # `scripts/workspace.sh` in the umbrella repo jouleon/jouleon.
 jouleon-core = { git = "https://github.com/jouleon/jouleon-core", tag = "v3.6.1", version = "3.6.1" }
 jouleon-library = { git = "https://github.com/jouleon/jouleon-library", tag = "v3.4.1", version = "3.4.1" }
 jouleon-fem2d = { git = "https://github.com/jouleon/jouleon-fem2d", tag = "v3.0.7", version = "3.0.7" }
-jouleon-surrogate = { path = "jouleon-surrogate", version = "5.0.1" }
+jouleon-sketch = { path = "jouleon-sketch", version = "5.1.0" }
+jouleon-surrogate = { path = "jouleon-surrogate", version = "5.1.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Neural-network training for the surrogate models (jouleon-surrogate only, v2.13.0). MIT OR
@@ -46,6 +50,9 @@ burn = { version = "=0.22.1", default-features = false, features = ["flex", "aut
 debug = false
 
 [profile.dev.package.jouleon-surrogate]
+opt-level = 3
+# Pixel loops over whole photos: about 20x slower unoptimised.
+[profile.dev.package.jouleon-sketch]
 opt-level = 3
 [profile.dev.package.burn-flex]
 opt-level = 3
@@ -110,6 +117,8 @@ rhai = { version = "1.27", default-features = false, features = ["std", "compact
 # this one); pulls burn (MIT OR Apache-2.0, pure Rust). Optional so that the default build of
 # jouleon-io and its users does not compile burn.
 jouleon-surrogate = { workspace = true, optional = true }
+# Wires in the photo of a hand-drawn circuit (module `sketch`). Crate in this repo, only `serde`.
+jouleon-sketch = { workspace = true }
 # XML of the PLECS thermal descriptions (module `plecs`): read-only tree, MIT OR Apache-2.0, pure
 # Rust, no dependencies without `std`, limits the expansion of entities; builds for Android and
 # wasm32.
@@ -118,3 +127,7 @@ roxmltree = { version = "0.21.3", default-features = false, features = ["std", "
 [features]
 default = []
 surrogate = ["dep:jouleon-surrogate"]
+
+[dev-dependencies]
+# Test photos (tests/sketch.rs).
+zune-jpeg = { workspace = true }

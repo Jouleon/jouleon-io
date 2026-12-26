@@ -15,5 +15,12 @@ Owner role: `library-io` · Full instructions: [docs/agents/implementation/libra
   `jouleon_library::merge`). Project files stay format 15: they hold inputs only, and
   `ProjectDocument::to_json` is canonical (save → load → save identical for every example,
   `tests/workspace.rs` with 20 hand-written merge cases).
+- Hand-drawn circuits (`src/sketch/`, jouleon/jouleon#406): draft (JSON from a recogniser or the
+  user) + traced wires (`jouleon-sketch/`, own `AGENTS.md`) -> `SketchReview` with questions ->
+  schematic. Drawn is drawn: contradictions, gaps and unknown parts become issues, never silent
+  corrections, and a starting value is marked `ValueSource::Default`.
+- Template recognition (`src/recognise.rs`, jouleon/jouleon#410): rules on the nets, no AI, for
+  every schematic. A new template needs its circuit in `PATTERNS`; `tests/recognise.rs` checks
+  that every template recognises itself.
 
 Repository-wide rules: [AGENTS.md](https://github.com/jouleon/jouleon/blob/main/AGENTS.md).

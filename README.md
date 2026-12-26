@@ -4,6 +4,8 @@ Project file format (`.jouleon`) of Jouleon and its import/export: the project s
 
 The format is described in `SCHEMA.md`. With the feature `surrogate`, surrogate-assisted optimisation through `jouleon-surrogate`.
 
+`jouleon_io::sketch` turns the photo of a hand-drawn circuit into a schematic: it takes the parts from a recogniser or from the user, traces the wires with the crate [`jouleon-sketch`](jouleon-sketch/README.md) and lists everything that is unclear as a question. `recognise_templates` finds the converter templates (buck, boost, flyback, bridges, ...) in any schematic by its connections, and `template_project` makes a template project of a match.
+
 ## Use
 
 Jouleon's building blocks are obtained as Git dependencies on the tags of their public
