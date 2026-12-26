@@ -4,6 +4,21 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.1.0] - 2026-12-26
+
+### Added
+
+- Import of hand-drawn circuits (jouleon/jouleon#406): new crate `jouleon-sketch` follows the wires
+  in a photo between given part boxes, and module `sketch` joins them with the parts of a recogniser
+  or of the user (`SketchDraft`, `trace_draft`, `review`, `SketchReview::to_schematic`). Every
+  contradiction, gap and unknown part is a `SketchIssue`; values that nobody wrote are marked.
+  `parse_hand_value` reads values as written by hand (`4k7`, `2,2mH`).
+- `recognise_templates` finds the converter templates in any schematic by rules on its nets, with
+  the differences of a near miss; `template_project` makes the template project
+  (jouleon/jouleon#410).
+
+The project file format stays 15.
+
 ## [5.0.1] - 2026-12-25
 
 ### Changed
