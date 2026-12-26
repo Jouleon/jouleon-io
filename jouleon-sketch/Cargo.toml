@@ -16,7 +16,6 @@ categories = ["multimedia::images", "science"]
 serde = { workspace = true }
 
 [dev-dependencies]
-# Test photos only (tests/photos.rs). MIT OR Apache-2.0 OR Zlib, pure Rust, no default features:
-# no SIMD, the photos are small.
-zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
+# Test photos only (tests/photos.rs).
+zune-jpeg = { workspace = true }
 serde_json = { workspace = true }

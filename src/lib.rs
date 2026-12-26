@@ -46,6 +46,9 @@
 //! wires and net labels, net extraction to a `Circuit`, automatic placement of a netlist and
 //! SPICE export.
 //!
+//! [`sketch`] turns the parts found in the photo of a hand-drawn circuit into such a schematic:
+//! wires from the picture, hand-written values, every doubt as a question to the user.
+//!
 //! With the feature `surrogate` (off by default), [`surrogate_optimize`] runs the
 //! surrogate-assisted optimisation of `jouleon-surrogate` with [`evaluate_point`] as kernel.
 
@@ -69,6 +72,7 @@ pub mod plecs;
 pub mod registry;
 mod resonant;
 pub mod schematic;
+pub mod sketch;
 pub mod spice;
 #[cfg(feature = "surrogate")]
 mod surrogate;

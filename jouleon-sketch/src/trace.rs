@@ -749,15 +749,14 @@ impl Work<'_> {
                 let Some((_, to, target)) = best else {
                     continue;
                 };
-                match (own, target) {
-                    (Some(net), _) => out.push(Gap {
+                // `None`: a stroke without a contact of its own (a wire broken twice).
+                if let Some(net) = own {
+                    out.push(Gap {
                         net,
                         from: t,
                         to,
                         target,
-                    }),
-                    // A stroke without a contact of its own (a wire broken twice).
-                    (None, _) => {}
+                    });
                 }
             }
         }

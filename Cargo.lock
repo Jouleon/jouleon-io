@@ -1564,11 +1564,13 @@ dependencies = [
  "jouleon-core",
  "jouleon-fem2d",
  "jouleon-library",
+ "jouleon-sketch",
  "jouleon-surrogate",
  "rhai",
  "roxmltree",
  "serde",
  "serde_json",
+ "zune-jpeg",
 ]
 
 [[package]]
