@@ -4,7 +4,7 @@
 # vX.Y.Z (release-plz.toml).
 [workspace]
 resolver = "2"
-members = [".", "jouleon-surrogate"]
+members = [".", "jouleon-sketch", "jouleon-surrogate"]
 
 [workspace.package]
 version = "5.0.1"
@@ -21,6 +21,7 @@ rust-version = "1.95"
 jouleon-core = { git = "https://github.com/jouleon/jouleon-core", tag = "v3.6.1", version = "3.6.1" }
 jouleon-library = { git = "https://github.com/jouleon/jouleon-library", tag = "v3.4.1", version = "3.4.1" }
 jouleon-fem2d = { git = "https://github.com/jouleon/jouleon-fem2d", tag = "v3.0.7", version = "3.0.7" }
+jouleon-sketch = { path = "jouleon-sketch", version = "5.0.1" }
 jouleon-surrogate = { path = "jouleon-surrogate", version = "5.0.1" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -46,6 +47,9 @@ burn = { version = "=0.22.1", default-features = false, features = ["flex", "aut
 debug = false
 
 [profile.dev.package.jouleon-surrogate]
+opt-level = 3
+# Pixel loops over whole photos: about 20x slower unoptimised.
+[profile.dev.package.jouleon-sketch]
 opt-level = 3
 [profile.dev.package.burn-flex]
 opt-level = 3

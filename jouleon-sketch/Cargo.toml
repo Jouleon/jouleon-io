@@ -1,0 +1,22 @@
+[package]
+name = "jouleon-sketch"
+description = "Jouleon wire tracing in photos of hand-drawn circuits (grey image in, nets out; no physics, no I/O)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+keywords = ["schematic", "image-processing", "skeleton", "circuit", "tracing"]
+categories = ["multimedia::images", "science"]
+
+# No image library on purpose: the caller (the app) decodes the photo and hands over pixels.
+[dependencies]
+serde = { workspace = true }
+
+[dev-dependencies]
+# Test photos only (tests/photos.rs). MIT OR Apache-2.0 OR Zlib, pure Rust, no default features:
+# no SIMD, the photos are small.
+zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
+serde_json = { workspace = true }
