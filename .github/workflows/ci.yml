@@ -22,14 +22,14 @@ jobs:
     with:
       # Windows only on main, manual runs and PRs labelled ci:full.
       os: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest"]' }}
-      # Both crates, jouleon-io with its optional `surrogate` feature (burn). The build without the
+      # All crates, jouleon-io with its optional `surrogate` feature (burn). The build without the
       # feature is covered by the target checks below.
       clippy-args: --workspace --all-targets --all-features
       test-args: --workspace --all-features
   targets:
     uses: jouleon/jouleon-ci/.github/workflows/targets.yml@v1
     with:
-      # jouleon-io without `surrogate` (the default of its users) and jouleon-surrogate.
+      # jouleon-io without `surrogate` (the default of its users), jouleon-sketch and jouleon-surrogate.
       packages: --workspace
   msrv:
     uses: jouleon/jouleon-ci/.github/workflows/msrv.yml@v1

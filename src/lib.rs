@@ -41,6 +41,9 @@
 //! the app builds its forms from Rust data; [`schematic::templates`] gives the stored
 //! schematic of a template study.
 //!
+//! [`recognise_templates`] finds the converter templates in any schematic, and
+//! [`template_project`] makes the template project from it.
+//!
 //! [`spice`] imports a SPICE netlist subset into a `jouleon_core::circuit::Circuit`.
 //! [`schematic`] is the schematic editor's file format (`*.jsch.json`): symbols on a grid,
 //! wires and net labels, net extraction to a `Circuit`, automatic placement of a netlist and
@@ -69,6 +72,7 @@ pub mod parallel;
 mod params;
 mod passives;
 pub mod plecs;
+mod recognise;
 pub mod registry;
 mod resonant;
 pub mod schematic;
@@ -136,6 +140,9 @@ pub use optimizer::{
 };
 pub use params::{set_parameter, with_parameter, ProjectParameter};
 pub use passives::{study_capacitor_current, study_inductor_waveform, CapacitorResult};
+pub use recognise::{
+    recognise_templates, template_project, Assumed, TemplateHint, TemplateHintCode, TemplateMatch,
+};
 pub use registry::{
     set_template_choice, set_template_parts, set_template_value, template_choice, template_choices,
     template_default_project, template_default_study, template_info, template_parts,

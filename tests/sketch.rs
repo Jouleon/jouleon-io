@@ -9,6 +9,7 @@ use jouleon_io::sketch::{
     review, trace_draft, GrayImage, IssueCode, IssueLevel, PinRef, SketchDraft, SketchReview,
     ValueSource,
 };
+use jouleon_io::{TemplateHintCode, TemplateTopology};
 use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
 use zune_jpeg::JpegDecoder;
 
@@ -363,4 +364,22 @@ fn bad_drafts_are_errors_not_panics() {
         assert_eq!(back.nets, r.nets);
     }
     assert_eq!(SymbolKind::Transformer, d.parts[1].kind.unwrap());
+}
+
+#[test]
+fn a_sketch_is_compared_with_the_templates_as_drawn() {
+    let found = |(photo, d): (GrayImage, SketchDraft)| {
+        let s = review(&d, Some(&trace_draft(&photo, &d))).to_schematic("");
+        jouleon_io::recognise_templates(&s, &|_, _| false)
+    };
+    // Switch and diode stand in each other's place. With the two exchanged it is a buck converter
+    // with the switch in the return: the plus of the source is the lower wire, the load hangs on
+    // it. So the source, although upside down, is no second difference.
+    let m = found(step_down());
+    assert_eq!(m.len(), 1, "{m:#?}");
+    assert_eq!(m[0].topology, TemplateTopology::Buck);
+    let codes: Vec<_> = m[0].differences.iter().map(|d| d.code).collect();
+    assert_eq!(codes, [TemplateHintCode::Swapped]);
+    // The single-switch forward converter is no template.
+    assert_eq!(found(forward()), []);
 }
