@@ -261,8 +261,12 @@ pub(crate) fn find(img: &GrayImage) -> Ink {
     };
     let first = mask(start);
     if pattern_share(&first) < PATTERN_SHARE {
+        // Pale places of the strokes: below the threshold, but right beside clear ink.
+        let mut clear = first;
+        let steps = (1.8 * clear.stroke_width()).round() as usize;
+        clear.regrow(&mask((start * 6 / 10).max(8)), steps);
         return Ink {
-            mask: first,
+            mask: clear,
             pattern: false,
             pattern_left: false,
         };
