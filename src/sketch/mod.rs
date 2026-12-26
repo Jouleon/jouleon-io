@@ -39,6 +39,9 @@ pub const MAX_PARTS: usize = 300;
 /// read net).
 pub const MAX_ENTRIES: usize = 5000;
 
+/// Confidence of a recogniser from which a part needs no question of its own.
+pub const SURE: f64 = 0.7;
+
 /// A side of a part box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -136,7 +139,7 @@ pub struct DraftPart {
     /// Value entered by the user, SI ([`hand_value_unit`]); wins over `text`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<f64>,
-    /// How sure the recogniser is, 0 to 1.
+    /// How sure the recogniser is of kind and writing, 0 to 1; below [`SURE`] it is asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f64>,
     /// What an unknown symbol looks like, for the message to the user (`relay`).
@@ -219,6 +222,8 @@ pub enum IssueCode {
     UnknownPart,
     /// Two parts have the same name, or a name is empty.
     PartName,
+    /// The recogniser is not sure of the kind or the writing of a part.
+    Unsure,
     /// The direction of a diode, source or transistor is not known.
     Polarity,
     /// The number of wires at a transformer does not fit its windings.
@@ -942,6 +947,21 @@ pub fn review(draft: &SketchDraft, trace: Option<&Trace>) -> SketchReview {
                     IssueLevel::Question,
                     &p.name,
                     format!("The part name \"{}\" is empty or used twice", p.name),
+                ),
+                p,
+            ));
+        }
+    }
+
+    // --- Doubts of the recogniser; a value entered by the user settles them.
+    for p in &draft.parts {
+        if p.kind.is_some() && p.value.is_none() && p.confidence.is_some_and(|c| c < SURE) {
+            issues.push(at_part(
+                issue(
+                    IssueCode::Unsure,
+                    IssueLevel::Check,
+                    &p.name,
+                    format!("{} was not read clearly: compare symbol and value", p.name),
                 ),
                 p,
             ));

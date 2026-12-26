@@ -647,3 +647,21 @@ fn a_small_photo_is_said() {
     }
     assert!(small(&photo, &d));
 }
+
+#[test]
+fn a_doubt_of_the_recogniser_is_a_question() {
+    let (_, mut d) = step_down();
+    let unsure = |d: &SketchDraft| {
+        let r = review(d, None);
+        let of = |i: &&jouleon_io::sketch::SketchIssue| i.code == IssueCode::Unsure;
+        r.issues.iter().filter(of).count()
+    };
+    for p in &mut d.parts {
+        p.confidence = Some(0.9);
+    }
+    assert_eq!(unsure(&d), 0);
+    d.parts[1].confidence = Some(0.4);
+    assert_eq!(unsure(&d), 1);
+    d.accepted.push(format!("unsure:{}", d.parts[1].name));
+    assert_eq!(unsure(&d), 0);
+}
