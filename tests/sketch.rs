@@ -604,3 +604,46 @@ fn a_large_drawing_takes_no_minutes() {
         assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
     }
 }
+
+/// Without a photo the pins that were read say how many windings there are; the drawing gives no
+/// question about wires that nobody followed.
+#[test]
+fn read_pins_give_the_windings() {
+    let mut d = transformer_draft("");
+    d.read_nets = vec![
+        vec![pin("X1", "a1"), pin("R1", "a")],
+        vec![pin("X1", "b1"), pin("R1", "b")],
+        vec![pin("X1", "a2"), pin("R2", "a")],
+        vec![pin("X1", "b2"), pin("X1", "a3"), pin("R2", "b")],
+    ];
+    let windings = |d: &SketchDraft| {
+        let r = review(d, None);
+        let asked = r.issues.iter().any(|i| i.code == IssueCode::Windings);
+        (r.parts[0].pins.len() / 2, asked)
+    };
+    assert_eq!(windings(&d), (3, false));
+    d.read_nets[3].remove(1);
+    d.parts[0].text = Some("4:1".into());
+    assert_eq!(windings(&d), (2, false));
+    // With a photo the wires decide.
+    let t = trace_of(&[], serde_json::json!([]));
+    let r = review(&d, Some(&t));
+    assert!(r.issues.iter().any(|i| i.code == IssueCode::Windings));
+}
+
+#[test]
+fn a_small_photo_is_said() {
+    let (photo, mut d) = step_down();
+    let small = |photo: &GrayImage, d: &SketchDraft| {
+        let r = review(d, Some(&trace_draft(photo, d)));
+        r.issues.iter().any(|i| i.code == IssueCode::SmallPhoto)
+    };
+    assert!(!small(&photo, &d));
+    let (photo, k) = photo.reduced(800);
+    (d.width, d.height) = (photo.width(), photo.height());
+    for p in &mut d.parts {
+        let a = p.area;
+        p.area = jouleon_io::sketch::Rect::new(a.x0 / k, a.y0 / k, a.x1 / k, a.y1 / k);
+    }
+    assert!(small(&photo, &d));
+}

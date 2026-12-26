@@ -19,11 +19,21 @@ fn rect(v: &Value) -> Rect {
 }
 
 fn run(jpeg: &[u8], json: &str) -> Case {
+    run_at(jpeg, json, u32::MAX)
+}
+
+/// The photo reduced to `side` px.
+fn run_at(jpeg: &[u8], json: &str, side: u32) -> Case {
     let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::Luma);
     let mut d = JpegDecoder::new_with_options(ZCursor::new(jpeg), options);
     let px = d.decode().unwrap();
     let info = d.info().unwrap();
     let image = GrayImage::new(info.width.into(), info.height.into(), px).unwrap();
+    let (image, k) = image.reduced(side);
+    let rect = |v: &Value| {
+        let r = rect(v);
+        Rect::new(r.x0 / k, r.y0 / k, r.x1 / k, r.y1 / k)
+    };
     let c: Value = serde_json::from_str(json).unwrap();
     let parts: BTreeMap<String, Value> = serde_json::from_value(c["parts"].clone()).unwrap();
     let texts: Vec<Rect> = c["texts"].as_array().unwrap().iter().map(rect).collect();
@@ -127,4 +137,23 @@ fn paper_on_a_dark_table() {
     let c = case!("C222_D1_P1");
     c.assert_all();
     assert!(c.trace.stroke_width < 6.0, "{}", c.trace.stroke_width);
+}
+
+/// In a smaller picture a net may fall apart, but nothing is joined that is apart in the drawing.
+#[test]
+fn a_smaller_picture_joins_nothing_wrong() {
+    for side in [1300, 1000] {
+        let c = run_at(
+            include_bytes!("data/C182_D1_P1.jpg"),
+            include_str!("data/C182_D1_P1.json"),
+            side,
+        );
+        assert!(!c.trace.small);
+        for net in c.found() {
+            assert!(
+                c.expected.iter().any(|e| net.is_subset(e)),
+                "{side} px: {net:?}"
+            );
+        }
+    }
 }

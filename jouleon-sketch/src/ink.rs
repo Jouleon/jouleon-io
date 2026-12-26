@@ -119,14 +119,14 @@ impl Mask {
             })
         };
         let by_length = median(&|n| hist[n] as f64 / n as f64).unwrap_or(1);
-        let strokes = |n: usize| {
+        let near = |n: usize| {
             if n <= 3 * by_length {
                 hist[n] as f64
             } else {
                 0.0
             }
         };
-        median(&strokes).unwrap_or(1) as f32
+        median(&near).unwrap_or(1) as f32
     }
 }
 
@@ -236,7 +236,8 @@ fn pattern_share(m: &Mask) -> f64 {
 const PATTERN_SHARE: f64 = 0.3;
 
 /// Separates the ink. The threshold starts above the noise of the paper; if the mask then shows
-/// a printed pattern, it rises until the pattern is gone.
+/// a printed pattern, it rises until the pattern is gone. Paler places right beside clear ink
+/// belong to it.
 pub(crate) fn find(img: &GrayImage) -> Ink {
     let (w, h) = (img.width() as usize, img.height() as usize);
     let dark = darkness(img);

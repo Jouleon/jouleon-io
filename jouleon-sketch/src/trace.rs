@@ -11,6 +11,9 @@ use crate::ink::{self, Mask};
 /// Longer side the photo is reduced to before tracing, px.
 pub const WORKING_SIDE: u32 = 1600;
 
+/// A picture whose longer side is below this, px, is small ([`Trace::small`]).
+pub const SMALL_SIDE: u32 = 1000;
+
 /// What the user decided about a crossing of two wires.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CrossingChoice {
@@ -106,6 +109,10 @@ pub struct Trace {
     pub stroke_width: f32,
     /// The paper is squared or lined and the pattern was removed.
     pub printed_paper: bool,
+    /// The longer side of the picture is below [`SMALL_SIDE`]: wires side by side may run
+    /// together and count as connected.
+    #[serde(default)]
+    pub small: bool,
     /// The pattern of the paper is as dark as the drawing: the nets are not reliable.
     pub pattern_left: bool,
 }
@@ -152,7 +159,7 @@ pub fn trace(image: &GrayImage, parts: &[Rect], texts: &[Rect], options: &TraceO
     let stroke = found.mask.stroke_width().max(1.0);
     let ink = found
         .mask
-        .closed((0.75 * stroke).round().clamp(1.0, 3.0) as usize);
+        .closed((0.6 * stroke).round().clamp(1.0, 3.0) as usize);
     let mut mask = ink.clone();
     for b in &boxes {
         for (x, y) in pixels(b, mask.w, mask.h) {
@@ -224,6 +231,7 @@ pub fn trace(image: &GrayImage, parts: &[Rect], texts: &[Rect], options: &TraceO
         gaps,
         stroke_width: stroke,
         printed_paper: found.pattern,
+        small: image.width().max(image.height()) < SMALL_SIDE,
         pattern_left: found.pattern_left,
     };
     out.scale(k);

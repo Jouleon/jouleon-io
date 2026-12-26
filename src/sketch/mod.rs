@@ -240,6 +240,8 @@ pub enum IssueCode {
     TouchingParts,
     /// The pattern of the paper is as dark as the drawing.
     PaperPattern,
+    /// The photo is small: wires side by side may be taken as connected.
+    SmallPhoto,
     /// The writing next to the part could not be read as a value.
     ValueUnreadable,
     /// No value is written; the editor default is used.
@@ -549,9 +551,10 @@ fn windings(area: &Rect, contacts: &[Point]) -> Option<Vec<[Point; 2]>> {
     (2..=4).contains(&out.len()).then_some(out)
 }
 
-/// Places the pins of `part`; `contacts` are the places where wires meet its box. The second
-/// value names the problem, if any.
-fn place(part: &DraftPart, contacts: &[Point]) -> (Placed, Option<IssueCode>) {
+/// Places the pins of `part`; `contacts` are the places where wires meet its box and `read` is the
+/// number of windings the read nets name (0 if the wires decide). The second value names the
+/// problem, if any.
+fn place(part: &DraftPart, contacts: &[Point], read: usize) -> (Placed, Option<IssueCode>) {
     let area = part.area.ordered();
     let Some(kind) = part.kind else {
         let none = Placed {
@@ -567,7 +570,7 @@ fn place(part: &DraftPart, contacts: &[Point]) -> (Placed, Option<IssueCode>) {
         SymbolKind::Transformer => {
             let given = match part.pins.as_ref().map(Vec::len) {
                 Some(n @ (4 | 6 | 8)) => n / 2,
-                _ => 0,
+                _ => read,
             };
             let found = windings(&area, contacts);
             let count = match (&found, given) {
@@ -949,7 +952,19 @@ pub fn review(draft: &SketchDraft, trace: Option<&Trace>) -> SketchReview {
     let mut placed = Vec::with_capacity(n);
     for (p, c) in draft.parts.iter().zip(&contacts) {
         let points: Vec<Point> = c.iter().map(|x| x.1).collect();
-        let (mut q, problem) = place(p, &points);
+        // Without a photo the read nets tell how many windings there are.
+        let read = match (trace, p.kind) {
+            (None, Some(SymbolKind::Transformer)) => draft
+                .read_nets
+                .iter()
+                .flatten()
+                .filter(|r| r.part == p.name)
+                .filter_map(|r| r.pin.get(1..)?.parse::<usize>().ok())
+                .max()
+                .map_or(0, |n| n.clamp(2, 4)),
+            _ => 0,
+        };
+        let (mut q, problem) = place(p, &points, read);
         if draft.parts.iter().filter(|o| o.name == p.name).count() > 1 || p.name.trim().is_empty() {
             q.defs = &[];
         }
@@ -1369,6 +1384,18 @@ pub fn review(draft: &SketchDraft, trace: Option<&Trace>) -> SketchReview {
                 IssueLevel::Check,
                 "page",
                 "Squared or lined paper: thin strokes may be missing".to_string(),
+            ));
+        }
+        if t.small {
+            issues.push(issue(
+                IssueCode::SmallPhoto,
+                IssueLevel::Check,
+                "page",
+                format!(
+                    "The photo is small (under {} px): wires close to each other may be taken as \
+                     connected. Take a larger photo or compare every net",
+                    jouleon_sketch::SMALL_SIDE
+                ),
             ));
         }
         for net in t.nets.iter().filter(|n| n.touching) {

@@ -23,5 +23,6 @@ mod trace;
 
 pub use image::{GrayImage, ImageError, Point, Rect, MAX_PIXELS};
 pub use trace::{
-    trace, Contact, Crossing, CrossingChoice, Gap, GapTo, Net, Trace, TraceOptions, WORKING_SIDE,
+    trace, Contact, Crossing, CrossingChoice, Gap, GapTo, Net, Trace, TraceOptions, SMALL_SIDE,
+    WORKING_SIDE,
 };
