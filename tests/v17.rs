@@ -349,6 +349,11 @@ fn the_assistant_brings_the_half_bridge_below_the_limit() {
     }
     let chokes = r.after.passives.iter().map(|p| p.symbol.as_str());
     assert_eq!(chokes.collect::<Vec<_>>().len(), 2);
+    // The networks of the chokes take their core loss from the circuit.
+    for l in &r.after.passives {
+        assert!(l.core > 0.0);
+        close(l.in_circuit, l.winding + l.core, 1e-12);
+    }
 
     r.apply(&mut p, &emc).unwrap();
     let text = p.to_json().unwrap();
@@ -661,4 +666,48 @@ fn igbts_with_real_edges() {
     edges.igbt.as_mut().unwrap().diode = None;
     let e = run(&emc).unwrap_err().to_string();
     assert!(e.contains("has no diode"), "{e}");
+}
+
+/// The circuit of the EMC analysis contains the core loss of a choke and the drawn series
+/// resistance of a capacitor; the input power counts only what is missing.
+#[test]
+fn losses_in_the_circuit_do_not_count_twice() {
+    let (p, emc) = half_bridge();
+    let Study::Circuit { mut schematic, .. } = p.study.clone() else {
+        unreachable!()
+    };
+    let ideal = EmcSettings { edges: None, ..emc };
+    let is_c =
+        |s: &&mut jouleon_io::schematic::Symbol| matches!(s.data, SymbolData::Capacitor { .. });
+    let c = schematic.symbols.iter_mut().find(is_c).unwrap();
+    c.parasitics.esr = Some(0.01);
+    let name = c.name.clone();
+    let run = |esr: f64| {
+        let parts: Vec<jouleon_io::PassivePart> = serde_json::from_value(json!([
+            { "symbol": name, "type": "capacitor", "esr": esr, "r_th": 0.0 }
+        ]))
+        .unwrap();
+        let context = EmissionContext {
+            passives: &parts,
+            t_ambient: 25.0,
+        };
+        let go = &mut |_| Control::Continue;
+        analyse_emission(&schematic, &ideal, &context, go).unwrap()
+    };
+    let r = run(0.04);
+    let l = r.passives.iter().find(|l| l.symbol == name).unwrap();
+    close(l.esr, 0.04 * l.i_rms * l.i_rms, 1e-12);
+    close(l.in_circuit, 0.01 * l.i_rms * l.i_rms, 1e-12);
+    let supply = r.supply.unwrap().p;
+    close(r.input_power().unwrap(), supply + 0.75 * l.esr, 1e-12);
+    close(r.total_loss(), l.esr, 1e-12);
+    close(
+        r.loss_share().unwrap(),
+        l.esr / r.input_power().unwrap(),
+        1e-12,
+    );
+    // All of a smaller loss is in the circuit.
+    let r = run(0.005);
+    close(r.passives[0].in_circuit, r.passives[0].esr, 1e-12);
+    close(r.input_power().unwrap(), r.supply.unwrap().p, 1e-12);
 }

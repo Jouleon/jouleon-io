@@ -603,7 +603,8 @@ fn period_currents(
     let window = run.window_end - run.window_start;
     let period = period
         .or_else(|| crate::emc::common_frequency(c).ok().map(|f| 1.0 / f))
-        .filter(|t| *t < run.window_end)
+        // The waveforms can start after 0.
+        .filter(|t| *t <= run.window_end - w.times[0])
         .unwrap_or(window);
     let from = run.window_end - period;
     let at = |i: &[f64], t: f64| {

@@ -42,7 +42,7 @@ pub use tradeoff::{
 use crate::circuit::CircuitRunError;
 use crate::detail::{window_devices, DeviceChoice};
 use crate::passive_loss::{
-    needed_currents, passive_losses, PassiveLoss, PassivePart, PeriodCurrents,
+    needed_currents, passive_losses, PassiveData, PassiveLoss, PassivePart, PeriodCurrents,
 };
 use crate::schematic::{lisn_line, write_spice, Schematic, Symbol, SymbolData, SymbolKind};
 
@@ -480,6 +480,27 @@ impl EmissionAnalysis {
     /// Losses of all devices in W.
     pub fn device_loss(&self) -> f64 {
         self.devices.iter().map(|d| d.p).sum()
+    }
+
+    /// Losses of the devices with real edges and of the passive parts in W. Without
+    /// [`EmcSettings::edges`] only those of the passive parts.
+    pub fn total_loss(&self) -> f64 {
+        self.device_loss() + self.passives.iter().map(PassiveLoss::total).sum::<f64>()
+    }
+
+    /// Power in W that the supply has to give: that of the calculation and the losses of the
+    /// passive parts that the circuit does not contain ([`PassiveLoss::in_circuit`]). `None`
+    /// without a DC supply that delivers power.
+    pub fn input_power(&self) -> Option<f64> {
+        let outside = |p: &PassiveLoss| p.total() - p.in_circuit;
+        let outside: f64 = self.passives.iter().map(outside).sum();
+        self.supply.map(|s| s.p + outside).filter(|p| *p > 0.0)
+    }
+
+    /// Part of [`Self::total_loss`] in [`Self::input_power`] (dimensionless). The rest is not the
+    /// efficiency: resistors of the circuit count neither as loss nor as output.
+    pub fn loss_share(&self) -> Option<f64> {
+        self.input_power().map(|p| self.total_loss() / p)
     }
 }
 
@@ -1009,7 +1030,8 @@ pub fn analyse_emission(
         t: run.times,
         f_sw: f_0,
     };
-    let passives = passive_losses(schematic, context.passives, context.t_ambient, &currents)?;
+    let mut passives = passive_losses(schematic, context.passives, context.t_ambient, &currents)?;
+    add_parasitic_losses(schematic, context.passives, &mut passives);
     for p in passives.iter().filter(|p| p.nearly_saturates()) {
         if let (Some(b_max), Some(b_sat)) = (p.b_max, p.b_sat) {
             let part = p.symbol.clone();
@@ -1037,6 +1059,28 @@ pub fn analyse_emission(
         passives,
         supply,
     })
+}
+
+/// Adds to [`PassiveLoss::in_circuit`] what only the circuit of the EMC analysis contains: the core
+/// loss of a choke, which the network of its permeability curve takes, and the loss in the drawn
+/// series resistance of a capacitor, up to the loss with the resistance of its [`PassivePart`].
+fn add_parasitic_losses(schematic: &Schematic, parts: &[PassivePart], losses: &mut [PassiveLoss]) {
+    for p in losses {
+        let Some(s) = schematic.symbols.iter().find(|s| s.name == p.symbol) else {
+            continue;
+        };
+        let data = parts.iter().find(|x| x.symbol == p.symbol);
+        match (&s.data, data.map(|x| &x.data)) {
+            (SymbolData::CmChoke(_), _) => p.in_circuit += p.core,
+            (SymbolData::Capacitor { .. }, Some(PassiveData::Capacitor { esr, .. })) => {
+                let drawn = s.parasitics.esr.unwrap_or(0.0);
+                if *esr > 0.0 {
+                    p.in_circuit += p.esr * (drawn / esr).min(1.0);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Voltage in V of the DC source directly at the supply side of the artificial network `name`, or

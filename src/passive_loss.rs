@@ -5,7 +5,8 @@
 //! what their losses need. The losses follow from the simulated currents and do not act back on the
 //! circuit, like those of the inductor of a converter study. Only the winding resistance of a choke
 //! is part of the circuit: [`PassiveLoss::in_circuit`] says how much of the loss the simulation
-//! already contains, so that a power balance does not count it twice.
+//! already contains, so that a power balance does not count it twice. The circuit of the EMC
+//! analysis contains more: the core loss of a choke and the drawn series resistance of a capacitor.
 //!
 //! This module maps data. The formulas are in `jouleon-core`:
 //! `InductorParams::losses_from_current_waveform_coupled`, `CommonModeChoke::losses` and
