@@ -56,27 +56,54 @@ fn frequency_unit(text: &str) -> Option<f64> {
         .map(|(_, k)| k)
 }
 
-/// Offset to dBµV of the level unit named in `text`: `Ok(None)` for none, an error for a unit
-/// that is not a voltage level.
+/// Error text for a unit that is not a voltage level.
+fn not_a_level(text: &str) -> String {
+    format!(
+        "\"{}\" is not a disturbance voltage in dBµV, dBmV or dBm (at 50 Ω)",
+        text.trim()
+    )
+}
+
+/// Offset to dBµV of the level unit named in `text`: `Ok(None)` for none, an error for another
+/// unit in dB. "dB(µV)", "dB [µV]" and "dBµV" are the same.
 fn level_unit(text: &str) -> Result<Option<f64>, String> {
-    let t = text
-        .to_lowercase()
-        .replace(['µ', 'μ'], "u")
-        .replace(' ', "");
-    if t.contains("dbuv/m") || t.contains("dbua") {
-        Err(format!(
-            "\"{}\" is not a disturbance voltage (dBµV or dBm at 50 Ω)",
-            text.trim()
-        ))
-    } else if t.contains("dbuv") || t.contains("db(uv)") {
-        Ok(Some(0.0))
-    } else if t.contains("dbmv") || t.contains("db(mv)") {
-        Ok(Some(60.0))
-    } else if t.contains("dbm") {
-        Ok(Some(DBM_50_OHM))
-    } else {
-        Ok(None)
+    let t = text.to_lowercase().replace(['µ', 'μ'], "u");
+    let Some(rest) = t.match_indices("db").find_map(|(k, _)| {
+        let word = t[..k].ends_with(char::is_alphabetic);
+        (!word).then(|| &t[k + 2..])
+    }) else {
+        return Ok(None);
+    };
+    // The unit is attached to "dB" or stands in brackets behind it.
+    let open: &[char] = &['(', '[', '{'];
+    let unit = match rest.trim_start().strip_prefix(open) {
+        Some(inside) => inside.trim_start(),
+        None => rest,
+    };
+    let end = unit
+        .find(|c: char| !c.is_alphabetic())
+        .unwrap_or(unit.len());
+    let (unit, behind) = unit.split_at(end);
+    // Per metre and the like: "dBuV/m", "dB(uV)/m".
+    let per = behind
+        .trim_start_matches([')', ']', '}'])
+        .starts_with(['/', '·']);
+    match unit {
+        "" => Ok(None),
+        _ if per => Err(not_a_level(text)),
+        "uv" => Ok(Some(0.0)),
+        "mv" => Ok(Some(60.0)),
+        "m" | "mw" => Ok(Some(DBM_50_OHM)),
+        _ => Err(not_a_level(text)),
     }
+}
+
+/// Whether the column title `cell` names a voltage that is not a level, e.g. "V (mV)".
+fn in_volts(cell: &str) -> bool {
+    let t = cell.to_lowercase().replace(['µ', 'μ'], "u");
+    t.split(['(', '[', '/', ')', ']'])
+        .skip(1)
+        .any(|u| ["v", "mv", "uv"].contains(&u.trim()))
 }
 
 /// Column title without a unit in brackets.
@@ -93,8 +120,9 @@ fn title(cell: &str) -> String {
 ///
 /// Separators are tab, semicolon, comma or blanks; with tab or semicolon the decimal sign may be a
 /// comma. Lines in front of the values are skipped; the last of them gives the titles. The units
-/// are taken from the lines in front: Hz, kHz, MHz or GHz, and dBµV (`dBuV`), dBmV or dBm (into
-/// 50 Ω). `f_unit` is the factor to Hz to use instead. Without a unit of the level it is dBµV.
+/// are taken from the titles, else from a line in front: Hz, kHz, MHz or GHz (only from a line that
+/// names the frequency and holds no number, not from "RBW 9 kHz"), and dBµV (`dBuV`), dBmV or dBm
+/// (into 50 Ω). `f_unit` is the factor to Hz to use instead. Without a unit of the level it is dBµV.
 ///
 /// Errors (text for the user): no values, a frequency without a unit, frequencies that do not
 /// ascend or are not > 0 Hz, a unit that is not a voltage.
@@ -157,14 +185,21 @@ pub fn read_measurement(text: &str, f_unit: Option<f64>) -> Result<Measurement, 
     let in_front = |k: usize| head.as_ref().map(|h| h[k]);
     let k_f = f_unit
         .or_else(|| in_front(0).and_then(frequency_unit))
-        .or_else(|| lines[..first].iter().rev().find_map(|l| frequency_unit(l)))
+        .or_else(|| {
+            let names = |l: &&&str| {
+                l.to_lowercase().contains("freq") && !l.contains(|c: char| c.is_ascii_digit())
+            };
+            let mut front = lines[..first].iter().rev().filter(names);
+            front.find_map(|l| frequency_unit(l))
+        })
         .ok_or("the file does not name the unit of the frequency (Hz, kHz, MHz): choose it")?;
-    let mut any = 0.0;
-    for l in &lines[..first] {
-        if let Some(x) = level_unit(l)? {
-            any = x;
-        }
-    }
+    // Unit of the last line in front that has one, for columns without their own.
+    let any = lines[..first]
+        .iter()
+        .rev()
+        .map(|l| level_unit(l))
+        .find(|u| !matches!(u, Ok(None)))
+        .unwrap_or(Ok(None));
     let f: Vec<f64> = rows.iter().map(|r| r[0] * k_f).collect();
     if f[0] <= 0.0 || f.windows(2).any(|w| w[1] < w[0]) {
         return Err("the frequencies must be > 0 Hz and ascend".into());
@@ -172,7 +207,11 @@ pub fn read_measurement(text: &str, f_unit: Option<f64>) -> Result<Measurement, 
     let mut curves = Vec::new();
     for k in 1..columns {
         let cell = in_front(k).unwrap_or_default();
-        let offset = level_unit(cell)?.unwrap_or(any);
+        let offset = match level_unit(cell)? {
+            Some(x) => x,
+            None if in_volts(cell) => return Err(not_a_level(cell)),
+            None => any.clone()?.unwrap_or(0.0),
+        };
         let name = title(cell);
         curves.push(MeasuredCurve {
             name: if name.is_empty() {
@@ -281,7 +320,42 @@ mod tests {
         assert_eq!(level("dBmV"), 60.0);
         assert_eq!(level("dBµV"), 0.0);
         assert!(read_measurement("f (Hz),E (dBµV/m)\n1,0\n2,1\n", None).is_err());
-        assert!(read_measurement("f (Hz),I (dBµA)\n1,0\n2,1\n", None).is_err());
+        for (unit, offset) in [("dB(µV)", 0.0), ("dB [uV]", 0.0), ("dB(mV)", 60.0)] {
+            assert_eq!(level(unit), offset, "{unit}");
+        }
+        assert_eq!(level("dB(mW)"), level("dBm"));
+        for column in [
+            "I (dBµA)",
+            "I (dB(µA))",
+            "E (dB(µV/m))",
+            "E dB(µV)/m",
+            "x (dBV)",
+            "V (mV)",
+            "U / µV",
+        ] {
+            let t = format!("f (Hz);{column}\n1;0\n2;1\n");
+            assert!(read_measurement(&t, None).is_err(), "{column}");
+        }
+        // Settings of the receiver are no unit of the column.
+        let t = "Attenuation 10 dB\nFeedback on\nRef 107 dBuV\nf (Hz);Peak\n1;0\n2;1\n";
+        assert_eq!(read(t).curves[0].level[0], 0.0);
+        let t = "Ref 0 dBm\nf (Hz);Peak / dBuV\tx\n1;0\n2;1\n";
+        assert_eq!(read(t).curves[0].level[0], 0.0);
+    }
+
+    /// The bandwidth of the receiver is not the unit of the frequency column.
+    #[test]
+    fn frequency_unit_of_the_column_only() {
+        let t =
+            "RBW;9 kHz\nStart frequency 150 kHz\nFrequency;Level (dBuV)\n150000;60\n200000;55\n";
+        let e = read_measurement(t, None).unwrap_err();
+        assert!(e.contains("choose it"), "{e}");
+        assert_eq!(
+            read_measurement(t, Some(1.0)).unwrap().curves[0].f[0],
+            150e3
+        );
+        let t = "Unit of the frequency: MHz\nFrequency;Level (dBuV)\n0.15;60\n0.2;55\n";
+        assert_eq!(read(t).curves[0].f[0], 150e3);
     }
 
     #[test]

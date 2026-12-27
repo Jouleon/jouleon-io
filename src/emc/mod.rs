@@ -36,7 +36,7 @@ pub const WORST_LINES: usize = 10;
 const F_NEIGHBOUR: f64 = 20e3;
 
 /// Change between two periods in dB above which [`EmissionNote::NotSettled`] is given.
-const SETTLED: f64 = 1.0;
+const SETTLED: f64 = 0.5;
 
 /// Relative tolerance of the integration with real edges.
 const REAL_REL_TOL: f64 = 1e-4;
@@ -170,7 +170,8 @@ pub struct LimitResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EmissionNote {
-    /// Ideal switches: no edge duration and no ringing. Too high at high frequencies.
+    /// Ideal switches: no edge duration, no ringing, no ESL. From some MHz on the levels can be far
+    /// too high or far too low.
     IdealEdges,
     /// No switch, diode, MOSFET or IGBT has a capacitance to the heat sink. It is usually the
     /// main path of the common mode.
@@ -198,7 +199,7 @@ pub enum EmissionNote {
         parts: Vec<String>,
     },
     /// Neighbouring spectral lines are close to the bandwidth of a receiver (9 kHz): its reading
-    /// may be up to 1 dB higher.
+    /// may be about 1 dB higher for lines of equal level, more next to a stronger line.
     NeighbourLines {
         /// Fundamental frequency in Hz.
         f_0: f64,
@@ -224,8 +225,9 @@ impl std::fmt::Display for EmissionNote {
         match self {
             Self::IdealEdges => write!(
                 f,
-                "ideal switches: no edge duration and no ringing; the levels are too high at high \
-                 frequencies"
+                "ideal switches: no edge duration, no ringing, and series inductances (ESL) do not \
+                 act; from some MHz on the levels can be far too high or far too low, and the \
+                 differential mode is usually too low: use real edges there"
             ),
             Self::NoCaseCapacitance => write!(
                 f,
@@ -244,7 +246,8 @@ impl std::fmt::Display for EmissionNote {
             ),
             Self::SeriesInductanceIgnored { parts } => write!(
                 f,
-                "the series inductance (ESL) of {} acts with real edges only",
+                "the series inductance (ESL) of {} acts with real edges only: the differential mode \
+                 is too low at high frequencies",
                 parts.join(", ")
             ),
             Self::NoLoopInductance => write!(
@@ -260,7 +263,7 @@ impl std::fmt::Display for EmissionNote {
             Self::NeighbourLines { f_0 } => write!(
                 f,
                 "the spectral lines are only {f_0:.0} Hz apart, close to the receiver bandwidth of \
-                 9 kHz: a receiver may read up to 1 dB more"
+                 9 kHz: a receiver may read about 1 dB more, next to a stronger line even more"
             ),
             Self::OtherNetwork { limit, l } => write!(
                 f,
@@ -341,7 +344,8 @@ fn network(schematic: &Schematic) -> Result<(usize, &Symbol), CircuitRunError> {
 ///   nodes `C1.r`, `C1.l`;
 /// - the winding capacitance of an inductor `L1` is the capacitor `L1.c_par` across it;
 /// - the capacitance of a switch, diode, MOSFET or IGBT `Q1` to the heat sink is the capacitor
-///   `Q1.c_case` from its cooled terminal to the reference of the artificial network.
+///   `Q1.c_case` from its cooled terminal to the reference of the artificial network. With real
+///   edges it sits outside the stray and package inductance of the drain lead, not at the chip.
 ///
 /// Errors: [`CircuitRunError::Schematic`] for an invalid schematic,
 /// [`CircuitRunError::Settings`] for none or several artificial networks or a name that is taken.
@@ -443,7 +447,12 @@ pub fn emission_circuit(schematic: &Schematic) -> Result<EmissionCircuit, Circui
 
 /// SPICE netlist of the circuit of the EMC analysis with the series inductances as inductors.
 /// The disturbance voltage of line k is the voltage of the node `<lisn>.<k>.m` against the
-/// reference. A dead time becomes a later and shorter pulse of the gate.
+/// reference. A drawn dead time becomes a later and shorter pulse of the gate; the extra delay
+/// [`EmissionEdges::t_dead`] and the real devices are not part of it.
+///
+/// The switches in it are ideal. Replace them by device models before a comparison above some MHz:
+/// an ideal switch that interrupts the current of a series inductance gives voltage peaks that
+/// depend on the time step.
 ///
 /// Errors: those of [`emission_circuit`] and [`write_spice`].
 pub fn emission_netlist(schematic: &Schematic) -> Result<String, CircuitRunError> {
@@ -460,8 +469,14 @@ pub fn emission_netlist(schematic: &Schematic) -> Result<String, CircuitRunError
             let dead = g.t_dead * g.f_sw;
             g.t_dead = 0.0;
             if g.complementary {
-                // Off during the pulse of the other switch and the dead time after it.
+                // Off during the pulse of the other switch and the dead time after it. Written as
+                // the pulse of its own on-time, which does not wrap when the off-time does.
                 g.duty += dead;
+                if g.phase + g.duty > 1.0 {
+                    g.phase += g.duty - 1.0;
+                    g.duty = 1.0 - g.duty;
+                    g.complementary = false;
+                }
             } else {
                 g.phase += dead;
                 g.duty -= dead;

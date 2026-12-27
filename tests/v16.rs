@@ -333,6 +333,33 @@ fn spice_netlist() {
     assert!(text.contains("2e-8"), "{text}");
 }
 
+/// The second leg of a full bridge: shifted by half a period, the off-time of the lower switch
+/// goes past the end of the period. Q2 is on from 0.2 to 5 µs (off from 5 to 10.2 µs).
+#[test]
+fn spice_netlist_of_a_shifted_leg() {
+    let mut p = project();
+    for s in &mut schematic(&mut p).symbols {
+        if let SymbolData::Mosfet { gate, .. } = &mut s.data {
+            gate.phase = 0.5;
+        }
+    }
+    let text = emission_netlist(schematic(&mut p)).unwrap();
+    for (q, start) in [("Q1", 5.2e-6), ("Q2", 0.2e-6)] {
+        let card = text.lines().find(|l| l.starts_with(&format!("VG_{q} ")));
+        let inside = card.unwrap().split(['(', ')']).nth(1).unwrap();
+        let x: Vec<f64> = inside
+            .split_whitespace()
+            .map(|v| v.parse().unwrap())
+            .collect();
+        for (a, b) in [x[0], x[1], x[2], x[5]]
+            .iter()
+            .zip([0.0, 1.0, start, 4.8e-6])
+        {
+            assert!((a - b).abs() < 1e-15 + 1e-9 * b, "{q}: {x:?}");
+        }
+    }
+}
+
 /// Taking the network out of the drawing and putting it in again gives the same circuit, up to the
 /// place of the ground: the levels are the same. Here the ground of the drawing is the negative
 /// rail and the reference is a net of its own.
