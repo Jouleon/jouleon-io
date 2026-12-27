@@ -4,6 +4,13 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.1.1] - 2026-12-27
+
+### Changed
+
+- Pin jouleon-core 3.7.0 (memory limit for circuit transients), jouleon-library 3.4.2 and
+  jouleon-fem2d 3.0.8, so that every repository above links one jouleon-core. No code change.
+
 ## [5.1.0] - 2026-12-26
 
 ### Added
