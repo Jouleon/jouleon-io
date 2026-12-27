@@ -39,7 +39,7 @@ use crate::passives::{add_passives, check_inductor, CapacitorResult};
 use crate::{
     AcFactor, CoreMaterial, Fem2dWindingModel, Inductor, IoError, JunctionCase, PartKind, PartRef,
     Project, ProjectDocument, ProjectFile, Simulation, SimulationMode, Study, ThermalReference,
-    ThermalSetup,
+    ThermalSetup, Winding,
 };
 
 pub(crate) mod boost;
@@ -634,7 +634,20 @@ pub fn inductor_params(inductor: &Inductor) -> Result<InductorParams, IoError> {
         .as_ref()
         .and_then(|d| d.steinmetz_t)
         .or(material_t);
-    let ac_factor = match &inductor.winding.ac_factor {
+    Ok(InductorParams {
+        core,
+        v_e: inductor.v_e,
+        a_e: inductor.a_e,
+        turns: inductor.turns,
+        winding: winding_resistance(&inductor.winding)?,
+        steinmetz_t,
+    })
+}
+
+/// The winding of a project as the core's `WindingResistance`: α_T default
+/// `jouleon_core::losses::COPPER_TC`, F_R(f) as in [`inductor_params`].
+pub(crate) fn winding_resistance(winding: &Winding) -> Result<WindingResistance, IoError> {
+    let ac_factor = match &winding.ac_factor {
         AcFactor::None => AcResistanceFactor::None,
         AcFactor::Table(t) => AcResistanceFactor::Table(t.clone()),
         AcFactor::Dowell(d) => AcResistanceFactor::Dowell(*d),
@@ -665,17 +678,10 @@ pub fn inductor_params(inductor: &Inductor) -> Result<InductorParams, IoError> {
             })
         }
     };
-    Ok(InductorParams {
-        core,
-        v_e: inductor.v_e,
-        a_e: inductor.a_e,
-        turns: inductor.turns,
-        winding: WindingResistance {
-            r_dc_20: inductor.winding.r_dc_20,
-            alpha_t: inductor.winding.alpha_t.unwrap_or(COPPER_TC),
-            ac_factor,
-        },
-        steinmetz_t,
+    Ok(WindingResistance {
+        r_dc_20: winding.r_dc_20,
+        alpha_t: winding.alpha_t.unwrap_or(COPPER_TC),
+        ac_factor,
     })
 }
 

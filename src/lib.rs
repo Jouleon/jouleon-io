@@ -5,7 +5,7 @@
 //! older versions are migrated on load, newer ones are rejected with a clear error.
 //!
 //! The schema of the 1.x format (version 7) is specified in `docs/project-format.md`; the
-//! current version ([`FORMAT_VERSION`] = 16) adds optional sections (8), the own-circuit
+//! current version ([`FORMAT_VERSION`] = 17) adds optional sections (8), the own-circuit
 //! study (9, [`Study::Circuit`], run by [`simulate_schematic`]), library parts in the
 //! schematic (10), the v2.3.0 converter templates with a stored schematic on every
 //! template study (11, [`registry`]) and the transformer, core-material and lifetime keys
@@ -13,7 +13,8 @@
 //! controller script of an own circuit (14, [`CircuitController`]), the inductor of every
 //! topology with a plain filter inductor and the capacitor ESR (15, [`Study::inductor`],
 //! [`Simulation::esr`]) and the artificial network, parasitics and settings of the EMC analysis
-//! (16, [`emc`]); the migration history is in `SCHEMA.md`. This crate only stores data: it holds no
+//! (16, [`emc`]), the common-mode choke, the losses of passive parts and the EMC filter (17); the
+//! migration history is in `SCHEMA.md`. This crate only stores data: it holds no
 //! physics and checks only structure (finite numbers, unique and resolvable ids), never
 //! physical validity, which `jouleon-core` checks when it calculates.
 //!
@@ -75,6 +76,7 @@ mod mission;
 mod optimizer;
 pub mod parallel;
 mod params;
+mod passive_loss;
 mod passives;
 pub mod plecs;
 mod recognise;
@@ -144,6 +146,7 @@ pub use optimizer::{
     OptimizerSettings, ProjectOptimization, DEFAULT_MAX_EVALUATIONS, DEFAULT_X_TOL,
 };
 pub use params::{set_parameter, with_parameter, ProjectParameter};
+pub use passive_loss::{PassiveData, PassiveLoss, PassivePart};
 pub use passives::{study_capacitor_current, study_inductor_waveform, CapacitorResult};
 pub use recognise::{
     recognise_templates, template_project, Assumed, SymbolParameter, TemplateHint,
@@ -176,7 +179,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Current project format version, written by [`ProjectFile::to_json`] and [`Project::to_json`].
-pub const FORMAT_VERSION: u32 = 16;
+pub const FORMAT_VERSION: u32 = 17;
 
 /// Oldest project format version that [`Project::from_json`] can still open (and migrate).
 pub const OLDEST_SUPPORTED_VERSION: u32 = 1;
@@ -204,7 +207,7 @@ pub fn check_file_size(bytes: u64) -> Result<(), IoError> {
     }
 }
 
-/// A Jouleon project (format version 16): parts, thermal setup, study, simulation settings and
+/// A Jouleon project (format version 17): parts, thermal setup, study, simulation settings and
 /// the optional load profile and optimizer settings.
 ///
 /// The format version is not a field: it is written by [`Project::to_json`] and checked by
@@ -912,6 +915,51 @@ pub(crate) fn write_json(
     })?)
 }
 
+/// The first version-17 feature the project uses, for messages; `None` if it uses none.
+fn v17_feature(p: &Project) -> Option<&'static str> {
+    let schematic = match &p.study {
+        Study::Circuit {
+            schematic,
+            analysis,
+            ..
+        } => {
+            if !analysis.passives.is_empty() {
+                return Some("study.analysis.passives");
+            }
+            let edges = analysis.emc.as_ref().and_then(|e| e.edges.as_ref());
+            if let Some(e) = edges {
+                if e.igbt.is_some() || !e.igbts.is_empty() || e.r_th.is_some() || e.device.is_none()
+                {
+                    return Some("study.analysis.emc.edges with IGBTs or r_th");
+                }
+            }
+            if analysis.emc.as_ref().is_some_and(|e| e.filter.is_some()) {
+                return Some("study.analysis.emc.filter");
+            }
+            schematic
+        }
+        s => s.template_schematic()?,
+    };
+    let is_choke = |s: &schematic::Symbol| matches!(s.data, schematic::SymbolData::CmChoke(_));
+    if schematic.symbols.iter().any(is_choke) {
+        Some("schematic symbol \"cm_choke\"")
+    } else if schematic
+        .symbols
+        .iter()
+        .any(|s| s.parasitics.c_winding.is_some())
+    {
+        Some("schematic symbol parasitic \"c_winding\"")
+    } else if schematic
+        .symbols
+        .iter()
+        .any(|s| s.parasitics.r_par.is_some())
+    {
+        Some("schematic symbol parasitic \"r_par\"")
+    } else {
+        None
+    }
+}
+
 /// The first version-16 feature the project uses, for messages; `None` if it uses none.
 fn v16_feature(p: &Project) -> Option<&'static str> {
     let schematic = match &p.study {
@@ -1151,9 +1199,20 @@ pub(crate) fn read_document(s: &str) -> Result<(Project, Library), IoError> {
         // and `simulation.esr` (migration v14 → v15: nothing but the version).
         // Version 16 adds the schematic symbol `lisn`, the `parasitics` of a symbol and
         // `study.analysis.emc` of an own circuit (migration v15 → v16: nothing but the version).
-        9..=16 => serde_json::from_value::<Project>(value)?,
+        // Version 17 adds the schematic symbol `cm_choke`, the parasitics `c_winding` and `r_par`,
+        // `study.analysis.passives` and further keys of `study.analysis.emc` (migration v16 → v17:
+        // nothing but the version).
+        9..=17 => serde_json::from_value::<Project>(value)?,
         v => return Err(IoError::UnsupportedVersion(v)),
     };
+    if version < 17 {
+        if let Some(what) = v17_feature(&project) {
+            return Err(IoError::Invalid(format!(
+                "format version {version} has no {what} (added in version 17); set \
+                 format_version to 17 to keep it"
+            )));
+        }
+    }
     if version < 16 {
         if let Some(what) = v16_feature(&project) {
             return Err(IoError::Invalid(format!(
@@ -1603,7 +1662,7 @@ mod tests {
     fn round_trip_is_lossless() {
         let p = full_project();
         let s = p.to_json().unwrap();
-        assert!(s.trim_start().starts_with("{\n  \"format_version\": 16,"));
+        assert!(s.trim_start().starts_with("{\n  \"format_version\": 17,"));
         let q = Project::from_json(&s).unwrap();
         assert_eq!(q, p);
         // Writing again gives the identical text.
@@ -1638,9 +1697,9 @@ mod tests {
 
     #[test]
     fn newer_version_is_rejected_with_clear_message() {
-        let s = edit(|v| v["format_version"] = 17.into());
+        let s = edit(|v| v["format_version"] = 18.into());
         let e = Project::from_json(&s).unwrap_err();
-        assert!(matches!(e, IoError::UnsupportedVersion(17)));
+        assert!(matches!(e, IoError::UnsupportedVersion(18)));
         assert!(e.is_newer_version());
         assert!(e.to_string().contains("newer"), "{e}");
         assert!(e.to_string().contains("update Jouleon"), "{e}");

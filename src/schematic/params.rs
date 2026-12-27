@@ -42,7 +42,7 @@ fn gate_keys(g: &Pwm) -> Vec<&'static str> {
 /// `w{k}_l_leak` (H), `w{k}_i0` (A) (no core keys). A VCVS has `gain` (V/V), a VCCS `gm`
 /// (S), an operational amplifier with a single-pole model `a_ol` (V/V), `gbw` (Hz) and
 /// `r_out` (Ω), an artificial network `l` (H), `c_supply` and `c_couple` (F), `r_measure`
-/// and `r_bleed` (Ω). The ideal operational amplifier, ground, net label, probe and piecewise-linear sources have
+/// and `r_bleed` (Ω), a common-mode choke `l_m`, `l_leak` (H) and `r` (Ω). The ideal operational amplifier, ground, net label, probe and piecewise-linear sources have
 /// none.
 pub fn symbol_parameters(symbol: &Symbol) -> Vec<&'static str> {
     let part = symbol.part.is_some();
@@ -103,6 +103,7 @@ pub fn symbol_parameters(symbol: &Symbol) -> Vec<&'static str> {
         SymbolData::Vcvs { .. } => vec!["gain"],
         SymbolData::Vccs { .. } => vec!["gm"],
         SymbolData::OpAmp { model: Some(_) } => vec!["a_ol", "gbw", "r_out"],
+        SymbolData::CmChoke(_) => vec!["l_m", "l_leak", "r"],
         SymbolData::Lisn(_) => vec!["l", "c_supply", "c_couple", "r_measure", "r_bleed"],
         SymbolData::OpAmp { model: None }
         | SymbolData::Ground
@@ -221,6 +222,12 @@ fn field<'a>(data: &'a mut SymbolData, key: &str) -> Option<&'a mut f64> {
             "r_out" => Some(&mut m.r_out),
             _ => None,
         },
+        SymbolData::CmChoke(d) => match key {
+            "l_m" => Some(&mut d.l_m),
+            "l_leak" => Some(&mut d.l_leak),
+            "r" => Some(&mut d.r),
+            _ => None,
+        },
         SymbolData::Lisn(an) => match key {
             "l" => Some(&mut an.l),
             "c_supply" => Some(&mut an.c_supply),
@@ -268,7 +275,7 @@ pub fn symbol_parameter_unit(symbol: &Symbol, key: &str) -> &'static str {
             "Ω"
         }
         "c" | "c_supply" | "c_couple" => "F",
-        "l" | "l_m" => "H",
+        "l" | "l_m" | "l_leak" => "H",
         "v0" | "v_f0" | "v_ce0" | "body_v_f0" | "diode_v_f0" => "V",
         "i0" => "A",
         "f_sw" | "sine_f_m" | "gbw" => "Hz",
@@ -307,14 +314,17 @@ pub fn set_symbol_parameter(symbol: &mut Symbol, key: &str, value: f64) -> Resul
 }
 
 /// Keys of the parasitics ([`super::Parasitics`]) that a symbol of this kind can have: `esr`,
-/// `esl` of a capacitor, `c_par` of an inductor, `c_case` of a switch, diode, MOSFET or IGBT.
+/// `esl` of a capacitor, `c_par` of an inductor or common-mode choke, `r_par` of an inductor, `c_winding` of a transformer,
+/// `c_case` of a switch, diode, MOSFET or IGBT.
 ///
 /// They are kept apart from [`symbol_parameters`], because they do not act in the loss
 /// calculation: a sweep over one would show no effect.
 pub fn parasitic_parameters(kind: SymbolKind) -> &'static [&'static str] {
     match kind {
         SymbolKind::Capacitor => &["esr", "esl"],
-        SymbolKind::Inductor => &["c_par"],
+        SymbolKind::Inductor => &["c_par", "r_par"],
+        SymbolKind::CmChoke => &["c_par"],
+        SymbolKind::Transformer => &["c_winding"],
         SymbolKind::Switch | SymbolKind::Diode | SymbolKind::Mosfet | SymbolKind::Igbt => {
             &["c_case"]
         }
@@ -325,7 +335,7 @@ pub fn parasitic_parameters(kind: SymbolKind) -> &'static [&'static str] {
 /// SI unit symbol of the parasitic `key`.
 pub fn parasitic_parameter_unit(key: &str) -> &'static str {
     match key {
-        "esr" => "Ω",
+        "esr" | "r_par" => "Ω",
         "esl" => "H",
         _ => "F",
     }
@@ -342,6 +352,8 @@ pub fn parasitic_parameter(symbol: &Symbol, key: &str) -> Option<f64> {
         "esr" => p.esr,
         "esl" => p.esl,
         "c_par" => p.c_par,
+        "r_par" => p.r_par,
+        "c_winding" => p.c_winding,
         _ => p.c_case,
     }
 }
@@ -365,6 +377,8 @@ pub fn set_parasitic_parameter(symbol: &mut Symbol, key: &str, value: f64) -> Re
         "esr" => &mut p.esr,
         "esl" => &mut p.esl,
         "c_par" => &mut p.c_par,
+        "r_par" => &mut p.r_par,
+        "c_winding" => &mut p.c_winding,
         _ => &mut p.c_case,
     };
     *field = (value > 0.0).then_some(value);
@@ -447,6 +461,13 @@ mod tests {
                 ],
                 core: None,
             },
+            SymbolData::CmChoke(crate::schematic::ChokeData {
+                l_m: 1e-3,
+                l_leak: 5e-6,
+                r: 0.01,
+                permeability: vec![],
+                core: None,
+            }),
             SymbolData::Vcvs { gain: 10.0 },
             SymbolData::Vccs { gm: 1e-3 },
             SymbolData::OpAmp {

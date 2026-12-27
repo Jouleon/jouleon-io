@@ -337,6 +337,10 @@ impl Net {
                     n.els.push(el(Class::Other, p(0), p(2), true));
                     n.els.push(el(Class::Other, p(1), p(3), true));
                 }
+                SymbolData::CmChoke(_) => {
+                    n.els.push(el(Class::Other, p(0), p(1), true));
+                    n.els.push(el(Class::Other, p(2), p(3), true));
+                }
                 SymbolData::Ground => {
                     n.named.insert(p(0));
                     n.ground.insert(p(0));

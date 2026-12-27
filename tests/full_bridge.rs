@@ -78,6 +78,7 @@ fn stored_schematic_gives_the_template_mode3_losses() {
                 dc_start: false,
                 controller: None,
                 emc: None,
+                passives: Vec::new(),
             },
             junction_temperature: Some(T_J),
         },

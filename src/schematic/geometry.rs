@@ -43,6 +43,9 @@ pub enum SymbolKind {
     /// Artificial network (LISN) in both supply lines (`jouleon_core::emc::ArtificialNetwork`):
     /// pins `supply_1`, `supply_2`, `out_1`, `out_2`, `pe`.
     Lisn,
+    /// Common-mode choke: two windings with the pins `a1`, `b1` (line 1) and `a2`, `b2` (line 2),
+    /// dots at `a1` and `a2`.
+    CmChoke,
     /// Ground: its pin is node 0.
     Ground,
     /// Net label: every pin on a net label with the same name is one net.
@@ -53,7 +56,7 @@ pub enum SymbolKind {
 
 impl SymbolKind {
     /// Every symbol kind, in the order of this enum.
-    pub const ALL: [SymbolKind; 17] = [
+    pub const ALL: [SymbolKind; 18] = [
         SymbolKind::Resistor,
         SymbolKind::Capacitor,
         SymbolKind::Inductor,
@@ -68,6 +71,7 @@ impl SymbolKind {
         SymbolKind::Vccs,
         SymbolKind::OpAmp,
         SymbolKind::Lisn,
+        SymbolKind::CmChoke,
         SymbolKind::Ground,
         SymbolKind::NetLabel,
         SymbolKind::Probe,
@@ -173,6 +177,13 @@ const LISN: [PinDef; 5] = [
     pin("out_2", 3, 2),
     pin("pe", 0, 4),
 ];
+/// Common-mode choke: line 1 on top, line 2 below, dots on the left.
+const CM_CHOKE: [PinDef; 4] = [
+    pin("a1", -2, -2),
+    pin("b1", 2, -2),
+    pin("a2", -2, 2),
+    pin("b2", 2, 2),
+];
 const GROUND: [PinDef; 1] = [pin("gnd", 0, 0)];
 const NET_LABEL: [PinDef; 1] = [pin("net", 0, 0)];
 const PROBE: [PinDef; 1] = [pin("p", 0, 0)];
@@ -204,6 +215,9 @@ const PROBE: [PinDef; 1] = [pin("p", 0, 0)];
 /// The artificial network has five pins: `supply_1` (−3, −2), `supply_2` (−3, 2), `out_1` (3, −2),
 /// `out_2` (3, 2), `pe` (0, 4).
 ///
+/// The common-mode choke has the pins `a1` (−2, −2), `b1` (2, −2), `a2` (−2, 2), `b2` (2, 2): line
+/// k runs from the dotted end `a_k` to `b_k`.
+///
 /// Ground (`gnd`), net label (`net`) and probe (`p`) have one pin at (0, 0). The gate of a
 /// switch, MOSFET or IGBT is a PWM parameter, not a pin.
 ///
@@ -232,6 +246,7 @@ pub fn pin_offsets(kind: SymbolKind) -> &'static [PinDef] {
         SymbolKind::Vccs => &VCCS,
         SymbolKind::OpAmp => &OP_AMP,
         SymbolKind::Lisn => &LISN,
+        SymbolKind::CmChoke => &CM_CHOKE,
         SymbolKind::Ground => &GROUND,
         SymbolKind::NetLabel => &NET_LABEL,
         SymbolKind::Probe => &PROBE,

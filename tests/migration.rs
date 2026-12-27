@@ -136,7 +136,7 @@ fn stored_v2_file_opens_and_writes_back_identically() {
     // text with the version number replaced and that section appended (stable, canonical
     // output).
     let v5_text = V2_SHARED
-        .replacen("\"format_version\": 2,", "\"format_version\": 16,", 1)
+        .replacen("\"format_version\": 2,", "\"format_version\": 17,", 1)
         .trim_end()
         .strip_suffix("\n}")
         .unwrap()
@@ -147,10 +147,10 @@ fn stored_v2_file_opens_and_writes_back_identically() {
 
 #[test]
 fn stored_v1_file_migrates_through_v2_to_the_current_version() {
-    assert_eq!(FORMAT_VERSION, 16);
+    assert_eq!(FORMAT_VERSION, 17);
     let p = Project::from_json(V1_BUCK).unwrap();
     let s = p.to_json().unwrap();
-    assert!(s.starts_with("{\n  \"format_version\": 16,"));
+    assert!(s.starts_with("{\n  \"format_version\": 17,"));
     assert_eq!(p.simulation, jouleon_io::Simulation::default());
     let f = jouleon_io::ProjectFile::from_json(V1_BUCK).unwrap();
     assert_eq!(f.simulation, jouleon_io::Simulation::default());

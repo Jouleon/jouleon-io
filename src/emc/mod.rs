@@ -10,23 +10,40 @@
 //! This module maps data; the calculation is in `jouleon-core`. The result carries [`EmissionNote`]s
 //! about what it does not contain. It never says that a limit is met: that is for a measurement.
 
+mod assistant;
+mod chain;
+mod filter;
 mod insert;
 mod measurement;
+mod tradeoff;
 
-use jouleon_core::circuit::detailed::GateDrive;
+use jouleon_core::circuit::detailed::{GateDrive, WindowIgbt};
 use jouleon_core::circuit::{Circuit, Control, Element, ElementKind, Progress, Waveform};
 use jouleon_core::emc::{
-    conducted_emission, Disturbance, EdgeModel, EmissionOptions, Margin, MeasuringPorts, RealEdges,
-    StrayInductance,
+    conducted_emission_with, Disturbance, EdgeModel, EmissionDetail, EmissionExtras,
+    EmissionOptions, Margin, MeasuringPorts, RealEdges, StrayInductance,
 };
-use jouleon_library::{find_emission_limit, DetailedMosfet, EmissionLimit};
+use jouleon_core::losses::periodic_current_spectrum;
+use jouleon_library::{find_emission_limit, DetailedIgbt, DetailedMosfet, EmissionLimit};
 use serde::{Deserialize, Serialize};
 
+pub use assistant::{
+    propose_filter, propose_project_filter, AssistantSettings, FilterProposal, NeededAttenuation,
+    YLimit,
+};
+pub use filter::{analyse_filter, FilterAnalysis, FilterSettings, STABILITY_RESERVE};
 pub use insert::insert_network;
 pub use measurement::{limit_from_csv, read_measurement, MeasuredCurve, Measurement};
+pub use tradeoff::{
+    apply_trade_off, trade_off, trade_off_project, TradeOffPoint, TradeOffResult, TradeOffSettings,
+    MAX_TRADE_OFF_POINTS,
+};
 
 use crate::circuit::CircuitRunError;
 use crate::detail::{window_devices, DeviceChoice};
+use crate::passive_loss::{
+    needed_currents, passive_losses, PassiveLoss, PassivePart, PeriodCurrents,
+};
 use crate::schematic::{lisn_line, write_spice, Schematic, Symbol, SymbolData, SymbolKind};
 
 /// Number of spectral lines with the smallest margins in a [`LimitResult`].
@@ -40,6 +57,15 @@ const SETTLED: f64 = 0.5;
 
 /// Relative tolerance of the integration with real edges.
 const REAL_REL_TOL: f64 = 1e-4;
+
+/// Change of the junction temperatures in K at which their search ends.
+const T_J_TOL: f64 = 0.5;
+
+/// Most calculations of one analysis for the junction temperatures (count).
+const T_J_ROUNDS: usize = 6;
+
+/// Junction temperature in °C at which the search stops: no model holds there.
+const T_J_LIMIT: f64 = 300.0;
 
 fn default_t_j() -> f64 {
     25.0
@@ -62,13 +88,36 @@ pub struct EmissionEdges {
     /// Stray inductance in the drain lead of every MOSFET in H (≥ 0).
     #[serde(default)]
     pub l_stray: f64,
-    /// Gate drive of every MOSFET.
+    /// Gate drive of every MOSFET and IGBT.
     pub drive: GateDrive,
-    /// Datasheet values of every MOSFET that `devices` does not name.
-    pub device: DetailedMosfet,
+    /// Datasheet values of every MOSFET that `devices` does not name; needed if there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<DetailedMosfet>,
     /// MOSFETs with values of their own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<DeviceChoice>,
+    /// Datasheet values of every IGBT that `igbts` does not name; needed if there is one (since
+    /// format version 17). A drawn antiparallel diode is replaced by that of the record;
+    /// without a drawn one the device has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub igbt: Option<DetailedIgbt>,
+    /// IGBTs with values of their own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub igbts: Vec<IgbtChoice>,
+    /// Thermal resistance from the junction of each device to the ambient in K/W (finite, ≥ 0),
+    /// since format version 17. With it the junction temperature of every device follows from its
+    /// loss, and `t_j` is only where the search starts. `None`: `t_j` holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r_th: Option<f64>,
+}
+
+/// Real device of one IGBT.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IgbtChoice {
+    /// Name of the IGBT in the circuit.
+    pub element: String,
+    /// Its datasheet values.
+    pub device: DetailedIgbt,
 }
 
 /// Settings of the EMC analysis (`study.analysis.emc`, since project format version 16).
@@ -86,6 +135,9 @@ pub struct EmcSettings {
     /// Periods calculated before the evaluated one (count, 1 to [`Self::MAX_SETTLE_PERIODS`]).
     #[serde(default = "default_settle")]
     pub settle_periods: usize,
+    /// The filter to evaluate, since format version 17; `None`: no filter was marked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<FilterSettings>,
 }
 
 impl Default for EmcSettings {
@@ -96,6 +148,7 @@ impl Default for EmcSettings {
             own_limits: Vec::new(),
             edges: None,
             settle_periods: default_settle(),
+            filter: None,
         }
     }
 }
@@ -119,7 +172,8 @@ impl EmcSettings {
             l.validate().map_err(|e| format!("emc.own_limits: {e}"))?;
         }
         if let Some(e) = &self.edges {
-            for (name, x) in [("t_dead", e.t_dead), ("l_stray", e.l_stray)] {
+            let r_th = e.r_th.unwrap_or(0.0);
+            for (name, x) in [("t_dead", e.t_dead), ("l_stray", e.l_stray), ("r_th", r_th)] {
                 if !(x.is_finite() && x >= 0.0) {
                     return Err(format!("emc.edges.{name} = {x} must be finite and >= 0"));
                 }
@@ -127,6 +181,9 @@ impl EmcSettings {
             if !e.t_j.is_finite() {
                 return Err(format!("emc.edges.t_j = {} °C must be finite", e.t_j));
             }
+        }
+        if let Some(f) = &self.filter {
+            f.validate()?;
         }
         Ok(())
     }
@@ -180,6 +237,32 @@ pub enum EmissionNote {
     NoWindingCapacitance {
         /// Names of the parts.
         parts: Vec<String>,
+    },
+    /// Transformers without a capacitance between the windings. It is usually the main path of the
+    /// common mode of an isolated converter.
+    NoInterwindingCapacitance {
+        /// Names of the parts.
+        parts: Vec<String>,
+    },
+    /// Common-mode chokes with a permeability that does not fall with the frequency: a filter looks
+    /// better than it is.
+    ConstantPermeability {
+        /// Names of the parts.
+        parts: Vec<String>,
+    },
+    /// Flux density above the saturation of the core: the inductance is lower than calculated.
+    Saturation {
+        /// Name of the part.
+        part: String,
+        /// Largest flux density in T.
+        b_max: f64,
+        /// Saturation flux density in T.
+        b_sat: f64,
+    },
+    /// The junction temperatures did not settle: the values belong to the last calculation.
+    TemperatureNotSettled {
+        /// Last change in K.
+        change: f64,
     },
     /// Capacitors without a series inductance: a filter looks better than it is.
     NoSeriesInductance {
@@ -238,6 +321,27 @@ impl std::fmt::Display for EmissionNote {
                 f,
                 "without winding capacitance: {}; the real level at high frequencies is higher",
                 parts.join(", ")
+            ),
+            Self::NoInterwindingCapacitance { parts } => write!(
+                f,
+                "without a capacitance between the windings: {}; it is usually the main path of the \
+                 common mode of an isolated converter: the common mode is too low",
+                parts.join(", ")
+            ),
+            Self::ConstantPermeability { parts } => write!(
+                f,
+                "without a permeability over the frequency: {}; the real choke has less inductance \
+                 at high frequencies",
+                parts.join(", ")
+            ),
+            Self::Saturation { part, b_max, b_sat } => write!(
+                f,
+                "{part}: the flux density of {b_max:.2} T is above the saturation of {b_sat:.2} T; \
+                 the choke has less inductance than calculated"
+            ),
+            Self::TemperatureNotSettled { change } => write!(
+                f,
+                "the junction temperatures still changed by {change:.1} K in the last calculation"
             ),
             Self::NoSeriesInductance { parts } => write!(
                 f,
@@ -299,6 +403,69 @@ pub struct EmissionAnalysis {
     pub repeat_change: f64,
     /// Accepted time steps of the evaluated run (count).
     pub steps: usize,
+    /// Losses and junction temperatures of the devices with real edges; empty with ideal switches.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<EmissionDevice>,
+    /// Losses of the passive parts with data ([`crate::CircuitAnalysis::passives`]) and of every
+    /// common-mode choke.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passives: Vec<PassiveLoss>,
+    /// Voltage and power that the supply gives to the artificial network, for a DC supply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supply: Option<SupplyPower>,
+}
+
+impl EmissionAnalysis {
+    /// The smallest margin of all limits in dB; `None` if no limit covers a line of the spectrum.
+    pub fn smallest_margin(&self) -> Option<f64> {
+        let worst = |m: &LimitResult| m.worst.first().map(|w| w.margin);
+        self.margins.iter().filter_map(worst).min_by(f64::total_cmp)
+    }
+
+    /// Losses of all devices in W.
+    pub fn device_loss(&self) -> f64 {
+        self.devices.iter().map(|d| d.p).sum()
+    }
+}
+
+/// Loss of a device with real edges.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EmissionDevice {
+    /// Name of the device.
+    pub element: String,
+    /// Mean loss in W: conduction, switching and recovery together, with the antiparallel diode and
+    /// without the gate drive.
+    pub p: f64,
+    /// Junction temperature in °C of the calculation.
+    pub t_j: f64,
+}
+
+/// Mean operating point of the DC supply of the artificial network.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SupplyPower {
+    /// Voltage between the lines in V.
+    pub v: f64,
+    /// Power in W.
+    pub p: f64,
+}
+
+/// What the EMC analysis needs besides schematic and settings.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EmissionContext<'a> {
+    /// Data for the losses of passive parts.
+    pub passives: &'a [PassivePart],
+    /// Ambient temperature in °C.
+    pub t_ambient: f64,
+}
+
+impl Default for EmissionContext<'_> {
+    /// No passive parts, 25 °C.
+    fn default() -> Self {
+        Self {
+            passives: &[],
+            t_ambient: 25.0,
+        }
+    }
 }
 
 /// Circuit of the EMC analysis ([`emission_circuit`]).
@@ -343,6 +510,10 @@ fn network(schematic: &Schematic) -> Result<(usize, &Symbol), CircuitRunError> {
 /// - a capacitor `C1` with ESR or ESL becomes `C1`, `C1.esr`, `C1.esl` in series, with the inner
 ///   nodes `C1.r`, `C1.l`;
 /// - the winding capacitance of an inductor `L1` is the capacitor `L1.c_par` across it;
+/// - a common-mode choke `L1` gets its winding capacitance and the network of its permeability
+///   ([`jouleon_core::emc::CommonModeChoke::add_to`]);
+/// - the capacitance between winding 1 and winding k of a transformer `T1` is one capacitor of half
+///   the value between the dotted ends, `T1.c_w{k}a`, and one between the other ends, `T1.c_w{k}b`;
 /// - the capacitance of a switch, diode, MOSFET or IGBT `Q1` to the heat sink is the capacitor
 ///   `Q1.c_case` from its cooled terminal to the reference of the artificial network. With real
 ///   edges it sits outside the stray and package inductance of the drain lead, not at the chip.
@@ -426,6 +597,36 @@ pub fn emission_circuit(schematic: &Schematic) -> Result<EmissionCircuit, Circui
                 add(&mut c, suffix, nodes[i], nodes[i + 1], kind)?;
             }
         }
+        if let SymbolData::CmChoke(d) = &s.data {
+            let calc = CircuitRunError::Solver;
+            let choke = d.choke(p.c_par.unwrap_or(0.0));
+            let network = choke.network().map_err(calc)?;
+            let second = name("2");
+            c.elements.retain(|e| e.name != s.name && e.name != second);
+            let lines = [(pin(k, 0)?, pin(k, 1)?), (pin(k, 2)?, pin(k, 3)?)];
+            choke
+                .add_to(&mut c, &s.name, lines, &network)
+                .map_err(calc)?;
+            continue;
+        }
+        if let (Some(farad), SymbolData::Transformer { windings, .. }) = (p.c_winding, &s.data) {
+            for w in 1..windings.len() {
+                for (end, j) in [("a", 0), ("b", 1)] {
+                    let (from, to) = (pin(k, j)?, pin(k, 2 * w + j)?);
+                    if from != to {
+                        let half = ElementKind::Capacitor {
+                            c: 0.5 * farad,
+                            v0: 0.0,
+                        };
+                        add(&mut c, &format!("c_w{}{end}", w + 1), from, to, half)?;
+                    }
+                }
+            }
+        }
+        if let Some(r) = p.r_par {
+            let kind = ElementKind::Resistor { r };
+            add(&mut c, "r_par", pin(k, 0)?, pin(k, 1)?, kind)?;
+        }
         if let Some(farad) = p.c_par {
             let kind = ElementKind::Capacitor { c: farad, v0: 0.0 };
             add(&mut c, "c_par", pin(k, 0)?, pin(k, 1)?, kind)?;
@@ -486,21 +687,31 @@ pub fn emission_netlist(schematic: &Schematic) -> Result<String, CircuitRunError
     write_spice(&c, &schematic.title, None).map_err(CircuitRunError::Schematic)
 }
 
-/// Frequency in Hz with which all gates and sources of `c` repeat: their greatest common divisor.
+/// Frequency in Hz with which all gates and sources of `c` repeat, for the EMC analysis.
 fn fundamental(c: &Circuit) -> Result<f64, CircuitRunError> {
+    if let Some(e) = c
+        .elements
+        .iter()
+        .find(|e| e.gate().is_some_and(|g| g.sine.is_some()))
+    {
+        return Err(CircuitRunError::Solver(jouleon_core::Error::Unsupported(
+            format!(
+                "{}: the EMC analysis of a gate with sine PWM; its spectrum needs a model of the \
+                 measuring receiver",
+                e.name
+            ),
+        )));
+    }
+    common_frequency(c)
+}
+
+/// Frequency in Hz with which all gates and sources of `c` repeat: their greatest common divisor.
+pub(crate) fn common_frequency(c: &Circuit) -> Result<f64, CircuitRunError> {
     let mut all: Vec<f64> = Vec::new();
     for e in &c.elements {
         if let Some(g) = e.gate() {
-            if g.sine.is_some() {
-                return Err(CircuitRunError::Solver(jouleon_core::Error::Unsupported(
-                    format!(
-                        "{}: the EMC analysis of a gate with sine PWM; its spectrum needs a model \
-                         of the measuring receiver",
-                        e.name
-                    ),
-                )));
-            }
             all.push(g.f_sw);
+            all.extend(g.sine.as_ref().map(|s| s.f_m));
         }
         if let ElementKind::VoltageSource(w) | ElementKind::CurrentSource(w) = &e.kind {
             match w {
@@ -565,11 +776,27 @@ fn notes(schematic: &Schematic, edges: Option<&EmissionEdges>, f_0: f64) -> Vec<
     if !schematic.symbols.iter().any(has_case) {
         out.push(EmissionNote::NoCaseCapacitance);
     }
-    let parts = without(schematic, &[SymbolKind::Inductor], |s| {
-        s.parasitics.c_par.is_some()
-    });
+    let parts = without(
+        schematic,
+        &[SymbolKind::Inductor, SymbolKind::CmChoke],
+        |s| s.parasitics.c_par.is_some(),
+    );
     if !parts.is_empty() {
         out.push(EmissionNote::NoWindingCapacitance { parts });
+    }
+    let parts = without(schematic, &[SymbolKind::Transformer], |s| {
+        s.parasitics.c_winding.is_some()
+    });
+    if !parts.is_empty() {
+        out.push(EmissionNote::NoInterwindingCapacitance { parts });
+    }
+    let parts = without(
+        schematic,
+        &[SymbolKind::CmChoke],
+        |s| matches!(&s.data, SymbolData::CmChoke(d) if d.permeability.len() > 1),
+    );
+    if !parts.is_empty() {
+        out.push(EmissionNote::ConstantPermeability { parts });
     }
     let has_esl = |s: &Symbol| s.parasitics.esl.is_some();
     let parts = without(schematic, &[SymbolKind::Capacitor], has_esl);
@@ -589,6 +816,8 @@ fn notes(schematic: &Schematic, edges: Option<&EmissionEdges>, f_0: f64) -> Vec<
             }
             let parts = without(schematic, &cooled, |s| match &s.data {
                 SymbolData::Diode { .. } => false,
+                // Its diode comes from the record.
+                SymbolData::Igbt { .. } => true,
                 SymbolData::Mosfet {
                     synchronous_rectifier,
                     ..
@@ -611,6 +840,8 @@ fn notes(schematic: &Schematic, edges: Option<&EmissionEdges>, f_0: f64) -> Vec<
 ///
 /// The circuit is the drawn one with the parasitics ([`emission_circuit`]); library parts of a
 /// project keep the drawn on-state values. The period follows from the gates and sources.
+/// With [`EmissionEdges::r_th`] the calculation repeats until the junction temperatures fit the
+/// losses.
 ///
 /// Errors: those of [`emission_circuit`]; [`CircuitRunError::Settings`] for invalid settings, an
 /// unknown limit, or a circuit without a period; [`CircuitRunError::Solver`] with the errors of
@@ -618,6 +849,7 @@ fn notes(schematic: &Schematic, edges: Option<&EmissionEdges>, f_0: f64) -> Vec<
 pub fn analyse_emission(
     schematic: &Schematic,
     emc: &EmcSettings,
+    context: &EmissionContext,
     observer: &mut dyn FnMut(Progress) -> Control,
 ) -> Result<EmissionAnalysis, CircuitRunError> {
     emc.validate().map_err(settings)?;
@@ -625,7 +857,8 @@ pub fn analyse_emission(
     let e = emission_circuit(schematic)?;
     let f_0 = fundamental(&e.circuit)?;
     let mut notes = notes(schematic, emc.edges.as_ref(), f_0);
-    if let SymbolData::Lisn(an) = network(schematic)?.1.data {
+    let an = network(schematic)?.1;
+    if let SymbolData::Lisn(an) = &an.data {
         notes.extend(limits.iter().filter_map(|x| {
             let l = x.network_l.filter(|l| (l / an.l - 1.0).abs() > 0.01)?;
             Some(EmissionNote::OtherNetwork {
@@ -634,38 +867,225 @@ pub fn analyse_emission(
             })
         }));
     }
+    let mut extras = EmissionExtras::default();
+    extras.currents = needed_currents(schematic, context.passives)?;
+    let supply = supply_voltage(&e.circuit, &an.name);
+    // Behind the inductor of the network, so that the direct current is that of the supply.
+    let line = format!("{}.L", lisn_line(&an.name, 0));
+    if supply.is_some() {
+        extras.currents.push(line);
+    }
     let mut opts = EmissionOptions::new(1.0 / f_0);
     opts.settle_periods = emc.settle_periods;
-    if let Some(x) = &emc.edges {
-        let devices = window_devices(
-            &e.circuit, x.t_j, x.l_stray, &x.drive, &x.device, &x.devices,
-        )
-        .map_err(CircuitRunError::Solver)?;
-        opts.edges = EdgeModel::Real(Box::new(RealEdges {
-            devices,
-            t_dead: x.t_dead,
-            stray: e.stray,
-            rel_tol: REAL_REL_TOL,
-        }));
+    let (mut detail, devices) = match &emc.edges {
+        None => {
+            let d = conducted_emission_with(&e.circuit, e.ports, &opts, &extras, observer);
+            (d.map_err(CircuitRunError::Solver)?, Vec::new())
+        }
+        Some(x) => {
+            let (d, t_j, change) =
+                with_real_edges(&e, x, context.t_ambient, opts, &mut extras, observer)?;
+            if change > T_J_TOL {
+                notes.push(EmissionNote::TemperatureNotSettled { change });
+            }
+            let devices = d.losses.iter().zip(t_j).map(|(l, t_j)| EmissionDevice {
+                element: l.element.clone(),
+                p: l.p,
+                t_j,
+            });
+            let devices = devices.collect();
+            (d, devices)
+        }
+    };
+    let run = detail.run;
+    let supply = supply.and_then(|v| {
+        let i = detail.currents.pop()?;
+        let s = periodic_current_spectrum(&run.times, &i.i, 1).ok()?;
+        Some(SupplyPower { v, p: v * s.i_dc })
+    });
+    let currents = PeriodCurrents {
+        currents: detail
+            .currents
+            .into_iter()
+            .map(|c| (c.element, c.i))
+            .collect(),
+        t: run.times,
+        f_sw: f_0,
+    };
+    let passives = passive_losses(schematic, context.passives, context.t_ambient, &currents)?;
+    for p in passives.iter().filter(|p| p.saturates()) {
+        if let (Some(b_max), Some(b_sat)) = (p.b_max, p.b_sat) {
+            notes.push(EmissionNote::Saturation {
+                part: p.symbol.clone(),
+                b_max,
+                b_sat,
+            });
+        }
     }
-    let run = conducted_emission(&e.circuit, e.ports, &opts, observer)
-        .map_err(CircuitRunError::Solver)?;
     if run.repeat_change > SETTLED {
         notes.push(EmissionNote::NotSettled {
             change: run.repeat_change,
         });
     }
+    let margins = compare(&run.disturbance, &limits)?;
+    Ok(EmissionAnalysis {
+        disturbance: run.disturbance,
+        limits,
+        margins,
+        notes,
+        repeat_change: run.repeat_change,
+        steps: run.steps,
+        devices,
+        passives,
+        supply,
+    })
+}
+
+/// Voltage in V of the DC source directly at the supply side of the artificial network `name`, or
+/// behind a resistor; positive from line 1 to line 2.
+fn supply_voltage(c: &Circuit, name: &str) -> Option<f64> {
+    let supply = |k: usize| {
+        let l = format!("{}.L", lisn_line(name, k));
+        c.elements.iter().find(|e| e.name == l).map(|e| e.a)
+    };
+    let (one, two) = (supply(0)?, supply(1)?);
+    // The open-circuit voltage: resistors in series do not change it.
+    let mut node = one;
+    let mut v = 0.0;
+    let mut used = Vec::new();
+    for _ in 0..c.elements.len() {
+        if node == two {
+            return Some(v);
+        }
+        let (k, e) = c.elements.iter().enumerate().find(|(k, e)| {
+            !used.contains(k)
+                && (e.a == node || e.b == node)
+                && matches!(
+                    e.kind,
+                    ElementKind::Resistor { .. } | ElementKind::VoltageSource(Waveform::Dc { .. })
+                )
+                && !e.name.starts_with(&format!("{name}."))
+        })?;
+        used.push(k);
+        let forward = e.a == node;
+        if let ElementKind::VoltageSource(Waveform::Dc { value }) = e.kind {
+            v += if forward { value } else { -value };
+        }
+        node = if forward { e.b } else { e.a };
+    }
+    None
+}
+
+/// The run with real edges, the junction temperature of every device in it (°C, in the order of the
+/// losses) and the change of the temperatures that this run would still cause (K).
+fn with_real_edges(
+    e: &EmissionCircuit,
+    x: &EmissionEdges,
+    t_ambient: f64,
+    mut opts: EmissionOptions,
+    extras: &mut EmissionExtras,
+    observer: &mut dyn FnMut(Progress) -> Control,
+) -> Result<(EmissionDetail, Vec<f64>, f64), CircuitRunError> {
+    let solver = CircuitRunError::Solver;
+    let mut devices = window_devices(
+        &e.circuit,
+        x.t_j,
+        x.l_stray,
+        &x.drive,
+        x.device.as_ref(),
+        &x.devices,
+    )
+    .map_err(solver)?;
+    extras.igbts = window_igbts(&e.circuit, x)?;
+    let mut round = 0;
+    loop {
+        opts.edges = EdgeModel::Real(Box::new(RealEdges {
+            devices: devices.clone(),
+            t_dead: x.t_dead,
+            stray: e.stray.clone(),
+            rel_tol: REAL_REL_TOL,
+        }));
+        let d = conducted_emission_with(&e.circuit, e.ports, &opts, extras, observer)
+            .map_err(solver)?;
+        let mut temperatures: Vec<&mut f64> = devices
+            .iter_mut()
+            .map(|d| &mut d.t_j)
+            .chain(extras.igbts.iter_mut().map(|d| &mut d.t_j))
+            .collect();
+        let used: Vec<f64> = temperatures.iter().map(|t| **t).collect();
+        let Some(r_th) = x.r_th else {
+            return Ok((d, used, 0.0));
+        };
+        let mut change = 0.0f64;
+        for (t, l) in temperatures.iter_mut().zip(&d.losses) {
+            let new = t_ambient + r_th * l.p;
+            change = change.max((new - **t).abs());
+            **t = new;
+        }
+        round += 1;
+        if change <= T_J_TOL || round == T_J_ROUNDS {
+            return Ok((d, used, change));
+        }
+        if temperatures.iter().any(|t| **t > T_J_LIMIT) {
+            return Err(settings(format!(
+                "the losses heat a device above {T_J_LIMIT} °C with the thermal resistance of \
+                 {r_th} K/W"
+            )));
+        }
+    }
+}
+
+/// Real models of the IGBTs of `c`.
+fn window_igbts(c: &Circuit, x: &EmissionEdges) -> Result<Vec<WindowIgbt>, CircuitRunError> {
+    let names: Vec<&str> = c
+        .elements
+        .iter()
+        .filter(|e| matches!(e.kind, ElementKind::Igbt { .. }))
+        .map(|e| e.name.as_str())
+        .collect();
+    if let Some(d) = x
+        .igbts
+        .iter()
+        .find(|d| !names.contains(&d.element.as_str()))
+    {
+        return Err(settings(format!(
+            "the circuit has no IGBT called {}",
+            d.element
+        )));
+    }
+    names
+        .into_iter()
+        .map(|name| {
+            let own = x.igbts.iter().find(|d| d.element == name);
+            let d = own
+                .map(|d| &d.device)
+                .or(x.igbt.as_ref())
+                .ok_or_else(|| settings(format!("no datasheet values for the IGBT {name}")))?;
+            let mut model = d.model().map_err(|e| settings(format!("{name}: {e}")))?;
+            let diode = format!("{name}.diode");
+            let drawn = c.elements.iter().any(|e| e.name == diode);
+            if !drawn {
+                model.diode = None;
+            }
+            let mut w = WindowIgbt::new(name, model, x.drive, x.t_j);
+            w.package = d.package;
+            w.package.l_d += x.l_stray;
+            w.diode = drawn.then_some(diode);
+            Ok(w)
+        })
+        .collect()
+}
+
+/// The smallest margins of `d` to every line of `limits`.
+fn compare(d: &Disturbance, limits: &[EmissionLimit]) -> Result<Vec<LimitResult>, CircuitRunError> {
     let mut margins = Vec::new();
-    for l in &limits {
+    for l in limits {
         for (detector, line) in [
             (Detector::QuasiPeak, &l.quasi_peak),
             (Detector::Average, &l.average),
         ] {
             let Some(line) = line else { continue };
-            let mut worst = run
-                .disturbance
-                .margins(line)
-                .map_err(CircuitRunError::Solver)?;
+            let mut worst = d.margins(line).map_err(CircuitRunError::Solver)?;
             worst.truncate(WORST_LINES);
             margins.push(LimitResult {
                 limit: l.id.clone(),
@@ -675,14 +1095,7 @@ pub fn analyse_emission(
             });
         }
     }
-    Ok(EmissionAnalysis {
-        disturbance: run.disturbance,
-        limits,
-        margins,
-        notes,
-        repeat_change: run.repeat_change,
-        steps: run.steps,
-    })
+    Ok(margins)
 }
 
 /// [`analyse_emission`] of the own circuit of `project` with its settings
@@ -695,6 +1108,21 @@ pub fn analyse_project_emission(
     emc: Option<&EmcSettings>,
     observer: &mut dyn FnMut(Progress) -> Control,
 ) -> Result<EmissionAnalysis, CircuitRunError> {
+    let (schematic, emc) = own_circuit(project, emc)?;
+    let mut r = analyse_emission(schematic, &emc, &context_of(project), observer)?;
+    if let crate::Study::Circuit { analysis, .. } = &project.study {
+        if analysis.controller.as_ref().is_some_and(|c| c.enabled) {
+            r.notes.push(EmissionNote::ControllerIgnored);
+        }
+    }
+    Ok(r)
+}
+
+/// The schematic of the own circuit of `project` and its EMC settings, or `emc` if given.
+fn own_circuit<'a>(
+    project: &'a crate::Project,
+    emc: Option<&EmcSettings>,
+) -> Result<(&'a Schematic, EmcSettings), CircuitRunError> {
     let crate::Study::Circuit {
         schematic,
         analysis,
@@ -706,13 +1134,24 @@ pub fn analyse_project_emission(
              artificial network",
         ));
     };
-    let default = EmcSettings::default();
-    let emc = emc.or(analysis.emc.as_ref()).unwrap_or(&default);
-    let mut r = analyse_emission(schematic, emc, observer)?;
-    if analysis.controller.as_ref().is_some_and(|c| c.enabled) {
-        r.notes.push(EmissionNote::ControllerIgnored);
+    let emc = emc.or(analysis.emc.as_ref()).cloned().unwrap_or_default();
+    Ok((schematic, emc))
+}
+
+/// The passive parts and the ambient temperature of `project`.
+pub(crate) fn context_of(project: &crate::Project) -> EmissionContext<'_> {
+    let passives = match &project.study {
+        crate::Study::Circuit { analysis, .. } => analysis.passives.as_slice(),
+        _ => &[],
+    };
+    let t_ambient = match &project.thermal {
+        crate::ThermalSetup::PerDevice { t_ambient, .. }
+        | crate::ThermalSetup::SharedHeatsink { t_ambient, .. } => *t_ambient,
+    };
+    EmissionContext {
+        passives,
+        t_ambient,
     }
-    Ok(r)
 }
 
 /// True if `schematic` has an artificial network.

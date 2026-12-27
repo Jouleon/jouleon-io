@@ -163,6 +163,10 @@ fn pin_positions_for_all_rotations_and_mirror() {
                     ("pe", 0, 4)
                 ]
             );
+        } else if k == SymbolKind::CmChoke {
+            // One line above the other, the supply on the left.
+            let at: Vec<_> = pins.iter().map(|q| (q.x, q.y)).collect();
+            assert_eq!(at, vec![(-2, -2), (2, -2), (-2, 2), (2, 2)]);
         } else if k.is_controlled() {
             assert_eq!(pins.len(), 4);
             assert_eq!((pins[0].x, pins[0].y, pins[1].x, pins[1].y), (0, -2, 0, 2));

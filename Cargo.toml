@@ -7,7 +7,7 @@ resolver = "2"
 members = [".", "jouleon-sketch", "jouleon-surrogate"]
 
 [workspace.package]
-version = "6.0.0"
+version = "7.0.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/jouleon/jouleon-io"
@@ -24,8 +24,8 @@ zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
 jouleon-core = { git = "https://github.com/jouleon/jouleon-core", tag = "v3.8.0", version = "3.8.0" }
 jouleon-library = { git = "https://github.com/jouleon/jouleon-library", tag = "v3.5.0", version = "3.5.0" }
 jouleon-fem2d = { git = "https://github.com/jouleon/jouleon-fem2d", tag = "v3.0.9", version = "3.0.9" }
-jouleon-sketch = { path = "jouleon-sketch", version = "6.0.0" }
-jouleon-surrogate = { path = "jouleon-surrogate", version = "6.0.0" }
+jouleon-sketch = { path = "jouleon-sketch", version = "7.0.0" }
+jouleon-surrogate = { path = "jouleon-surrogate", version = "7.0.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Neural-network training for the surrogate models (jouleon-surrogate only, v2.13.0). MIT OR
@@ -51,6 +51,9 @@ debug = false
 
 [profile.dev.package.jouleon-surrogate]
 opt-level = 3
+# Hundreds of switching periods with real edges in the EMC tests.
+[profile.dev.package.jouleon-core]
+opt-level = 2
 # Pixel loops over whole photos: about 20x slower unoptimised.
 [profile.dev.package.jouleon-sketch]
 opt-level = 3

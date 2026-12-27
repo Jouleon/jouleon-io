@@ -46,6 +46,7 @@ use serde::{Deserialize, Serialize};
 use crate::circuit::{CircuitElementPower, CircuitRun, CircuitRunError, Plan, RunExtra};
 use crate::document::resolve_component;
 use crate::evaluate::junction_case;
+use crate::passive_loss::{needed_currents, passive_losses, PassiveLoss, PeriodCurrents};
 use crate::schematic::{set_symbol_parameter, symbol_parameters, Schematic, Symbol, SymbolData};
 use crate::{
     CircuitAnalysis, IoError, JunctionCase, PartKind, PartRef, Project, ProjectDocument,
@@ -150,12 +151,28 @@ pub struct CircuitProjectRun {
     /// whose junction temperature exceeds its part's T_j,max, in device order. Text:
     /// [`crate::loss_warning_message`].
     pub warnings: Vec<jouleon_core::losses::LossWarning>,
+    /// Losses of the passive parts with data (`study.analysis.passives`) and of every common-mode
+    /// choke (since format version 17), from the currents of the last period: that of the analysis
+    /// settings, else that of the gates and sources, else the averaging window. They do not act
+    /// back on the circuit; [`PassiveLoss::in_circuit`] is contained in [`Self::p_sources`].
+    pub passives: Vec<PassiveLoss>,
 }
 
 impl CircuitProjectRun {
     /// Total device loss in W.
     pub fn device_loss(&self) -> f64 {
         self.devices.iter().map(CircuitDeviceResult::total).sum()
+    }
+
+    /// Total loss of the passive parts in W.
+    pub fn passive_loss(&self) -> f64 {
+        self.passives.iter().map(PassiveLoss::total).sum()
+    }
+
+    /// Part of [`Self::passive_loss`] in W that the simulated circuit does not contain: the supply
+    /// has to deliver it on top of [`Self::p_sources`].
+    pub fn passive_loss_outside(&self) -> f64 {
+        self.passives.iter().map(|p| p.total() - p.in_circuit).sum()
     }
 }
 
@@ -555,6 +572,14 @@ pub fn simulate_circuit_project(
         ..netlist
     };
     let run = CircuitRun::new(schematic, netlist, r.waveforms, r.window, r.extra)?;
+    let context = crate::emc::context_of(project);
+    let needed = needed_currents(schematic, context.passives)?;
+    let passives = if needed.is_empty() {
+        Vec::new()
+    } else {
+        let x = period_currents(&run, analysis.period, needed)?;
+        passive_losses(schematic, context.passives, context.t_ambient, &x)?
+    };
     Ok(CircuitProjectRun {
         run,
         devices: results,
@@ -563,6 +588,55 @@ pub fn simulate_circuit_project(
         t_sink,
         thermal_iterations: r.iterations,
         warnings,
+        passives,
+    })
+}
+
+/// The currents `names` over the last period of `run`: `period` in s, else that of the gates and
+/// sources, else the averaging window.
+fn period_currents(
+    run: &CircuitRun,
+    period: Option<f64>,
+    names: Vec<String>,
+) -> Result<PeriodCurrents, CircuitRunError> {
+    let (c, w) = (&run.netlist.circuit, &run.waveforms);
+    let window = run.window_end - run.window_start;
+    let period = period
+        .or_else(|| crate::emc::common_frequency(c).ok().map(|f| 1.0 / f))
+        .filter(|t| *t < run.window_end)
+        .unwrap_or(window);
+    let from = run.window_end - period;
+    let at = |i: &[f64], t: f64| {
+        let k = w.times.partition_point(|x| *x <= t).min(w.times.len() - 1);
+        if k == 0 || w.times[k] == w.times[k - 1] {
+            return i[k];
+        }
+        let x = ((t - w.times[k - 1]) / (w.times[k] - w.times[k - 1])).clamp(0.0, 1.0);
+        i[k - 1] + x * (i[k] - i[k - 1])
+    };
+    let inside: Vec<usize> = (0..w.times.len())
+        .filter(|&k| w.times[k] > from && w.times[k] < run.window_end)
+        .collect();
+    let currents = names
+        .into_iter()
+        .map(|name| {
+            let j = c.elements.iter().position(|e| e.name == name);
+            let j = j.ok_or_else(|| setup(format!("{name}: no such part in the circuit")))?;
+            let i = &w.element_currents[j];
+            let mut y = vec![at(i, from)];
+            y.extend(inside.iter().map(|&k| i[k]));
+            y.push(at(i, run.window_end));
+            Ok((name, y))
+        })
+        .collect::<Result<_, CircuitRunError>>()?;
+    let mut t = vec![from];
+    t.extend(inside.iter().map(|&k| w.times[k]));
+    t.push(run.window_end);
+    let f_sw = c.elements.iter().filter_map(|e| e.gate()).map(|g| g.f_sw);
+    Ok(PeriodCurrents {
+        t,
+        currents,
+        f_sw: f_sw.fold(0.0, f64::max),
     })
 }
 
