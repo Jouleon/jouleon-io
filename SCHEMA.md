@@ -1,6 +1,6 @@
 # `.jouleon` project file schema
 
-The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, version 12 the v2.10.0 transformer and lifetime keys, version 13 the multi-parameter sweep, version 14 the controller script of an own circuit, and version 15 the inductor of every topology with a filter inductor and the ESR of the output capacitor, below), every field with units and the compatibility promise:
+The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, version 12 the v2.10.0 transformer and lifetime keys, version 13 the multi-parameter sweep, version 14 the controller script of an own circuit, version 15 the inductor of every topology with a filter inductor and the ESR of the output capacitor, and version 16 the EMC analysis, below), every field with units and the compatibility promise:
 [`docs/project-format.md`](https://github.com/jouleon/jouleon/blob/main/docs/project-format.md). This file is the development
 history of each version.
 
@@ -23,7 +23,42 @@ Rules for every version:
   `jouleon-library`; since version 7 a project may embed further component records (with
   their provenance) in `components`.
 
-## Version 15 (current)
+## Version 16 (current)
+
+Version 16 is version 15 plus the inputs of the EMC analysis (conducted emission,
+[`src/emc/`](src/emc/mod.rs)), all optional. A file of version 1 to 15 that has one of them is
+`IoError::Invalid` ("… added in version 16; set format_version to 16 to keep it"). Migration of a
+version-15 file: nothing but the version.
+
+```jsonc
+// Schematic: a new symbol kind with the pins supply_1, supply_2, out_1, out_2, pe
+{ "name": "LISN1", "kind": "lisn",
+  "params": { "l": 5e-5, "c_supply": 1e-6, "c_couple": 1e-7,   // H, F, F
+              "r_measure": 50, "r_bleed": 1e6 },               // Ω, Ω
+  "position": { "x": 0, "y": 0 } }
+// and parasitics of a part; they act in the EMC analysis only
+{ "name": "C1", "kind": "capacitor", …, "parasitics": { "esr": 0.005, "esl": 2e-8 } }   // Ω, H
+//   inductor: "c_par" (F, winding), switch, diode, MOSFET, IGBT: "c_case" (F, to the heat sink)
+"analysis": {
+  …,
+  "emc": {
+    "limits": ["cispr11-group1-class-a"],   // ids of jouleon_library::builtin_emission_limits
+    "own_limits": [                         // EmissionLimit records, corners in Hz and dBµV
+      { "id": "own-x", "name": "X",
+        "quasi_peak": { "points": [ { "f": 1.5e5, "level": 66 }, … ] },
+        "average": { "points": [ … ] },     // at least one of the two
+        "network_l": 5e-6,                  // optional, H; also "note" and "source"
+        "note": "" } ],
+    "edges": {                              // absent: ideal switches
+      "t_dead": 0, "t_j": 25, "l_stray": 1e-8,          // s, °C, H
+      "drive": { … }, "device": { … }, "devices": [ … ] // as in the detail window
+    },
+    "settle_periods": 2                     // count, 1 to 50, default 2
+  }
+}
+```
+
+## Version 15
 
 Version 15 is version 14 plus two optional inputs. A file of version 1 to 14 that has one of them
 is `IoError::Invalid` ("… added in version 15; set format_version to 15 to keep it").

@@ -217,6 +217,7 @@ pub(super) fn schematic(study: &Study, c_out: Option<f64>) -> Result<Schematic, 
             rotation: *rotation,
             mirror: false,
             part: part(name),
+            parasitics: Default::default(),
         });
         k += n;
     }
@@ -227,6 +228,7 @@ pub(super) fn schematic(study: &Study, c_out: Option<f64>) -> Result<Schematic, 
         rotation: Rotation::R0,
         mirror: false,
         part: None,
+        parasitics: Default::default(),
     });
     for (net, (x, y)) in LABELS {
         symbols.push(Symbol {
@@ -236,6 +238,7 @@ pub(super) fn schematic(study: &Study, c_out: Option<f64>) -> Result<Schematic, 
             rotation: Rotation::R0,
             mirror: false,
             part: None,
+            parasitics: Default::default(),
         });
     }
     Ok(Schematic {

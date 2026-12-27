@@ -43,6 +43,7 @@ fn symbol(name: &str, data: SymbolData, at: (i32, i32), part: Option<&String>) -
         rotation: Rotation::R0,
         mirror: false,
         part: part.cloned(),
+        parasitics: Default::default(),
     }
 }
 

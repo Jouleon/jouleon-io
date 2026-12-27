@@ -4,6 +4,28 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.0.0] - 2026-12-27
+
+### Added
+
+- EMC analysis (jouleon/jouleon#437), module `emc`: `analyse_emission` and
+  `analyse_project_emission` calculate the disturbance voltage of a schematic from 150 kHz to
+  30 MHz at an artificial network, compare it with limits and list what the result does not
+  contain (`EmissionNote`). `emission_netlist` writes the circuit for SPICE. `read_measurement`
+  reads measured curves and `limit_from_csv` own limits from CSV files. `insert_network` puts an
+  artificial network between the supply and the rest of a drawn circuit.
+- Schematic symbol `SymbolKind::Lisn` (artificial network for both lines).
+- `Symbol::parasitics`: ESR and ESL of a capacitor, winding capacitance of an inductor, capacitance
+  of a semiconductor to the heat sink. They act in the EMC analysis only and can be edited by key
+  (`C1.esl`).
+
+### Changed
+
+- **Breaking:** project file format 16. Files of version 1 to 15 open as before.
+- **Breaking:** new enum variants `SymbolKind::Lisn` and `SymbolData::Lisn`, new fields
+  `Symbol::parasitics` and `CircuitAnalysis::emc`.
+- Pin jouleon-core 3.8.0, jouleon-library 3.5.0 and jouleon-fem2d 3.0.9.
+
 ## [5.2.1] - 2026-12-27
 
 ### Removed

@@ -180,6 +180,7 @@ impl Project {
                     period: Some(l.period),
                     dc_start: false,
                     controller: None,
+                    emc: None,
                 },
                 schematic: l.schematic,
                 junction_temperature: None,

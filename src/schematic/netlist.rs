@@ -434,7 +434,7 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
         };
         let built = y.data.add_to(&mut one, &y.name, &local);
         let generated = one.elements.clone();
-        // Internal nodes of a single-pole amplifier must not be net label names.
+        // Internal nodes of an amplifier or artificial network must not be net label names.
         for internal in one.nodes.iter().skip(n_pins) {
             if label_names.contains(internal.as_str()) {
                 sym_diag(
@@ -444,7 +444,7 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
                     None,
                     format!(
                         "{label}: the net label \"{internal}\" is the name of an internal node \
-                         of this amplifier; rename the label"
+                         of this part; rename the label"
                     ),
                 );
             }
@@ -504,6 +504,32 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
                 );
             }
         }
+        // Parasitics: known for this kind and in range.
+        for (key, value) in [
+            ("esr", y.parasitics.esr),
+            ("esl", y.parasitics.esl),
+            ("c_par", y.parasitics.c_par),
+            ("c_case", y.parasitics.c_case),
+        ] {
+            let Some(v) = value else { continue };
+            let problem = if !super::parasitic_parameters(y.kind()).contains(&key) {
+                "is not a parasitic of this part".to_string()
+            } else if !(v.is_finite() && v > 0.0) {
+                format!(
+                    "= {v} must be finite and > 0 {}",
+                    super::parasitic_parameter_unit(key)
+                )
+            } else {
+                continue;
+            };
+            sym_diag(
+                &mut diags,
+                Severity::Error,
+                k,
+                None,
+                format!("{label}: {key} {problem}"),
+            );
+        }
         // Topology, per pin pair (one pair per winding of a transformer).
         let pin_names = y.data.pin_offsets();
         let roots: Vec<usize> = (0..n_pins).map(|j| uf.find(pin_item[k] + j)).collect();
@@ -512,6 +538,9 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
         // checked on their own.
         let pairs: Vec<(usize, usize)> = if controlled {
             vec![(0, 1)]
+        } else if matches!(y.data, SymbolData::Lisn(_)) {
+            // Line 1, line 2, then the supply and the converter side against the reference.
+            vec![(0, 2), (1, 3), (0, 4), (1, 4), (2, 4), (3, 4)]
         } else {
             (0..n_pins / 2).map(|w| (2 * w, 2 * w + 1)).collect()
         };
@@ -532,7 +561,11 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
             );
         }
         for (w, &(p, q)) in pairs.iter().enumerate() {
-            if roots[p] == roots[q] {
+            // A supply line may be tied to the reference of the network, as on a test bench with a
+            // grounded supply: the filter behind it still acts.
+            let grounded_supply =
+                matches!(y.data, SymbolData::Lisn(_)) && (p, q) != (0, 2) && p < 2 && q == 4;
+            if roots[p] == roots[q] && !grounded_supply {
                 shorted = true;
                 sym_diag(
                     &mut diags,
@@ -547,6 +580,11 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
                             pin_names[q].name,
                             w + 1
                         ),
+                        SymbolData::Lisn(_) => format!(
+                            "{label}: pins {} and {} are on the same net (the network is \
+                             shorted there)",
+                            pin_names[p].name, pin_names[q].name,
+                        ),
                         d => format!(
                             "{label}: both pins are on the same net (the {} is shorted)",
                             kind_name(d)
@@ -559,7 +597,9 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
             continue;
         }
         let mut floating = false;
-        for j in 0..n_pins {
+        // The reference of a network joins its two lines, so nothing else has to be connected to it.
+        let last = n_pins - usize::from(matches!(y.data, SymbolData::Lisn(_)));
+        for j in 0..last {
             if Some(roots[j]) != ground_root && el_pins.get(&roots[j]).copied() == Some(1) {
                 let source = matches!(y.data, SymbolData::VoltageSource { .. });
                 floating |= !source;

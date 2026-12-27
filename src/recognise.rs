@@ -332,6 +332,11 @@ impl Net {
                 SymbolData::Vcvs { .. } | SymbolData::Vccs { .. } | SymbolData::OpAmp { .. } => {
                     n.els.push(el(Class::Other, p(0), p(1), true));
                 }
+                // Between supply and converter; no template has one.
+                SymbolData::Lisn(_) => {
+                    n.els.push(el(Class::Other, p(0), p(2), true));
+                    n.els.push(el(Class::Other, p(1), p(3), true));
+                }
                 SymbolData::Ground => {
                     n.named.insert(p(0));
                     n.ground.insert(p(0));

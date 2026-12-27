@@ -113,6 +113,7 @@ fn pin_positions_for_all_rotations_and_mirror() {
             rotation,
             mirror,
             part: None,
+            parasitics: Default::default(),
         };
         assert_eq!(s.pins(), want.to_vec(), "{rotation:?} mirror {mirror}");
     }
@@ -149,6 +150,19 @@ fn pin_positions_for_all_rotations_and_mirror() {
                     ("in_minus", -3, -1)
                 ]
             );
+        } else if k == SymbolKind::Lisn {
+            // Supply left, converter right, reference below.
+            let at: Vec<_> = pins.iter().map(|q| (q.name, q.x, q.y)).collect();
+            assert_eq!(
+                at,
+                vec![
+                    ("supply_1", -3, -2),
+                    ("supply_2", -3, 2),
+                    ("out_1", 3, -2),
+                    ("out_2", 3, 2),
+                    ("pe", 0, 4)
+                ]
+            );
         } else if k.is_controlled() {
             assert_eq!(pins.len(), 4);
             assert_eq!((pins[0].x, pins[0].y, pins[1].x, pins[1].y), (0, -2, 0, 2));
@@ -172,6 +186,7 @@ fn sym(name: &str, data: SymbolData, x: i32, y: i32) -> Symbol {
         rotation: Rotation::R0,
         mirror: false,
         part: None,
+        parasitics: Default::default(),
     }
 }
 

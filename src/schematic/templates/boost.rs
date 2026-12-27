@@ -105,6 +105,7 @@ fn symbol(
         rotation,
         mirror: false,
         part: part.map(str::to_string),
+        parasitics: Default::default(),
     }
 }
 

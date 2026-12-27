@@ -79,11 +79,13 @@ use jouleon_core::circuit::{
     Circuit, Element, ElementKind, NodeId, OpAmpModel, Pwm, TransformerCore, TransformerWinding,
     Waveform,
 };
+use jouleon_core::emc::{ArtificialNetwork, NetworkPort};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use geometry::{pin_offsets, transform, transformer_pin_offsets, PinDef, Rotation, SymbolKind};
 pub use params::{
+    parasitic_parameter, parasitic_parameter_unit, parasitic_parameters, set_parasitic_parameter,
     set_symbol_parameter, symbol_parameter, symbol_parameter_unit, symbol_parameters,
 };
 pub use spice_out::write_spice;
@@ -298,6 +300,22 @@ pub enum SymbolData {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<OpAmpModel>,
     },
+    /// Artificial network (line impedance stabilisation network, LISN) in both supply lines:
+    /// pins `supply_1`, `supply_2` towards the supply, `out_1`, `out_2` towards the converter,
+    /// `pe` the reference (ground plane, protective earth). Both lines have the same values.
+    ///
+    /// Line k adds the elements and the measuring node of
+    /// [`ArtificialNetwork::add_to`](jouleon_core::emc::ArtificialNetwork::add_to) with the name
+    /// `{name}.{k}`, e.g. the inductor `LISN1.1.L` and the node `LISN1.1.m`. The EMC analysis
+    /// ([`crate::emc`]) reads the disturbance voltage at these nodes.
+    ///
+    /// ```json
+    /// { "name": "LISN1", "kind": "lisn",
+    ///   "params": { "l": 5e-5, "c_supply": 1e-6, "c_couple": 1e-7, "r_measure": 50,
+    ///               "r_bleed": 1e6 },
+    ///   "position": { "x": 0, "y": 0 } }
+    /// ```
+    Lisn(ArtificialNetwork),
     /// Ground (node 0).
     Ground,
     /// Net label naming the net under its pin.
@@ -326,6 +344,7 @@ impl SymbolData {
             SymbolData::Vcvs { .. } => SymbolKind::Vcvs,
             SymbolData::Vccs { .. } => SymbolKind::Vccs,
             SymbolData::OpAmp { .. } => SymbolKind::OpAmp,
+            SymbolData::Lisn(_) => SymbolKind::Lisn,
             SymbolData::Ground => SymbolKind::Ground,
             SymbolData::NetLabel { .. } => SymbolKind::NetLabel,
             SymbolData::Probe => SymbolKind::Probe,
@@ -343,13 +362,13 @@ impl SymbolData {
 
     /// Adds the core elements of a symbol `name` with the node of each pin in `nodes` (in
     /// [`Self::pin_offsets`] order; missing pins are ground) to `circuit`: those of
-    /// [`Self::elements_at`], and for an operational amplifier with a single-pole model the
-    /// elements and internal nodes of `Circuit::op_amp_single_pole`.
+    /// [`Self::elements_at`], and for an operational amplifier with a single-pole model and an
+    /// artificial network the elements and internal nodes of the core's builders.
     ///
     /// # Errors
     ///
-    /// The core's [`jouleon_core::Error::InvalidParameter`] for a single-pole model out of
-    /// range.
+    /// The core's [`jouleon_core::Error::InvalidParameter`] for a single-pole model or an
+    /// artificial network out of range.
     pub fn add_to(
         &self,
         circuit: &mut Circuit,
@@ -359,6 +378,15 @@ impl SymbolData {
         let node = |j: usize| nodes.get(j).copied().unwrap_or(NodeId::GROUND);
         if let SymbolData::OpAmp { model: Some(m) } = self {
             circuit.op_amp_single_pole(name, node(0), node(1), [node(2), node(3)], m)?;
+        } else if let SymbolData::Lisn(an) = self {
+            for k in 0..2 {
+                let port = NetworkPort {
+                    supply: node(k),
+                    equipment: node(2 + k),
+                    reference: node(4),
+                };
+                an.add_to(circuit, &lisn_line(name, k), port)?;
+            }
         } else {
             circuit.elements.extend(self.elements_at(name, nodes));
         }
@@ -367,8 +395,8 @@ impl SymbolData {
 
     /// The core elements of a symbol `name` with the node of each pin in `nodes` (in
     /// [`Self::pin_offsets`] order; missing pins are ground). Empty for ground, net label and
-    /// probe. An operational amplifier is always the ideal one here; [`Self::add_to`] builds
-    /// its single-pole model.
+    /// probe. An operational amplifier is always the ideal one here, and an artificial network
+    /// is empty: [`Self::add_to`] builds the symbols with internal nodes.
     pub fn elements_at(&self, name: &str, nodes: &[NodeId]) -> Vec<Element> {
         let node = |j: usize| nodes.get(j).copied().unwrap_or(NodeId::GROUND);
         match self {
@@ -517,8 +545,45 @@ impl SymbolData {
             | SymbolData::Vcvs { .. }
             | SymbolData::Vccs { .. }
             | SymbolData::OpAmp { .. } => self.elements_at(name, &[a, b]),
-            SymbolData::Ground | SymbolData::NetLabel { .. } | SymbolData::Probe => Vec::new(),
+            SymbolData::Lisn(_)
+            | SymbolData::Ground
+            | SymbolData::NetLabel { .. }
+            | SymbolData::Probe => Vec::new(),
         }
+    }
+}
+
+/// Name of line `k` (0 or 1) of the artificial network symbol `name`: `{name}.1`, `{name}.2`.
+pub(crate) fn lisn_line(name: &str, k: usize) -> String {
+    format!("{name}.{}", k + 1)
+}
+
+/// Parasitics of a part, since project format version 16. They act in the EMC analysis
+/// ([`crate::emc`]) only: the loss calculation and [`Schematic::to_circuit`] do not use them, so
+/// they never change a loss result.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Parasitics {
+    /// Capacitor: equivalent series resistance (ESR) in Ω (finite, > 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub esr: Option<f64>,
+    /// Capacitor: equivalent series inductance (ESL) in H (finite, > 0). It acts with real
+    /// switching edges only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub esl: Option<f64>,
+    /// Inductor: capacitance of the winding in parallel, in F (finite, > 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub c_par: Option<f64>,
+    /// Switch, diode, MOSFET, IGBT: capacitance in F (finite, > 0) from the cooled terminal to
+    /// the heat sink, which is taken as connected to the reference of the artificial network.
+    /// The cooled terminal is `a` of a switch, the cathode, the drain or the collector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub c_case: Option<f64>,
+}
+
+impl Parasitics {
+    /// True if no value is given.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -549,6 +614,9 @@ pub struct Symbol {
     /// it ([`Schematic::to_circuit`] always builds the symbol's own values).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part: Option<String>,
+    /// Parasitics for the EMC analysis (since project format version 16); empty: none.
+    #[serde(default, skip_serializing_if = "Parasitics::is_empty")]
+    pub parasitics: Parasitics,
 }
 
 impl Symbol {

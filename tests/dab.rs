@@ -175,6 +175,7 @@ fn stored_schematic_has_the_template_losses() {
                 period: Some(period),
                 dc_start: false,
                 controller: None,
+                emc: None,
             },
             junction_temperature: Some(25.0),
         },

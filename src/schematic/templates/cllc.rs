@@ -55,6 +55,7 @@ fn symbol(
         rotation,
         mirror: false,
         part: part.cloned(),
+        parasitics: Default::default(),
     }
 }
 

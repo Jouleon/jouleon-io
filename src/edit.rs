@@ -23,6 +23,7 @@
 //! | `esr` | series resistance of the output capacitor in Ω, its loss counts in every mode |
 //! | `name` | project name |
 //! | `R1.r`, `V1.value`, `Q1.part`, … | parameter of a symbol of an own circuit ([`crate::schematic::symbol_parameters`]), library id of its part |
+//! | `C1.esr`, `C1.esl`, `L1.c_par`, `Q1.c_case` | parasitic of a symbol for the EMC analysis ([`crate::schematic::parasitic_parameters`]), 0: none |
 //! | `t_j` | fixed junction temperature in °C of an own circuit |
 //! | `mode`, `t_stop`, `h_max`, `period` | analysis of an own circuit, its times in s |
 //! | `controller` | controller of an own circuit: `none`, `on`, `off`; `pi` and `pid` put in a ready-made one ([`crate::new_controller`]); `tune_pi` and `tune_pid` make sure that there is one for new gains ([`crate::tunable_controller`]) |
@@ -44,6 +45,7 @@ use jouleon_library::datasheet::LibraryRecord;
 use jouleon_library::Library;
 
 use crate::schematic::{
+    parasitic_parameter, parasitic_parameter_unit, parasitic_parameters, set_parasitic_parameter,
     set_symbol_parameter, symbol_parameter, symbol_parameter_unit, symbol_parameters, Schematic,
     Severity,
 };
@@ -215,6 +217,8 @@ enum Target {
     FOut,
     /// Symbol index and parameter key of an own circuit.
     Symbol(usize, &'static str),
+    /// Symbol index and key of a parasitic.
+    Parasitic(usize, &'static str),
     FixedJunction,
     /// Analysis of an own circuit: mode, or a time by its key.
     CircuitMode,
@@ -394,6 +398,15 @@ fn atoms(project: &Project) -> Vec<Atom> {
                     ANY,
                     symbol_parameter(s, key),
                     Target::Symbol(i, key),
+                ));
+            }
+            for key in parasitic_parameters(s.kind()) {
+                out.push(Atom::number(
+                    &format!("{}.{key}", s.name),
+                    parasitic_parameter_unit(key),
+                    ANY,
+                    Some(parasitic_parameter(s, key).unwrap_or(0.0)),
+                    Target::Parasitic(i, key),
                 ));
             }
             if let Some(part) = s.part.as_deref().and_then(|id| project.part(id)) {
@@ -1252,7 +1265,7 @@ fn check_symbols<'a>(
     };
     let symbols: Vec<usize> = edited
         .filter_map(|a| match a.target {
-            Target::Symbol(i, _) => Some(i),
+            Target::Symbol(i, _) | Target::Parasitic(i, _) => Some(i),
             _ => None,
         })
         .collect();
@@ -1358,6 +1371,12 @@ fn set(
         Target::Symbol(i, k) => {
             if let Study::Circuit { schematic, .. } = &mut project.study {
                 set_symbol_parameter(&mut schematic.symbols[*i], k, x).map_err(IoError::Invalid)?;
+            }
+        }
+        Target::Parasitic(i, k) => {
+            if let Study::Circuit { schematic, .. } = &mut project.study {
+                set_parasitic_parameter(&mut schematic.symbols[*i], k, x)
+                    .map_err(IoError::Invalid)?;
             }
         }
         Target::FixedJunction => {
