@@ -29,7 +29,7 @@ jobs:
   targets:
     uses: jouleon/jouleon-ci/.github/workflows/targets.yml@v1
     with:
-      # jouleon-io without `surrogate` (the default of its users), jouleon-sketch and jouleon-surrogate.
+      # jouleon-io without `surrogate` (the default of its users), jouleon-sketch, jouleon-sketch-parts and jouleon-surrogate.
       packages: --workspace
   msrv:
     uses: jouleon/jouleon-ci/.github/workflows/msrv.yml@v1
