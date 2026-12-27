@@ -458,7 +458,8 @@ fn extra_parts_at_the_wrong_place() {
 }
 
 /// Each of the ten templates with an input filter and an RC snubber across a switch: the same
-/// converter, and the added parts are listed (jouleon/jouleon#410).
+/// converter. The filter inductor and the snubber are listed; the filter capacitor counts as the
+/// input capacitor (jouleon/jouleon#410).
 #[test]
 fn every_template_with_a_filter_and_a_snubber() {
     let load = "C1 o 0\n R1 o 0\n";
