@@ -21,6 +21,9 @@ All notable changes to `jouleon-io` are listed here. The format follows
 - EMC analysis with real edges for IGBTs and transformers, capacitance between the windings
   (`Parasitics::c_winding`), junction temperatures from the calculated losses (jouleon/jouleon#447).
 - `Parasitics::r_par`: parallel loss resistance of an inductor.
+- `EmissionNote` for a permeability curve that ends below 30 MHz or that the calculation follows
+  only roughly, for chokes without core data and for a core near its saturation.
+- `EmissionAnalysis::total_loss`, `input_power` and `loss_share`.
 
 ### Changed
 
@@ -29,6 +32,11 @@ All notable changes to `jouleon-io` are listed here. The format follows
   `Parasitics`, `CircuitAnalysis`, `CircuitProjectRun`, `EmcSettings`, `EmissionEdges` and
   `EmissionAnalysis`; `EmissionEdges::device` is optional; `analyse_emission` takes an
   `EmissionContext`.
+
+### Fixed
+
+- Losses of passive parts of a circuit whose simulation starts after 0 s: the period of the currents
+  never begins before the first time.
 
 ## [6.0.0] - 2026-12-27
 
