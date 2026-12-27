@@ -561,7 +561,11 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
             );
         }
         for (w, &(p, q)) in pairs.iter().enumerate() {
-            if roots[p] == roots[q] {
+            // A supply line may be tied to the reference of the network, as on a test bench with a
+            // grounded supply: the filter behind it still acts.
+            let grounded_supply =
+                matches!(y.data, SymbolData::Lisn(_)) && (p, q) != (0, 2) && p < 2 && q == 4;
+            if roots[p] == roots[q] && !grounded_supply {
                 shorted = true;
                 sym_diag(
                     &mut diags,

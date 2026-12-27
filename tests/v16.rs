@@ -8,8 +8,8 @@
 use jouleon_core::circuit::{Control, ElementKind};
 use jouleon_core::emc::{ArtificialNetwork, Trace};
 use jouleon_io::emc::{
-    analyse_project_emission, emission_circuit, emission_netlist, insert_network, Detector,
-    EmcSettings, EmissionAnalysis, EmissionNote,
+    analyse_emission, analyse_project_emission, emission_circuit, emission_netlist, insert_network,
+    Detector, EmcSettings, EmissionAnalysis, EmissionNote,
 };
 use jouleon_io::schematic::{
     parasitic_parameter, set_parasitic_parameter, Parasitics, Schematic, Severity, SymbolData,
@@ -122,6 +122,44 @@ fn the_drawn_half_bridge_matches_ngspice() {
 fn a_stored_v16_file_is_lossless_and_canonical() {
     let d = ProjectDocument::from_json(HALF_BRIDGE).unwrap();
     assert_eq!(d.to_json().unwrap(), HALF_BRIDGE);
+}
+
+/// A buck with an inductor as version 15 stored it (an example of release 3.11).
+#[test]
+fn a_stored_v15_file_opens_and_is_written_as_version_16() {
+    let old = include_str!("data/v15_buck_inductor.jouleon");
+    let current = old.replacen("\"format_version\": 15,", "\"format_version\": 16,", 1);
+    assert_ne!(current, old);
+    let doc = ProjectDocument::from_json(old).unwrap();
+    assert_eq!(doc.to_json().unwrap(), current);
+    assert_eq!(doc, ProjectDocument::from_json(&current).unwrap());
+    assert!(doc.project.study.inductor().is_some());
+}
+
+/// A supply with its negative line at the reference, as on a test bench: the network of that line
+/// has nothing to filter against, the levels still come out. A short of a line or of the converter
+/// side is an error.
+#[test]
+fn a_grounded_supply_is_allowed() {
+    let mut p = project();
+    let s = schematic(&mut p);
+    let lisn = s.symbols.iter().find(|y| y.name == "LISN1").unwrap();
+    let pins = lisn.pins();
+    // Net labels of one name at both pins.
+    let join = |s: &Schematic, a: usize, b: usize| {
+        let mut s = s.clone();
+        for p in [pins[a], pins[b]] {
+            let label = json!({ "name": "", "kind": "net_label", "params": { "net": "joined" },
+                                "position": { "x": p.x, "y": p.y } });
+            s.symbols.push(serde_json::from_value(label).unwrap());
+        }
+        s
+    };
+    let grounded = join(s, 1, 4);
+    let r = analyse_emission(&grounded, &ideal(), &mut |_| Control::Continue).unwrap();
+    assert!(r.disturbance.line_1.iter().all(|x| x.is_finite()));
+    assert!(join(s, 3, 4).to_circuit().is_err());
+    assert!(join(s, 1, 3).to_circuit().is_err());
 }
 
 #[test]

@@ -121,8 +121,9 @@ fn title(cell: &str) -> String {
 /// Separators are tab, semicolon, comma or blanks; with tab or semicolon the decimal sign may be a
 /// comma. Lines in front of the values are skipped; the last of them gives the titles. The units
 /// are taken from the titles, else from a line in front: Hz, kHz, MHz or GHz (only from a line that
-/// names the frequency and holds no number, not from "RBW 9 kHz"), and dBµV (`dBuV`), dBmV or dBm
-/// (into 50 Ω). `f_unit` is the factor to Hz to use instead. Without a unit of the level it is dBµV.
+/// names the frequency), and dBµV (`dBuV`), dBmV or dBm
+/// (into 50 Ω). A line in front with a number is a setting of the receiver ("RBW 9 kHz", "Ref Level
+/// 0 dBm") and gives no unit. `f_unit` is the factor to Hz to use instead. Without a unit of the level it is dBµV.
 ///
 /// Errors (text for the user): no values, a frequency without a unit, frequencies that do not
 /// ascend or are not > 0 Hz, a unit that is not a voltage.
@@ -180,23 +181,25 @@ pub fn read_measurement(text: &str, f_unit: Option<f64>) -> Result<Measurement, 
         ));
     }
     let head = first.checked_sub(1).map(|k| cells(lines[k], sep));
-    let head = head.filter(|h| h.len() >= columns);
-    // Units: the title of the column, else any line in front.
+    // "Values;2" in front of the values holds no titles.
+    let head = head.filter(|h| h.len() >= columns && h.iter().all(|c| number(c, comma).is_none()));
+    // Units: the title of the column, else a line in front that is no setting of the receiver.
+    let no_setting = |l: &str| !l.contains(|c: char| c.is_ascii_digit());
     let in_front = |k: usize| head.as_ref().map(|h| h[k]);
     let k_f = f_unit
         .or_else(|| in_front(0).and_then(frequency_unit))
         .or_else(|| {
-            let names = |l: &&&str| {
-                l.to_lowercase().contains("freq") && !l.contains(|c: char| c.is_ascii_digit())
-            };
+            let names = |l: &&&str| l.to_lowercase().contains("freq") && no_setting(l);
             let mut front = lines[..first].iter().rev().filter(names);
             front.find_map(|l| frequency_unit(l))
         })
         .ok_or("the file does not name the unit of the frequency (Hz, kHz, MHz): choose it")?;
-    // Unit of the last line in front that has one, for columns without their own.
+    // Unit of the last line in front that has one, for columns without their own. A line with a
+    // number is a setting of the receiver, e.g. "Ref Level;0;dBm".
     let any = lines[..first]
         .iter()
         .rev()
+        .filter(|l| no_setting(l))
         .map(|l| level_unit(l))
         .find(|u| !matches!(u, Ok(None)))
         .unwrap_or(Ok(None));
@@ -339,6 +342,12 @@ mod tests {
         // Settings of the receiver are no unit of the column.
         let t = "Attenuation 10 dB\nFeedback on\nRef 107 dBuV\nf (Hz);Peak\n1;0\n2;1\n";
         assert_eq!(read(t).curves[0].level[0], 0.0);
+        let t = "Ref Level;0;dBm\nFrequency [Hz];Level\n150000;40\n200000;30\n";
+        assert_eq!(read(t).curves[0].level[0], 40.0);
+        let t =
+            "x-Unit;Hz\nFrequency unit;Hz\ny-Unit;dBmV\nRef Level;-10;dBm\nValues;2\n1;0\n2;1\n";
+        let c = &read(t).curves[0];
+        assert_eq!((c.name.as_str(), c.level[0]), ("column 2", 60.0));
         let t = "Ref 0 dBm\nf (Hz);Peak / dBuV\tx\n1;0\n2;1\n";
         assert_eq!(read(t).curves[0].level[0], 0.0);
     }

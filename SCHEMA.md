@@ -43,12 +43,17 @@ version-15 file: nothing but the version.
   …,
   "emc": {
     "limits": ["cispr11-group1-class-a"],   // ids of jouleon_library::builtin_emission_limits
-    "own_limits": [ … ],                    // EmissionLimit records: levels in dBµV over Hz
+    "own_limits": [                         // EmissionLimit records, corners in Hz and dBµV
+      { "id": "own-x", "name": "X",
+        "quasi_peak": { "points": [ { "f": 1.5e5, "level": 66 }, … ] },
+        "average": { "points": [ … ] },     // at least one of the two
+        "network_l": 5e-6,                  // optional, H; also "note" and "source"
+        "note": "" } ],
     "edges": {                              // absent: ideal switches
       "t_dead": 0, "t_j": 25, "l_stray": 1e-8,          // s, °C, H
       "drive": { … }, "device": { … }, "devices": [ … ] // as in the detail window
     },
-    "settle_periods": 2                     // count
+    "settle_periods": 2                     // count, 1 to 50, default 2
   }
 }
 ```
