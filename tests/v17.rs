@@ -490,6 +490,47 @@ fn a_choke_without_a_curve_or_winding_capacitance_is_noted() {
         &|n| matches!(n, EmissionNote::NoWindingCapacitance { parts }
         if parts.contains(&"L9".to_string()))
     ));
+    assert!(has(
+        &|n| matches!(n, EmissionNote::SaturationUnknown { parts } if parts == &["L9"])
+    ));
+}
+
+/// A permeability curve that ends early, one that no network of R, L and C follows, and a core near
+/// its saturation are noted.
+#[test]
+fn a_doubtful_choke_is_noted() {
+    let note = |curve: Value| {
+        let choke = json!({ "l_m": 1e-3, "l_leak": 1e-5, "r": 0.01, "permeability": curve });
+        let mut s = lc_filter();
+        s.symbols
+            .retain(|s| !["L1", "L2"].contains(&s.name.as_str()));
+        let choke = drawn(&[("L9", "cm_choke", choke, &["x1", "y1", "x2", "y2"])]);
+        s.symbols.extend(choke.symbols.into_iter().map(|mut y| {
+            y.position.y += 100;
+            y
+        }));
+        let f = FilterSettings::new(["y1".into(), "y2".into()]);
+        analyse_filter(&s, &f, None).unwrap().notes
+    };
+    let point = |f: f64, re: f64, im: f64| json!({ "f": f, "mu_re": re, "mu_im": im });
+    let good = json!([point(1e4, 1000.0, 1.0), point(1e8, 1000.0, 1.0)]);
+    assert_eq!(note(good), []);
+    let short = note(json!([point(1e4, 1000.0, 1.0), point(1e6, 1000.0, 1.0)]));
+    assert!(matches!(&short[..], [EmissionNote::PermeabilityRange { parts }] if parts == &["L9"]));
+    // Above a resonance µ' is negative without a loss: no passive network of this form does that.
+    let bad = note(json!([point(1e4, 1000.0, 1.0), point(1e8, -1000.0, 1.0)]));
+    let [EmissionNote::PermeabilityFit { part, error }] = &bad[..] else {
+        panic!("{bad:?}")
+    };
+    assert!(part == "L9" && *error > 0.5, "{error}");
+
+    let mut p = passive_run(json!([])).passives[0].clone();
+    (p.b_max, p.b_sat) = (Some(0.3), Some(0.4));
+    assert!(!p.nearly_saturates() && !p.saturates());
+    p.b_max = Some(0.33);
+    assert!(p.nearly_saturates() && !p.saturates());
+    p.b_max = Some(0.41);
+    assert!(p.nearly_saturates() && p.saturates());
 }
 
 /// The new keys are errors in a file of version 16, not silently ignored.

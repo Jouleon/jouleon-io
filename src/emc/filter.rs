@@ -9,7 +9,9 @@ use jouleon_core::emc::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{common_frequency, emission_circuit, network, settings, SupplyPower};
+use super::{
+    choke_notes, common_frequency, emission_circuit, network, settings, EmissionNote, SupplyPower,
+};
 use crate::circuit::CircuitRunError;
 use crate::schematic::{Schematic, SchematicNetlist, Symbol, SymbolData};
 
@@ -108,6 +110,9 @@ pub struct FilterAnalysis {
     /// D. Maksimović, *Fundamentals of Power Electronics*, 3rd ed., 2020, ch. 17). Below [`STABILITY_RESERVE`] the filter can
     /// make the control of the converter oscillate.
     pub stability_margin: Option<f64>,
+    /// What to know about the permeability curves of the chokes in the filter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<EmissionNote>,
 }
 
 /// The filter in a schematic.
@@ -345,11 +350,13 @@ pub fn analyse_filter(
         .map(|s| controlled.stability_margin(s.v.abs(), s.p))
         .transpose()
         .map_err(calc)?;
+    let notes = choke_notes(schematic, |s| parts.contains(&s.name))?;
     Ok(FilterAnalysis {
         parts,
         link,
         loss,
         impedance,
         stability_margin,
+        notes,
     })
 }

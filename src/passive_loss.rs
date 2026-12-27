@@ -31,6 +31,11 @@ const HARMONICS: usize = 100;
 /// Most harmonics of a current (count).
 const MAX_HARMONICS: usize = 5000;
 
+/// Part of the saturation flux density from which a core counts as close to saturation
+/// (dimensionless; choice). Data sheets give B_sat at one temperature, and that of a ferrite falls by
+/// about a quarter from 25 °C to 100 °C.
+pub const NEAR_SATURATION: f64 = 0.8;
+
 /// Tolerance of the temperature of a choke in K.
 const T_TOL: f64 = 1e-4;
 
@@ -134,6 +139,11 @@ impl PassiveLoss {
     /// Total loss in W.
     pub fn total(&self) -> f64 {
         self.winding + self.core + self.esr
+    }
+
+    /// True if the flux density is at least [`NEAR_SATURATION`] of the saturation flux density.
+    pub fn nearly_saturates(&self) -> bool {
+        matches!((self.b_max, self.b_sat), (Some(b), Some(s)) if b >= NEAR_SATURATION * s)
     }
 
     /// True if the flux density is above the saturation flux density.

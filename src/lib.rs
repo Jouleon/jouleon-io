@@ -146,7 +146,7 @@ pub use optimizer::{
     OptimizerSettings, ProjectOptimization, DEFAULT_MAX_EVALUATIONS, DEFAULT_X_TOL,
 };
 pub use params::{set_parameter, with_parameter, ProjectParameter};
-pub use passive_loss::{PassiveData, PassiveLoss, PassivePart};
+pub use passive_loss::{PassiveData, PassiveLoss, PassivePart, NEAR_SATURATION};
 pub use passives::{study_capacitor_current, study_inductor_waveform, CapacitorResult};
 pub use recognise::{
     recognise_templates, template_project, Assumed, SymbolParameter, TemplateHint,

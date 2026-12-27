@@ -52,6 +52,10 @@ pub const WORST_LINES: usize = 10;
 /// Fundamental frequency in Hz below which [`EmissionNote::NeighbourLines`] is given.
 const F_NEIGHBOUR: f64 = 20e3;
 
+/// Relative deviation of the network of a choke from its permeability curve above which
+/// [`EmissionNote::PermeabilityFit`] is given (choice: 1 dB).
+const FIT_ERROR: f64 = 0.1;
+
 /// Change between two periods in dB above which [`EmissionNote::NotSettled`] is given.
 const SETTLED: f64 = 0.5;
 
@@ -250,6 +254,34 @@ pub enum EmissionNote {
         /// Names of the parts.
         parts: Vec<String>,
     },
+    /// The permeability curves of these chokes end below the highest calculated frequency (30 MHz).
+    /// Above its last point a choke follows the fitted network, which says nothing about the
+    /// material.
+    PermeabilityRange {
+        /// Names of the parts.
+        parts: Vec<String>,
+    },
+    /// The network of a choke in the calculation follows its permeability curve only roughly.
+    PermeabilityFit {
+        /// Name of the part.
+        part: String,
+        /// Largest relative deviation (dimensionless).
+        error: f64,
+    },
+    /// Common-mode chokes without core data: nobody checked whether the core saturates.
+    SaturationUnknown {
+        /// Names of the parts.
+        parts: Vec<String>,
+    },
+    /// Flux density close to the saturation of the core, at least [`crate::NEAR_SATURATION`] of it.
+    NearSaturation {
+        /// Name of the part.
+        part: String,
+        /// Largest flux density in T.
+        b_max: f64,
+        /// Saturation flux density in T.
+        b_sat: f64,
+    },
     /// Flux density above the saturation of the core: the inductance is lower than calculated.
     Saturation {
         /// Name of the part.
@@ -333,6 +365,29 @@ impl std::fmt::Display for EmissionNote {
                 "without a permeability over the frequency: {}; the real choke has less inductance \
                  at high frequencies",
                 parts.join(", ")
+            ),
+            Self::PermeabilityRange { parts } => write!(
+                f,
+                "the permeability curve ends below 30 MHz: {}; above its last point the \
+                 impedance of the choke is a guess",
+                parts.join(", ")
+            ),
+            Self::PermeabilityFit { part, error } => write!(
+                f,
+                "{part}: the calculation follows the permeability curve only within {:.0} %; the \
+                 attenuation of the choke is uncertain by as much",
+                error * 100.0
+            ),
+            Self::SaturationUnknown { parts } => write!(
+                f,
+                "without core data: {}; enter turns, cross-section and saturation flux density to \
+                 check whether the core saturates",
+                parts.join(", ")
+            ),
+            Self::NearSaturation { part, b_max, b_sat } => write!(
+                f,
+                "{part}: the flux density of {b_max:.2} T is close to the saturation of {b_sat:.2} \
+                 T; ferrites saturate earlier when they are hot"
             ),
             Self::Saturation { part, b_max, b_sat } => write!(
                 f,
@@ -760,8 +815,49 @@ fn without(
         .collect()
 }
 
+/// Notes on the permeability curves of the chokes of `schematic` that `belongs` selects.
+fn choke_notes(
+    schematic: &Schematic,
+    belongs: impl Fn(&Symbol) -> bool,
+) -> Result<Vec<EmissionNote>, CircuitRunError> {
+    let (mut constant, mut short, mut fits) = (Vec::new(), Vec::new(), Vec::new());
+    for s in schematic.symbols.iter().filter(|s| belongs(s)) {
+        let SymbolData::CmChoke(d) = &s.data else {
+            continue;
+        };
+        match d.permeability.last() {
+            Some(last) if d.permeability.len() > 1 => {
+                if last.f < jouleon_core::emc::F_MAX {
+                    short.push(s.name.clone());
+                }
+            }
+            _ => constant.push(s.name.clone()),
+        }
+        let network = d.choke(0.0).network().map_err(CircuitRunError::Solver)?;
+        if network.error_max > FIT_ERROR {
+            fits.push(EmissionNote::PermeabilityFit {
+                part: s.name.clone(),
+                error: network.error_max,
+            });
+        }
+    }
+    let mut out = Vec::new();
+    if !constant.is_empty() {
+        out.push(EmissionNote::ConstantPermeability { parts: constant });
+    }
+    if !short.is_empty() {
+        out.push(EmissionNote::PermeabilityRange { parts: short });
+    }
+    out.append(&mut fits);
+    Ok(out)
+}
+
 /// Notes that follow from the schematic and the settings, before the calculation.
-fn notes(schematic: &Schematic, edges: Option<&EmissionEdges>, f_0: f64) -> Vec<EmissionNote> {
+fn notes(
+    schematic: &Schematic,
+    edges: Option<&EmissionEdges>,
+    f_0: f64,
+) -> Result<Vec<EmissionNote>, CircuitRunError> {
     let mut out = Vec::new();
     if edges.is_none() {
         out.push(EmissionNote::IdealEdges);
@@ -790,13 +886,14 @@ fn notes(schematic: &Schematic, edges: Option<&EmissionEdges>, f_0: f64) -> Vec<
     if !parts.is_empty() {
         out.push(EmissionNote::NoInterwindingCapacitance { parts });
     }
+    out.extend(choke_notes(schematic, |_| true)?);
     let parts = without(
         schematic,
         &[SymbolKind::CmChoke],
-        |s| matches!(&s.data, SymbolData::CmChoke(d) if d.permeability.len() > 1),
+        |s| matches!(&s.data, SymbolData::CmChoke(d) if d.core.is_some()),
     );
     if !parts.is_empty() {
-        out.push(EmissionNote::ConstantPermeability { parts });
+        out.push(EmissionNote::SaturationUnknown { parts });
     }
     let has_esl = |s: &Symbol| s.parasitics.esl.is_some();
     let parts = without(schematic, &[SymbolKind::Capacitor], has_esl);
@@ -832,7 +929,7 @@ fn notes(schematic: &Schematic, edges: Option<&EmissionEdges>, f_0: f64) -> Vec<
     if f_0 < F_NEIGHBOUR {
         out.push(EmissionNote::NeighbourLines { f_0 });
     }
-    out
+    Ok(out)
 }
 
 /// Disturbance voltage of `schematic` at its artificial network with the `settings`, compared
@@ -856,7 +953,7 @@ pub fn analyse_emission(
     let limits = emc.all_limits().map_err(settings)?;
     let e = emission_circuit(schematic)?;
     let f_0 = fundamental(&e.circuit)?;
-    let mut notes = notes(schematic, emc.edges.as_ref(), f_0);
+    let mut notes = notes(schematic, emc.edges.as_ref(), f_0)?;
     let an = network(schematic)?.1;
     if let SymbolData::Lisn(an) = &an.data {
         notes.extend(limits.iter().filter_map(|x| {
@@ -913,12 +1010,13 @@ pub fn analyse_emission(
         f_sw: f_0,
     };
     let passives = passive_losses(schematic, context.passives, context.t_ambient, &currents)?;
-    for p in passives.iter().filter(|p| p.saturates()) {
+    for p in passives.iter().filter(|p| p.nearly_saturates()) {
         if let (Some(b_max), Some(b_sat)) = (p.b_max, p.b_sat) {
-            notes.push(EmissionNote::Saturation {
-                part: p.symbol.clone(),
-                b_max,
-                b_sat,
+            let part = p.symbol.clone();
+            notes.push(if p.saturates() {
+                EmissionNote::Saturation { part, b_max, b_sat }
+            } else {
+                EmissionNote::NearSaturation { part, b_max, b_sat }
             });
         }
     }
