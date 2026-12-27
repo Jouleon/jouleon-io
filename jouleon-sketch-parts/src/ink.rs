@@ -1,5 +1,5 @@
 //! The picture the network sees: ink on paper, without shadow and paper colour. The same steps as
-//! `ink()` in `training/prep.py`; the network was trained on them.
+//! `ink()` in `training/ink.py`; the network was trained on them.
 
 use jouleon_sketch::GrayImage;
 
@@ -7,25 +7,25 @@ use jouleon_sketch::GrayImage;
 fn row_max(src: &[u8], k: usize, dst: &mut [u8], scratch: &mut Vec<u8>) {
     let n = src.len();
     let r = k / 2;
-    // van Herk: running maxima from the left (`dst`) and the right (`scratch`) of blocks of k.
+    // van Herk: running maxima of blocks of k, from the left and from the right.
     scratch.clear();
-    scratch.resize(n, 0);
-    let mut left = vec![0u8; n];
+    scratch.resize(2 * n, 0);
+    let (left, right) = scratch.split_at_mut(n);
     for (i, v) in src.iter().enumerate() {
         left[i] = if i % k == 0 { *v } else { left[i - 1].max(*v) };
     }
     for i in (0..n).rev() {
-        scratch[i] = if i + 1 == n || (i + 1) % k == 0 {
+        right[i] = if i + 1 == n || (i + 1) % k == 0 {
             src[i]
         } else {
-            scratch[i + 1].max(src[i])
+            right[i + 1].max(src[i])
         };
     }
     for (i, d) in dst.iter_mut().enumerate() {
         let (a, b) = (i.saturating_sub(r), (i + r).min(n - 1));
         // A cut window can lie inside one block, where only one of the two runs fits.
         *d = if b - a + 1 == k {
-            scratch[a].max(left[b])
+            right[a].max(left[b])
         } else if a == 0 && b < k {
             left[b]
         } else {
@@ -151,6 +151,32 @@ mod tests {
     fn the_mean_repeats_the_edge() {
         // 3 × 1: (0+0+90)/3, (0+90+30)/3, (90+30+30)/3, the same in y.
         assert_eq!(mean(&[0, 90, 30], 3, 1, 3), [30, 40, 50]);
+    }
+
+    /// The picture the network was trained on (`training/ink.py`, OpenCV) against this one.
+    #[test]
+    fn the_ink_matches_the_training() {
+        let text = include_str!("../tests/data/ink.json");
+        let reference: serde_json::Value = serde_json::from_str(text).unwrap();
+        let expected: Vec<Vec<f32>> = serde_json::from_value(reference["ink"].clone()).unwrap();
+        let (w, h) = (240, 160);
+        let grey = |x: u32, y: u32| {
+            let paper = 220 - x / 2 - y / 4;
+            (if (x + 2 * y) % 61 < 3 {
+                paper * 2 / 5
+            } else {
+                paper
+            }) as u8
+        };
+        let px = (0..h).flat_map(|y| (0..w).map(move |x| grey(x, y)));
+        let ink = ink(&GrayImage::new(w, h, px.collect()).unwrap());
+        assert_eq!((expected.len(), expected[0].len()), (20, 80));
+        for (j, row) in expected.iter().enumerate() {
+            for (i, e) in row.iter().enumerate() {
+                let v = ink[j * 8 * w as usize + i * 3];
+                assert!((v - e / 255.0).abs() < 0.01, "{i} {j}: {v}, {e} / 255");
+            }
+        }
     }
 
     #[test]

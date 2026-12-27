@@ -1,4 +1,4 @@
-"""Downloads photos and annotations of CGHD (CC BY 4.0) to WORK/img and WORK/xml, about 1 GB.
+"""Downloads photos and annotations of CGHD (licence: README.md) to WORK/img and WORK/xml, about 1 GB.
 
     python fetch.py WORK
 

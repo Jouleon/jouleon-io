@@ -8,7 +8,7 @@
 //!
 //! The recogniser is a small neural network of our own (3.2 million weights, plain convolutions,
 //! CenterNet-like output), trained from scratch with the scripts in `training/` on photos of the
-//! dataset CGHD (CC BY 4.0, see `training/README.md`) and on symbols drawn by a program. It reads no
+//! dataset CGHD (source and licence: `training/README.md`) and on symbols drawn by a program. It reads no
 //! writing: [`PartClass::Text`] only says where some is.
 //!
 //! No I/O, no threads, no dependencies besides `jouleon-sketch`; any picture is valid input.
@@ -24,11 +24,12 @@ const CLASSES: usize = 16;
 /// The trained weights (`training/export.py`).
 const WEIGHTS: &[u8] = include_bytes!("../model/parts.bin");
 
-/// Longer side of the picture the network sees, px. Photos are reduced to it.
+/// Longer side of the picture the network sees, px. Larger photos are reduced to it; smaller ones
+/// are taken as they are, although the training only had pictures of this size.
 pub const WORKING_SIDE: u32 = 1024;
 
 /// What a found box holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum PartClass {
     /// Resistor (zigzag or box).
@@ -67,7 +68,7 @@ pub enum PartClass {
 
 impl PartClass {
     /// All classes in the order of the network's output.
-    pub const ALL: [PartClass; CLASSES] = [
+    pub const ALL: &[PartClass] = &[
         PartClass::Resistor,
         PartClass::Capacitor,
         PartClass::Inductor,
@@ -132,6 +133,25 @@ pub struct FoundPart {
     pub first_pin: (Edge, f32),
 }
 
+impl FoundPart {
+    /// A box with all its values, for a recogniser of another kind or a test.
+    pub fn new(
+        class: PartClass,
+        area: Rect,
+        score: f32,
+        second: (PartClass, f32),
+        first_pin: (Edge, f32),
+    ) -> Self {
+        Self {
+            class,
+            area,
+            score,
+            second,
+            first_pin,
+        }
+    }
+}
+
 /// Lowest score of a reported symbol.
 const LEAST: f32 = 0.25;
 
@@ -155,7 +175,7 @@ impl Detector {
     }
 
     /// Finds symbols and writing in `image`, the highest score first. The upright photo is
-    /// expected: a circuit on its side is read as it lies.
+    /// expected: the photo is not turned.
     pub fn detect(&self, image: &GrayImage) -> Vec<FoundPart> {
         let (small, _) = image.reduced(WORKING_SIDE);
         let (w, h) = (small.width() as usize, small.height() as usize);
@@ -244,14 +264,92 @@ fn peaks(out: &net::Map) -> Vec<FoundPart> {
     found
 }
 
-/// True if `b` is the symbol `a` found once more: the boxes cover each other for the most part.
-/// Writing inside a symbol (the name of an integrated circuit) is not the symbol.
+/// True if `b` is the symbol `a` found once more: the boxes cover each other for the most part, or a
+/// good deal of each other if both are of one kind (the halves of a wide transformer). Writing inside
+/// a symbol (the name of an integrated circuit) is not the symbol.
 fn same_place(a: &FoundPart, b: &FoundPart) -> bool {
     let (r, s) = (a.area, b.area);
     let w = (r.x1.min(s.x1) - r.x0.max(s.x0)).max(0.0);
     let h = (r.y1.min(s.y1) - r.y0.max(s.y0)).max(0.0);
     let both = w * h;
     let (ra, sa) = (r.width() * r.height(), s.width() * s.height());
-    both > 0.45 * (ra + sa - both)
+    let least = match a.class {
+        PartClass::Text => 0.45,
+        c if c == b.class => 0.3,
+        _ => 0.45,
+    };
+    both > least * (ra + sa - both)
         || (a.class == PartClass::Text) == (b.class == PartClass::Text) && both > 0.7 * ra.min(sa)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part(class: PartClass, area: [f32; 4]) -> FoundPart {
+        let [x0, y0, x1, y1] = area;
+        let other = (PartClass::Other, 0.1);
+        FoundPart::new(
+            class,
+            Rect::new(x0, y0, x1, y1),
+            0.8,
+            other,
+            (Edge::Top, 0.9),
+        )
+    }
+
+    #[test]
+    fn a_symbol_found_twice_is_one() {
+        use PartClass::{Diode, Other, Resistor, Text, Transformer};
+        let a = [0.0, 0.0, 100.0, 100.0];
+        // Common area 60 of 140: 0.43 of the area of both.
+        let b = [40.0, 0.0, 140.0, 100.0];
+        assert!(same_place(&part(Transformer, a), &part(Transformer, b)));
+        assert!(!same_place(&part(Resistor, a), &part(Diode, b)));
+        assert!(!same_place(&part(Text, a), &part(Text, b)));
+        // Side by side, a little overlap: 0.11.
+        let c = [80.0, 0.0, 180.0, 100.0];
+        assert!(!same_place(&part(Resistor, a), &part(Resistor, c)));
+        // A small box inside: the same symbol, unless it is the writing in it.
+        let d = [10.0, 10.0, 40.0, 40.0];
+        assert!(same_place(&part(Other, a), &part(Diode, d)));
+        assert!(!same_place(&part(Other, a), &part(Text, d)));
+    }
+
+    /// An output of 6 × 4 cells with one score well above the others at (2, 1).
+    #[test]
+    fn a_peak_becomes_a_box_with_side_and_second_kind() {
+        let (w, h) = (6, 4);
+        let mut out = net::Map {
+            c: net::OUTPUTS,
+            w,
+            h,
+            v: vec![0.0; net::OUTPUTS * w * h],
+        };
+        out.v[..CLASSES * w * h].fill(-9.0);
+        let mut set = |c: usize, x: usize, y: usize, v: f32| out.v[(c * h + y) * w + x] = v;
+        let diode = 3;
+        set(diode, 2, 1, 2.0);
+        // A lower neighbour is the same symbol, an equal one counts once.
+        set(diode, 3, 1, 1.0);
+        set(diode, 2, 2, 2.0);
+        set(0, 2, 1, -1.0);
+        // Edges: 1, 2, 1 and 2 cells away.
+        set(CLASSES + 1, 2, 1, 2f32.ln());
+        set(CLASSES + 3, 2, 1, 2f32.ln());
+        set(CLASSES + 4 + 3, 2, 1, 3.0);
+        let found = peaks(&out);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let f = found[0];
+        assert_eq!(f.class, PartClass::Diode);
+        assert!((f.score - 0.8808).abs() < 1e-3);
+        assert_eq!(f.second.0, PartClass::Resistor);
+        assert!((f.second.1 - 0.2689).abs() < 1e-3);
+        let a = f.area;
+        for (v, e) in [(a.x0, 12.0), (a.y0, -4.0), (a.x1, 28.0), (a.y1, 28.0)] {
+            assert!((v - e).abs() < 1e-3, "{a:?}");
+        }
+        assert_eq!(f.first_pin.0, Edge::Left);
+        assert!((f.first_pin.1 - 0.8700).abs() < 1e-3);
+    }
 }

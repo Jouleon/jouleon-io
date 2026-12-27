@@ -5,7 +5,9 @@
 "drafter": photos of two people of whom the training saw nothing. "circuit": circuits the training
 did not see, by people who drew others for it. "swap": the first ones with drawn IGBTs, MOSFETs and
 current sources in place of other parts. A drawing was photographed several times; every photo
-counts. Boxes count from the score from which `jouleon_io::sketch::find_parts` takes them.
+counts. Boxes count from the score from which `jouleon_io::sketch::find_parts` takes them. The parts
+inside the frame of an integrated circuit, a relay or an optocoupler and the windings of a
+transformer are not counted.
 """
 
 import json
@@ -25,6 +27,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TEXT = INDEX["text"]
 TERMINAL = INDEX["terminal"]
 LEAST, LEAST_TERMINAL = 0.25, 0.4
+SURE_SIDE = 0.8  # share from which find_parts takes a direction
+SURE = 0.7  # confidence below which the review asks
 
 
 def overlap(a, b):
@@ -62,7 +66,8 @@ def held_out(work):
 def compare(photos, found):
     total, right, seen, wrong = Counter(), Counter(), Counter(), Counter()
     directions, right_directions, mixed = Counter(), Counter(), Counter()
-    scores = []
+    sure, right_sure = 0, 0
+    scores = []  # (score, that of the next best kind, right)
     for (_, _, objects, ignore), boxes in zip(photos, found):
         boxes = [b for b in boxes if b[0] != TERMINAL or b[5] >= LEAST_TERMINAL]
         used = set()
@@ -81,7 +86,7 @@ def compare(photos, found):
             b = boxes[i]
             seen[kind] += 1
             if kind != TEXT:
-                scores.append((b[5], b[0] == kind))
+                scores.append((b[5], b[7], b[0] == kind))
             if b[0] != kind:
                 mixed[f"{CLASSES[kind]} as {CLASSES[b[0]]}"] += 1
                 continue
@@ -89,19 +94,23 @@ def compare(photos, found):
             if o[5] >= 0 and CLASSES[kind] in DIRECTED:
                 directions[kind] += 1
                 right_directions[kind] += b[8] == o[5]
+                if b[9] >= SURE_SIDE:
+                    sure += 1
+                    right_sure += b[8] == o[5]
         for i, b in enumerate(boxes):
             x, y = (b[1] + b[3]) / 2, (b[2] + b[4]) / 2
             if i not in used and not any(r[0] <= x <= r[2] and r[1] <= y <= r[3] for r in ignore):
                 wrong[b[0]] += 1
                 if b[0] != TEXT:
-                    scores.append((b[5], False))
+                    scores.append((b[5], b[7], False))
     symbols = [k for k in sorted(total) if k != TEXT]
     n = sum(total[k] for k in symbols)
     share = lambda c: sum(c[k] for k in symbols) / n
     print(f"  {len(photos)} photos, {n} symbols: {share(seen):.1%} found,")
     print(f"  {share(right):.1%} found with the right kind,")
     print(f"  {share(wrong) * n / len(photos):.2f} boxes per photo where no symbol is,")
-    print(f"  direction right {sum(right_directions.values())} of {sum(directions.values())}")
+    print(f"  direction right {sum(right_directions.values())} of {sum(directions.values())},")
+    print(f"  of the sure ones {right_sure} of {sure}")
     for k in [*symbols, TEXT]:
         d = f", direction {right_directions[k]} of {directions[k]}" if directions[k] else ""
         print(f"    {CLASSES[k]:15} {right[k]:5} of {total[k]:5}, {wrong[k]:4} false{d}")
@@ -110,7 +119,26 @@ def compare(photos, found):
     for lo in np.arange(LEAST, 1, 0.1):
         at = (scores[:, 0] >= lo) & (scores[:, 0] < lo + 0.1)
         if at.any():
-            print(f"  score {lo:.2f}: {scores[at, 1].mean():.0%} right of {at.sum()}")
+            print(f"  score {lo:.2f}: {scores[at, 2].mean():.0%} right of {at.sum()}")
+    return scores
+
+
+def features(scores):
+    logit = np.log(scores[:, :2] / (1 - scores[:, :2])).clip(-5, 5)
+    return np.c_[np.ones(len(scores)), logit]
+
+
+def confidence(fit_to, scores):
+    """Logistic fit of "right" to one set; what it says about another one."""
+    x, y, w = features(fit_to), fit_to[:, 2], np.zeros(3)
+    for _ in range(50):
+        p = 1 / (1 + np.exp(-x @ w))
+        w += np.linalg.solve((x * (p * (1 - p))[:, None]).T @ x, x.T @ (y - p))
+    p, y = 1 / (1 + np.exp(-features(scores) @ w)), scores[:, 2]
+    asked = p < SURE
+    print(f"  weights {w.round(2)}: {asked.mean():.0%} of the boxes are asked,")
+    print(f"  {(asked & (y == 0)).sum() / (y == 0).sum():.0%} of the wrong ones among them,")
+    print(f"  {1 - y[~asked].mean():.1%} of the others are wrong")
 
 
 def main(work):
@@ -130,10 +158,17 @@ def main(work):
     with ThreadPoolExecutor(n) as pool:
         for i, out in enumerate(pool.map(part, range(n))):
             found[i::n] = [json.loads(line) for line in out.stdout.splitlines()]
+    scores = {}
     for kind in ("drafter", "circuit", "swap"):
         at = [i for i, p in enumerate(photos) if p[0] == kind]
         print(kind)
-        compare([photos[i] for i in at], [found[i] for i in at])
+        scores[kind] = compare([photos[i] for i in at], [found[i] for i in at])
+    for a, b in (("drafter", "circuit"), ("circuit", "drafter")):
+        print(f"confidence fitted to {a}, used on {b}")
+        confidence(scores[a], scores[b])
+    both = np.concatenate([scores["drafter"], scores["circuit"]])
+    print("confidence fitted to both (the weights in jouleon_io::sketch::find_parts)")
+    confidence(both, both)
 
 
 if __name__ == "__main__":

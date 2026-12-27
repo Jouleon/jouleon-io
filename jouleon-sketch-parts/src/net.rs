@@ -259,18 +259,21 @@ impl Net {
             None => x.clone(),
         };
         let mut x = Map { c: 1, w, h, v: ink };
-        let mut stages = Vec::new();
-        for (_, blocks) in STAGES {
+        // The third and the fourth stage are joined again below.
+        let mut kept = Vec::new();
+        for (i, (_, blocks)) in STAGES.into_iter().enumerate() {
             x = conv(&x).relu();
             for _ in 0..blocks {
                 let a = conv(&x).relu();
                 x = conv(&a).plus(&x).relu();
             }
-            stages.push(x.clone());
+            if i == 2 || i == 3 {
+                kept.push(x.clone());
+            }
         }
-        let deep = conv(&stages[4]).relu();
-        let middle = conv(&stages[3]).relu();
-        let fine = conv(&stages[2]).relu();
+        let deep = conv(&x).relu();
+        let middle = conv(&kept[1]).relu();
+        let fine = conv(&kept[0]).relu();
         let y = conv(&deep.doubled().plus(&middle)).relu();
         let mut y = conv(&y.doubled().plus(&fine)).relu();
         for _ in 0..2 {

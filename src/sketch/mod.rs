@@ -226,7 +226,7 @@ pub enum IssueCode {
     PartName,
     /// The recogniser is not sure of the kind or the writing of a part.
     Unsure,
-    /// The direction of a diode, source or transistor is not known.
+    /// The direction of a diode, source, transistor or amplifier is not known.
     Polarity,
     /// The number of wires at a transformer does not fit its windings.
     Windings,
@@ -251,7 +251,7 @@ pub enum IssueCode {
     SmallPhoto,
     /// The writing next to the part could not be read as a value.
     ValueUnreadable,
-    /// No value is written; the editor default is used.
+    /// No value is written; the editor default is used. At a terminal: no name is written.
     ValueMissing,
     /// The value is far from usual ones; probably a prefix was not read.
     ValueUnlikely,
@@ -615,6 +615,9 @@ fn place(part: &DraftPart, contacts: &[Point], read: usize) -> (Placed, Option<I
             (table, r, turned(&area, table, r))
         }
         SymbolKind::OpAmp => {
+            if part.first_pin.is_none() && part.pins.is_none() {
+                problem = Some(IssueCode::Polarity);
+            }
             // The output of the unturned symbol points to the right.
             let r = match part.first_pin.unwrap_or(Side::Right) {
                 Side::Right => Rotation::R0,
@@ -1005,6 +1008,9 @@ pub fn review(draft: &SketchDraft, trace: Option<&Trace>) -> SketchReview {
                 Some(SymbolKind::Igbt) => format!("{}: which end is the collector?", p.name),
                 Some(SymbolKind::CurrentSource) => {
                     format!("{}: in which direction does the current flow?", p.name)
+                }
+                Some(SymbolKind::OpAmp) => {
+                    format!("{}: on which side is the output?", p.name)
                 }
                 _ => format!("{}: which end is plus?", p.name),
             }),
@@ -1507,6 +1513,11 @@ pub fn review(draft: &SketchDraft, trace: Option<&Trace>) -> SketchReview {
     // --- Values.
     let mut parts = Vec::with_capacity(n);
     let mut starting: Vec<String> = Vec::new();
+    let labels = draft
+        .parts
+        .iter()
+        .filter(|p| p.kind == Some(SymbolKind::NetLabel));
+    let terminals = labels.count();
     for (i, p) in draft.parts.iter().enumerate() {
         let q = &placed[i];
         let usable = p.kind.filter(|_| !q.defs.is_empty());
@@ -1537,6 +1548,21 @@ pub fn review(draft: &SketchDraft, trace: Option<&Trace>) -> SketchReview {
                     p,
                 ));
             }
+        }
+        // Two of them are one net only if they are called the same.
+        if p.kind == Some(SymbolKind::NetLabel) && text.is_empty() && terminals > 1 {
+            issues.push(at_part(
+                issue(
+                    IssueCode::ValueMissing,
+                    IssueLevel::Check,
+                    &p.name,
+                    format!(
+                        "{}: no name was read at this terminal; terminals of one name are connected",
+                        p.name
+                    ),
+                ),
+                p,
+            ));
         }
         if source == Some(ValueSource::Default) && (value.is_some() || transformer) {
             let what = if p.kind == Some(SymbolKind::Transformer) {

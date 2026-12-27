@@ -98,7 +98,7 @@ fn nets_of_held_out_photos() {
         all += n.1;
     }
     println!("{right} of {all} nets");
-    // 82 of 91 with the weights of 2026-12-27; the margin is for other weights that are as good.
+    // 83 of 91 with the weights of 2026-12-27; the margin is for other weights that are as good.
     assert!(right >= 75, "{right} of {all} nets");
 }
 

@@ -12,7 +12,7 @@ def ink(grey):
     k = max(3, round(max(h, w) / 40)) | 1
     # The paper: closing removes strokes thinner than k, the mean smooths what is left.
     paper = cv2.morphologyEx(
-        cv2.blur(grey, (3, 3)),
+        cv2.blur(grey, (3, 3), borderType=cv2.BORDER_REPLICATE),
         cv2.MORPH_CLOSE,
         np.ones((k, k), np.uint8),
         borderType=cv2.BORDER_REPLICATE,

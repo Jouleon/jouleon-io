@@ -1,10 +1,11 @@
 # Test photos
 
-Photos of hand-drawn circuits from the dataset
-[CGHD – Circuit Graph Hand-Drawn](https://huggingface.co/datasets/lowercaseonly/cghd)
-(F. Thoma, J. Bayer, Y. Li, A. Dengel, "A Public Ground-Truth Dataset for Handwritten Circuit
-Diagram Images", ICDAR 2021 workshops), licence
-[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes: converted to grey, reduced to
+Photos of hand-drawn circuits from the dataset CGHD (F. Thoma, J. Bayer, Y. Li, A. Dengel, "A
+Public Ground-Truth Dataset for Handwritten Circuit Diagram Images", ICDAR 2021 workshops),
+published by the authors on [Zenodo](https://zenodo.org/records/17469897) under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The files were taken from the copy at
+[Hugging Face](https://huggingface.co/datasets/lowercaseonly/cghd), whose page names older licences
+(CC BY 3.0 in its metadata, CC BY-SA 3.0 in its text). Changes: converted to grey, reduced to
 at most 1600 px, saved again as JPEG. The files keep their names (`C<circuit>_D<drawing>_P<photo>`).
 
 Each `.json` file holds the part boxes and the label boxes of the dataset's annotation (px of the
