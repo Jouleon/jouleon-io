@@ -35,8 +35,8 @@ pub use filter::{analyse_filter, FilterAnalysis, FilterSettings, STABILITY_RESER
 pub use insert::insert_network;
 pub use measurement::{limit_from_csv, read_measurement, MeasuredCurve, Measurement};
 pub use tradeoff::{
-    apply_trade_off, trade_off, trade_off_project, TradeOffPoint, TradeOffResult, TradeOffSettings,
-    MAX_TRADE_OFF_POINTS,
+    apply_trade_off, apply_trade_off_to_circuit, trade_off, trade_off_project, TradeOffPoint,
+    TradeOffResult, TradeOffSettings, MAX_TRADE_OFF_POINTS,
 };
 
 use crate::circuit::CircuitRunError;

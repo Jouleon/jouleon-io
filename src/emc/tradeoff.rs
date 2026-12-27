@@ -16,7 +16,7 @@ use super::{
 use crate::circuit::CircuitRunError;
 use crate::parallel::{map_points, threads};
 use crate::schematic::{Schematic, SymbolData};
-use crate::{Project, Study};
+use crate::{CircuitAnalysis, Project, Study};
 
 /// Most points of one [`trade_off`] (count).
 pub const MAX_TRADE_OFF_POINTS: usize = 100;
@@ -278,27 +278,41 @@ pub fn apply_trade_off(
     emc: Option<&EmcSettings>,
     point: &TradeOffPoint,
 ) -> Result<(), CircuitRunError> {
-    let (schematic, emc) = own_circuit(project, emc)?;
-    let ratio = highest_frequency(schematic)? / point.f_sw;
-    let same = (ratio - 1.0).abs() < 1e-12;
-    let (s, mut new) = with_values(schematic, &emc, None, (!same).then_some(point.f_sw))?;
-    if let Some(e) = &mut new.edges {
-        e.drive.r_g_on = point.r_g_on;
-        e.drive.r_g_off = point.r_g_off;
-    }
+    let (_, emc) = own_circuit(project, emc)?;
     if let Study::Circuit {
         schematic,
         analysis,
         ..
     } = &mut project.study
     {
-        *schematic = s;
-        analysis.emc = Some(new);
-        if !same {
-            analysis.t_stop *= ratio;
-            analysis.h_max *= ratio;
-            analysis.period = analysis.period.map(|t| t * ratio);
-        }
+        apply_trade_off_to_circuit(schematic, analysis, &emc, point)?;
+    }
+    Ok(())
+}
+
+/// [`apply_trade_off`] for a circuit without a project: `emc` with the gate resistances of `point`
+/// goes into `analysis`.
+///
+/// Errors: [`CircuitRunError::Settings`] without real edges or a gate; nothing changes then.
+pub fn apply_trade_off_to_circuit(
+    schematic: &mut Schematic,
+    analysis: &mut CircuitAnalysis,
+    emc: &EmcSettings,
+    point: &TradeOffPoint,
+) -> Result<(), CircuitRunError> {
+    let ratio = highest_frequency(schematic)? / point.f_sw;
+    let same = (ratio - 1.0).abs() < 1e-12;
+    let (s, mut new) = with_values(schematic, emc, None, (!same).then_some(point.f_sw))?;
+    if let Some(e) = &mut new.edges {
+        e.drive.r_g_on = point.r_g_on;
+        e.drive.r_g_off = point.r_g_off;
+    }
+    *schematic = s;
+    analysis.emc = Some(new);
+    if !same {
+        analysis.t_stop *= ratio;
+        analysis.h_max *= ratio;
+        analysis.period = analysis.period.map(|t| t * ratio);
     }
     Ok(())
 }
