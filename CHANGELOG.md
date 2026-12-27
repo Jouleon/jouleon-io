@@ -26,6 +26,20 @@ All notable changes to `jouleon-io` are listed here. The format follows
   `Symbol::parasitics` and `CircuitAnalysis::emc`.
 - Pin jouleon-core 3.8.0 and jouleon-library 3.5.0.
 
+## [5.2.1] - 2026-12-27
+
+### Removed
+
+- The part recognition of 5.2.0 (crate `jouleon-sketch-parts`, `sketch::find_parts` and the questions
+  that came with it) is taken back and does not ship for now. The work goes on in the branch
+  `agent/409-offline-parts-cghd` (jouleon/jouleon#409). The code is that of 5.1.1. No repository
+  pinned 5.2.0, so this is a patch version although the API of 5.2.0 is gone.
+
+## [5.2.0] - 2026-12-27 (withdrawn)
+
+- Offline part recognition for photos of hand-drawn circuits, trained on the CGHD dataset. Taken back
+  in 5.2.1; do not pin this version.
+
 ## [5.1.1] - 2026-12-27
 
 ### Changed
