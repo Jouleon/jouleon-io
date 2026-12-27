@@ -280,6 +280,7 @@ pub(super) fn from_circuit(circuit: &Circuit, title: &str) -> Result<Schematic, 
                 rotation: Rotation::R0,
                 mirror: false,
                 part: None,
+                parasitics: Default::default(),
             });
             for ((mut points, vx), n) in routes.into_iter().zip(nodes) {
                 if n == NodeId::GROUND {
@@ -290,6 +291,7 @@ pub(super) fn from_circuit(circuit: &Circuit, title: &str) -> Result<Schematic, 
                         rotation: Rotation::R0,
                         mirror: false,
                         part: None,
+                        parasitics: Default::default(),
                     });
                     continue;
                 }
@@ -313,6 +315,7 @@ pub(super) fn from_circuit(circuit: &Circuit, title: &str) -> Result<Schematic, 
             rotation,
             mirror: false,
             part: None,
+            parasitics: Default::default(),
         });
         // Top pin (never ground: a ≠ b) straight up to its bus.
         wires.push(Wire {
@@ -327,6 +330,7 @@ pub(super) fn from_circuit(circuit: &Circuit, title: &str) -> Result<Schematic, 
                 rotation: Rotation::R0,
                 mirror: false,
                 part: None,
+                parasitics: Default::default(),
             });
         } else {
             // Down, one column right, then up to the bus: never through the top pin.
@@ -368,6 +372,7 @@ pub(super) fn from_circuit(circuit: &Circuit, title: &str) -> Result<Schematic, 
             rotation: Rotation::R0,
             mirror: false,
             part: None,
+            parasitics: Default::default(),
         });
     }
     symbols.extend(extra);

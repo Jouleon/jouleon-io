@@ -187,13 +187,6 @@ pub fn detail_window(
             return Err(bad(format!("{name} must be finite and > 0 s, got {t}")));
         }
     }
-    if !(s.l_stray.is_finite() && s.l_stray >= 0.0) {
-        return Err(bad(format!(
-            "l_stray must be finite and >= 0 H, got {}",
-            s.l_stray
-        )));
-    }
-    s.drive.validate()?;
     let (first, last) = match (run.times.first(), run.times.last()) {
         (Some(a), Some(b)) => (*a, *b),
         _ => return Err(bad("the ideal run has no points".into())),
@@ -204,12 +197,42 @@ pub fn detail_window(
             s.t_edge
         )));
     }
+    let devices = window_devices(c, s.t_j, s.l_stray, &s.drive, &s.device, &s.devices)?;
+    Ok(DetailWindow {
+        t_start: (s.t_edge - s.t_before).max(first),
+        // Every turn-on comes later by t_dead.
+        t_stop: (s.t_edge + s.t_dead + s.t_after).min(last),
+        t_dead: s.t_dead,
+        devices,
+    })
+}
+
+/// Real device models of all switches and diodes of `c` for a detail window: MOSFETs with the
+/// datasheet values of `own`, or `device` where it does not name them, at the junction temperature
+/// `t_j` (°C), with `l_stray` (H) in the drain lead; drawn diodes as in [`detail_window`].
+///
+/// Errors ([`Error::InvalidParameter`]): a value out of range, a device for a switch that does not
+/// exist, invalid datasheet values.
+pub(crate) fn window_devices(
+    c: &Circuit,
+    t_j: f64,
+    l_stray: f64,
+    drive: &GateDrive,
+    device: &DetailedMosfet,
+    own: &[DeviceChoice],
+) -> Result<Vec<WindowDevice>> {
+    if !(l_stray.is_finite() && l_stray >= 0.0) {
+        return Err(bad(format!(
+            "l_stray must be finite and >= 0 H, got {l_stray}"
+        )));
+    }
+    drive.validate()?;
     let is_switch = |name: &str| {
         c.elements
             .iter()
             .any(|e| e.name == name && matches!(e.kind, ElementKind::Switch { .. }))
     };
-    if let Some(d) = s.devices.iter().find(|d| !is_switch(&d.element)) {
+    if let Some(d) = own.iter().find(|d| !is_switch(&d.element)) {
         return Err(bad(format!(
             "the circuit has no MOSFET called {}",
             d.element
@@ -228,19 +251,18 @@ pub fn detail_window(
     for e in &c.elements {
         let kind = match e.kind {
             ElementKind::Switch { .. } => {
-                let d = s
-                    .devices
+                let d = own
                     .iter()
                     .find(|d| d.element == e.name)
-                    .map_or(&s.device, |d| &d.device);
+                    .map_or(device, |d| &d.device);
                 WindowDeviceKind::Mosfet {
                     body: body_of(&e.name),
                     model: Box::new(d.model()?),
                     package: Package {
-                        l_d: d.package.l_d + s.l_stray,
+                        l_d: d.package.l_d + l_stray,
                         ..d.package
                     },
-                    drive: s.drive,
+                    drive: *drive,
                 }
             }
             ElementKind::Diode { r_on, v_f0, .. } => {
@@ -261,17 +283,11 @@ pub fn detail_window(
         };
         devices.push(WindowDevice {
             element: e.name.clone(),
-            t_j: s.t_j,
+            t_j,
             kind,
         });
     }
-    Ok(DetailWindow {
-        t_start: (s.t_edge - s.t_before).max(first),
-        // Every turn-on comes later by t_dead.
-        t_stop: (s.t_edge + s.t_dead + s.t_after).min(last),
-        t_dead: s.t_dead,
-        devices,
-    })
+    Ok(devices)
 }
 
 /// Switches that are off and hold a negative voltage somewhere in the window of the ideal run.

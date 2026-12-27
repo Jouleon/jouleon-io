@@ -19,6 +19,7 @@ fn sym(name: &str, data: SymbolData, x: i32, y: i32, rotation: Rotation) -> Symb
         rotation,
         mirror: false,
         part: None,
+        parasitics: Default::default(),
     }
 }
 

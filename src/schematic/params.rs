@@ -5,7 +5,7 @@
 
 use jouleon_core::circuit::{Pwm, Waveform};
 
-use super::{Symbol, SymbolData};
+use super::{Symbol, SymbolData, SymbolKind};
 
 const GATE: [&str; 4] = ["f_sw", "duty", "phase", "t_dead"];
 const SINE: [&str; 3] = ["sine_amplitude", "sine_f_m", "sine_angle"];
@@ -41,7 +41,8 @@ fn gate_keys(g: &Pwm) -> Vec<&'static str> {
 /// them. A transformer has `l_m` (H) and per winding k `w{k}_turns`, `w{k}_r` (Ω),
 /// `w{k}_l_leak` (H), `w{k}_i0` (A) (no core keys). A VCVS has `gain` (V/V), a VCCS `gm`
 /// (S), an operational amplifier with a single-pole model `a_ol` (V/V), `gbw` (Hz) and
-/// `r_out` (Ω). The ideal operational amplifier, ground, net label, probe and piecewise-linear sources have
+/// `r_out` (Ω), an artificial network `l` (H), `c_supply` and `c_couple` (F), `r_measure`
+/// and `r_bleed` (Ω). The ideal operational amplifier, ground, net label, probe and piecewise-linear sources have
 /// none.
 pub fn symbol_parameters(symbol: &Symbol) -> Vec<&'static str> {
     let part = symbol.part.is_some();
@@ -102,6 +103,7 @@ pub fn symbol_parameters(symbol: &Symbol) -> Vec<&'static str> {
         SymbolData::Vcvs { .. } => vec!["gain"],
         SymbolData::Vccs { .. } => vec!["gm"],
         SymbolData::OpAmp { model: Some(_) } => vec!["a_ol", "gbw", "r_out"],
+        SymbolData::Lisn(_) => vec!["l", "c_supply", "c_couple", "r_measure", "r_bleed"],
         SymbolData::OpAmp { model: None }
         | SymbolData::Ground
         | SymbolData::NetLabel { .. }
@@ -219,6 +221,14 @@ fn field<'a>(data: &'a mut SymbolData, key: &str) -> Option<&'a mut f64> {
             "r_out" => Some(&mut m.r_out),
             _ => None,
         },
+        SymbolData::Lisn(an) => match key {
+            "l" => Some(&mut an.l),
+            "c_supply" => Some(&mut an.c_supply),
+            "c_couple" => Some(&mut an.c_couple),
+            "r_measure" => Some(&mut an.r_measure),
+            "r_bleed" => Some(&mut an.r_bleed),
+            _ => None,
+        },
         SymbolData::OpAmp { model: None }
         | SymbolData::Ground
         | SymbolData::NetLabel { .. }
@@ -254,8 +264,10 @@ pub fn symbol_parameter_unit(symbol: &Symbol, key: &str) -> &'static str {
         };
     }
     match key {
-        "r" | "r_on" | "r_off" | "r_out" | "body_r_on" | "diode_r_on" => "Ω",
-        "c" => "F",
+        "r" | "r_on" | "r_off" | "r_out" | "body_r_on" | "diode_r_on" | "r_measure" | "r_bleed" => {
+            "Ω"
+        }
+        "c" | "c_supply" | "c_couple" => "F",
         "l" | "l_m" => "H",
         "v0" | "v_f0" | "v_ce0" | "body_v_f0" | "diode_v_f0" => "V",
         "i0" => "A",
@@ -294,6 +306,71 @@ pub fn set_symbol_parameter(symbol: &mut Symbol, key: &str, value: f64) -> Resul
     Ok(())
 }
 
+/// Keys of the parasitics ([`super::Parasitics`]) that a symbol of this kind can have: `esr`,
+/// `esl` of a capacitor, `c_par` of an inductor, `c_case` of a switch, diode, MOSFET or IGBT.
+///
+/// They are kept apart from [`symbol_parameters`], because they do not act in the loss
+/// calculation: a sweep over one would show no effect.
+pub fn parasitic_parameters(kind: SymbolKind) -> &'static [&'static str] {
+    match kind {
+        SymbolKind::Capacitor => &["esr", "esl"],
+        SymbolKind::Inductor => &["c_par"],
+        SymbolKind::Switch | SymbolKind::Diode | SymbolKind::Mosfet | SymbolKind::Igbt => {
+            &["c_case"]
+        }
+        _ => &[],
+    }
+}
+
+/// SI unit symbol of the parasitic `key`.
+pub fn parasitic_parameter_unit(key: &str) -> &'static str {
+    match key {
+        "esr" => "Ω",
+        "esl" => "H",
+        _ => "F",
+    }
+}
+
+/// The parasitic `key` of `symbol` in its SI unit; `None` if it is not given or not a key of the
+/// symbol ([`parasitic_parameters`]).
+pub fn parasitic_parameter(symbol: &Symbol, key: &str) -> Option<f64> {
+    if !parasitic_parameters(symbol.kind()).contains(&key) {
+        return None;
+    }
+    let p = &symbol.parasitics;
+    match key {
+        "esr" => p.esr,
+        "esl" => p.esl,
+        "c_par" => p.c_par,
+        _ => p.c_case,
+    }
+}
+
+/// Sets the parasitic `key` of `symbol` to `value` (SI unit of the key, finite, ≥ 0); 0 removes
+/// it.
+///
+/// Errors: a message naming the symbol for a key that it does not have or a value out of range.
+pub fn set_parasitic_parameter(symbol: &mut Symbol, key: &str, value: f64) -> Result<(), String> {
+    let label = symbol.label();
+    if !parasitic_parameters(symbol.kind()).contains(&key) {
+        return Err(format!("{label} has no parasitic \"{key}\""));
+    }
+    if !(value.is_finite() && value >= 0.0) {
+        return Err(format!(
+            "{label}.{key} = {value} must be finite and ≥ 0 (0: none)"
+        ));
+    }
+    let p = &mut symbol.parasitics;
+    let field = match key {
+        "esr" => &mut p.esr,
+        "esl" => &mut p.esl,
+        "c_par" => &mut p.c_par,
+        _ => &mut p.c_case,
+    };
+    *field = (value > 0.0).then_some(value);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,6 +384,7 @@ mod tests {
             rotation: Rotation::R0,
             mirror: false,
             part: None,
+            parasitics: Default::default(),
         }
     }
 

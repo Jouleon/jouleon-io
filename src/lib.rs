@@ -5,14 +5,15 @@
 //! older versions are migrated on load, newer ones are rejected with a clear error.
 //!
 //! The schema of the 1.x format (version 7) is specified in `docs/project-format.md`; the
-//! current version ([`FORMAT_VERSION`] = 15) adds optional sections (8), the own-circuit
+//! current version ([`FORMAT_VERSION`] = 16) adds optional sections (8), the own-circuit
 //! study (9, [`Study::Circuit`], run by [`simulate_schematic`]), library parts in the
 //! schematic (10), the v2.3.0 converter templates with a stored schematic on every
 //! template study (11, [`registry`]) and the transformer, core-material and lifetime keys
 //! (12, [`evaluate_transformer`]), the multi-parameter sweep (13, [`sweep_project`]) and the
 //! controller script of an own circuit (14, [`CircuitController`]), the inductor of every
 //! topology with a plain filter inductor and the capacitor ESR (15, [`Study::inductor`],
-//! [`Simulation::esr`]); the migration history is in `SCHEMA.md`. This crate only stores data: it holds no
+//! [`Simulation::esr`]) and the artificial network, parasitics and settings of the EMC analysis
+//! (16, [`emc`]); the migration history is in `SCHEMA.md`. This crate only stores data: it holds no
 //! physics and checks only structure (finite numbers, unique and resolvable ids), never
 //! physical validity, which `jouleon-core` checks when it calculates.
 //!
@@ -49,6 +50,9 @@
 //! wires and net labels, net extraction to a `Circuit`, automatic placement of a netlist and
 //! SPICE export.
 //!
+//! [`emc`] calculates the conducted emission (disturbance voltage) of a schematic with an
+//! artificial network and compares it with limits.
+//!
 //! [`sketch`] turns the parts found in the photo of a hand-drawn circuit into such a schematic:
 //! wires from the picture, hand-written values, every doubt as a question to the user.
 //!
@@ -62,6 +66,7 @@ mod dab;
 pub mod detail;
 mod document;
 mod edit;
+pub mod emc;
 mod evaluate;
 mod inductor;
 mod isolated;
@@ -171,7 +176,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Current project format version, written by [`ProjectFile::to_json`] and [`Project::to_json`].
-pub const FORMAT_VERSION: u32 = 15;
+pub const FORMAT_VERSION: u32 = 16;
 
 /// Oldest project format version that [`Project::from_json`] can still open (and migrate).
 pub const OLDEST_SUPPORTED_VERSION: u32 = 1;
@@ -199,7 +204,7 @@ pub fn check_file_size(bytes: u64) -> Result<(), IoError> {
     }
 }
 
-/// A Jouleon project (format version 15): parts, thermal setup, study, simulation settings and
+/// A Jouleon project (format version 16): parts, thermal setup, study, simulation settings and
 /// the optional load profile and optimizer settings.
 ///
 /// The format version is not a field: it is written by [`Project::to_json`] and checked by
@@ -907,6 +912,26 @@ pub(crate) fn write_json(
     })?)
 }
 
+/// The first version-16 feature the project uses, for messages; `None` if it uses none.
+fn v16_feature(p: &Project) -> Option<&'static str> {
+    let schematic = match &p.study {
+        Study::Circuit {
+            analysis: CircuitAnalysis { emc: Some(_), .. },
+            ..
+        } => return Some("study.analysis.emc"),
+        Study::Circuit { schematic, .. } => schematic,
+        s => s.template_schematic()?,
+    };
+    let is_lisn = |s: &schematic::Symbol| matches!(s.data, schematic::SymbolData::Lisn(_));
+    if schematic.symbols.iter().any(is_lisn) {
+        Some("schematic symbol \"lisn\"")
+    } else if schematic.symbols.iter().any(|s| !s.parasitics.is_empty()) {
+        Some("schematic symbol \"parasitics\"")
+    } else {
+        None
+    }
+}
+
 /// The first version-15 feature the project uses, for messages; `None` if it uses none.
 fn v15_feature(p: &Project) -> Option<&'static str> {
     if p.simulation.esr.is_some() {
@@ -1124,9 +1149,19 @@ pub(crate) fn read_document(s: &str) -> Result<(Project, Library), IoError> {
         // nothing but the version).
         // Version 15 adds `study.inductor` of the half bridge, boost, full bridge and push-pull
         // and `simulation.esr` (migration v14 → v15: nothing but the version).
-        9..=15 => serde_json::from_value::<Project>(value)?,
+        // Version 16 adds the schematic symbol `lisn`, the `parasitics` of a symbol and
+        // `study.analysis.emc` of an own circuit (migration v15 → v16: nothing but the version).
+        9..=16 => serde_json::from_value::<Project>(value)?,
         v => return Err(IoError::UnsupportedVersion(v)),
     };
+    if version < 16 {
+        if let Some(what) = v16_feature(&project) {
+            return Err(IoError::Invalid(format!(
+                "format version {version} has no {what} (added in version 16); set \
+                 format_version to 16 to keep it"
+            )));
+        }
+    }
     if version < 15 {
         if let Some(what) = v15_feature(&project) {
             return Err(IoError::Invalid(format!(
@@ -1568,7 +1603,7 @@ mod tests {
     fn round_trip_is_lossless() {
         let p = full_project();
         let s = p.to_json().unwrap();
-        assert!(s.trim_start().starts_with("{\n  \"format_version\": 15,"));
+        assert!(s.trim_start().starts_with("{\n  \"format_version\": 16,"));
         let q = Project::from_json(&s).unwrap();
         assert_eq!(q, p);
         // Writing again gives the identical text.
@@ -1603,9 +1638,9 @@ mod tests {
 
     #[test]
     fn newer_version_is_rejected_with_clear_message() {
-        let s = edit(|v| v["format_version"] = 16.into());
+        let s = edit(|v| v["format_version"] = 17.into());
         let e = Project::from_json(&s).unwrap_err();
-        assert!(matches!(e, IoError::UnsupportedVersion(16)));
+        assert!(matches!(e, IoError::UnsupportedVersion(17)));
         assert!(e.is_newer_version());
         assert!(e.to_string().contains("newer"), "{e}");
         assert!(e.to_string().contains("update Jouleon"), "{e}");

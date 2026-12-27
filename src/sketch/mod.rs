@@ -19,6 +19,7 @@ mod value;
 use std::collections::{BTreeMap, BTreeSet};
 
 use jouleon_core::circuit::{Pwm, Waveform};
+use jouleon_core::emc::ArtificialNetwork;
 use serde::{Deserialize, Serialize};
 
 pub use jouleon_sketch::{
@@ -818,6 +819,7 @@ fn default_data(kind: SymbolKind, windings: usize) -> Option<SymbolData> {
         SymbolKind::Vcvs => SymbolData::Vcvs { gain: 10.0 },
         SymbolKind::Vccs => SymbolData::Vccs { gm: 1e-3 },
         SymbolKind::OpAmp => SymbolData::OpAmp { model: None },
+        SymbolKind::Lisn => SymbolData::Lisn(ArtificialNetwork::LINE_50_UH),
         SymbolKind::Ground => SymbolData::Ground,
         SymbolKind::NetLabel => SymbolData::NetLabel { net: String::new() },
         SymbolKind::Probe => SymbolData::Probe,

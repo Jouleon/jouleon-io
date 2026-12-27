@@ -219,6 +219,7 @@ impl<'c> Layout<'c> {
             rotation,
             mirror: false,
             part: part.map(str::to_string),
+            parasitics: Default::default(),
         });
         Ok(())
     }
@@ -243,6 +244,7 @@ impl<'c> Layout<'c> {
             rotation: Rotation::R0,
             mirror: false,
             part: None,
+            parasitics: Default::default(),
         });
     }
 

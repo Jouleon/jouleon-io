@@ -17,6 +17,7 @@ use jouleon_core::circuit::{
 use serde::{Deserialize, Serialize};
 
 use crate::controller::{CircuitController, ControllerError, ControllerTrace, ScriptController};
+use crate::emc::EmcSettings;
 use crate::schematic::{Schematic, SchematicError, SchematicNetlist};
 
 /// Which analysis runs the schematic of an own-circuit study.
@@ -55,6 +56,10 @@ pub struct CircuitAnalysis {
     /// symbols. The periodic analyses refuse an enabled controller.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub controller: Option<CircuitController>,
+    /// Settings of the EMC analysis ([`crate::emc::analyse_emission`], since format version 16);
+    /// `None`: the defaults of [`EmcSettings`]. The other analyses do not use them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emc: Option<EmcSettings>,
 }
 
 impl Default for CircuitAnalysis {
@@ -68,6 +73,7 @@ impl Default for CircuitAnalysis {
             period: None,
             dc_start: false,
             controller: None,
+            emc: None,
         }
     }
 }
@@ -86,6 +92,9 @@ impl CircuitAnalysis {
         if let Some(c) = &self.controller {
             c.validate().map_err(|e| e.to_string())?;
         }
+        if let Some(e) = &self.emc {
+            e.validate()?;
+        }
         Ok(())
     }
 }
@@ -94,7 +103,7 @@ impl CircuitAnalysis {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CircuitElementPower {
     /// Element name (the symbol name, `<name>.gm`, `.r`, `.c`, `.buf`, `.ro` for the parts of a
-    /// single-pole amplifier, or `<name>.body` / `<name>.diode` for the antiparallel
+    /// single-pole amplifier, `<name>.1.L` … for those of an artificial network, or `<name>.body` / `<name>.diode` for the antiparallel
     /// diode of a MOSFET / IGBT).
     pub element: String,
     /// Index of the symbol it belongs to in [`Schematic::symbols`] (`None` if not found).
@@ -387,6 +396,9 @@ fn element_power(
                                         // Elements of a single-pole amplifier.
                                         || (y.kind() == crate::schematic::SymbolKind::OpAmp
                                             && [".gm", ".r", ".c", ".buf", ".ro"].contains(&r))
+                                        // Both lines of an artificial network.
+                                        || (y.kind() == crate::schematic::SymbolKind::Lisn
+                                            && (r.starts_with(".1.") || r.starts_with(".2.")))
                             }))
                 }),
                 p: w.average_power(c, j, t_a, t_b)

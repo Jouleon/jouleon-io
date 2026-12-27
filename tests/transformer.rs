@@ -23,6 +23,7 @@ fn sym(name: &str, data: SymbolData, x: i32, y: i32) -> Symbol {
         rotation: Rotation::R0,
         mirror: false,
         part: None,
+        parasitics: Default::default(),
     }
 }
 

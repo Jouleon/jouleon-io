@@ -77,6 +77,7 @@ fn stored_schematic_gives_the_template_mode3_losses() {
                 period: Some(period),
                 dc_start: false,
                 controller: None,
+                emc: None,
             },
             junction_temperature: Some(T_J),
         },

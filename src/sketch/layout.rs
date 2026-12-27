@@ -54,6 +54,7 @@ fn symbol(p: &ReviewPart) -> Option<Symbol> {
         rotation: p.rotation,
         mirror: false,
         part: None,
+        parasitics: Default::default(),
     })
 }
 
@@ -343,6 +344,7 @@ fn tag(name: &str, at: GridPoint) -> Symbol {
         rotation: Rotation::R0,
         mirror: false,
         part: None,
+        parasitics: Default::default(),
     }
 }
 

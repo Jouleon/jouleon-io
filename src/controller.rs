@@ -384,7 +384,7 @@ pub fn controller_signals(schematic: &Schematic) -> Vec<String> {
         }
     }
     for s in &schematic.symbols {
-        let single = !matches!(s.data, SymbolData::OpAmp { .. });
+        let single = !matches!(s.data, SymbolData::OpAmp { .. } | SymbolData::Lisn(_));
         if s.kind().is_element() && single && !s.name.is_empty() {
             add(format!("i({})", s.name));
         }
