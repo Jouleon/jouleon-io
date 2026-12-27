@@ -1,5 +1,5 @@
 //! Import of hand-drawn circuits ([`jouleon_io::sketch`]): real photos from `jouleon-sketch/tests/data`
-//! (CGHD) with the parts as a recogniser reports them. The expected circuits are read
+//! (CGHD, CC BY 4.0) with the parts as a recogniser reports them. The expected circuits are read
 //! from the photos by hand.
 
 use std::collections::BTreeSet;
@@ -239,32 +239,6 @@ fn a_missing_direction_is_a_question() {
     // A direction across the wires is a mistake of the recogniser: ask again.
     d.parts[2].first_pin = serde_json::from_str("\"left\"").unwrap();
     assert_eq!(review(&d, Some(&t)).issues[0].code, IssueCode::Polarity);
-}
-
-#[test]
-fn the_output_of_an_amplifier_and_the_name_of_a_terminal_are_asked() {
-    let of = |json: &str| {
-        let r = review(&draft(json), None);
-        let asked = |c| r.issues.iter().filter(|i| i.code == c).count();
-        (asked(IssueCode::Polarity), asked(IssueCode::ValueMissing))
-    };
-    let two = |amplifier: &str, first: &str| {
-        of(&format!(
-            r#"{{"width": 400, "height": 300, "parts": [
-                {{"name": "U1", "kind": "op_amp", "box": [100, 100, 160, 160]{amplifier}}},
-                {{"name": "N1", "kind": "net_label", "box": [20, 100, 30, 110]{first}}},
-                {{"name": "N2", "kind": "net_label", "box": [300, 100, 310, 110]}}]}}"#
-        ))
-    };
-    assert_eq!(two("", ""), (1, 2));
-    assert_eq!(
-        two(r#", "first_pin": "left""#, r#", "text": "Vcc""#),
-        (0, 1)
-    );
-    // A single terminal is a net of its own whatever its name.
-    let one = r#"{"width": 400, "height": 300, "parts": [
-        {"name": "N1", "kind": "net_label", "box": [20, 100, 30, 110]}]}"#;
-    assert_eq!(of(one), (0, 0));
 }
 
 #[test]

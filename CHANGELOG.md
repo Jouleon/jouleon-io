@@ -4,23 +4,19 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [5.2.0] - 2026-12-27
+## [5.2.1] - 2026-12-27
 
-### Added
+### Removed
 
-- Recognition of the parts in the photo of a hand-drawn circuit without a network connection
-  (jouleon/jouleon#409): new crate `jouleon-sketch-parts` with an own small neural network,
-  computed in plain Rust, and `sketch::find_parts`, which makes a `SketchDraft` of its result.
-  Kinds and directions only: values are not read. Doubtful parts become questions, but not every
-  mistake is doubtful to the network: on photos it did not know 85 % of the symbols were found with
-  the right kind, and 6 to 9 % of the parts it does not ask about are wrong. Programs that use it grow by about 3.3 MB of weights. Repositories above need a
-  licence exception for `jouleon-sketch-parts` in their `deny.toml`.
+- The part recognition of 5.2.0 (crate `jouleon-sketch-parts`, `sketch::find_parts` and the questions
+  that came with it) is taken back and does not ship for now. The work goes on in the branch
+  `agent/409-offline-parts-cghd` (jouleon/jouleon#409). The code is that of 5.1.1. No repository
+  pinned 5.2.0, so this is a patch version although the API of 5.2.0 is gone.
 
-### Changed
+## [5.2.0] - 2026-12-27 (withdrawn)
 
-- `sketch::review` asks for the output side of an operational amplifier without `first_pin`
-  (`IssueCode::Polarity`) and for the names of terminals without writing if there are several
-  (`IssueCode::ValueMissing`); both were taken silently before.
+- Offline part recognition for photos of hand-drawn circuits, trained on the CGHD dataset. Taken back
+  in 5.2.1; do not pin this version.
 
 ## [5.1.1] - 2026-12-27
 
