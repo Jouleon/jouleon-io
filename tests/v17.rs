@@ -8,9 +8,9 @@ use std::f64::consts::PI;
 use jouleon_core::circuit::Control;
 use jouleon_core::emc::SeriesImpedance;
 use jouleon_io::emc::{
-    analyse_filter, analyse_project_emission, apply_trade_off, emission_circuit,
-    propose_project_filter, trade_off_project, AssistantSettings, EmcSettings, EmissionNote,
-    FilterSettings, SupplyPower, TradeOffSettings, YLimit,
+    analyse_emission, analyse_filter, analyse_project_emission, apply_trade_off, emission_circuit,
+    propose_project_filter, trade_off_project, AssistantSettings, EmcSettings, EmissionContext,
+    EmissionNote, FilterSettings, SupplyPower, TradeOffSettings, YLimit,
 };
 use jouleon_io::schematic::{Schematic, SymbolData};
 use jouleon_io::{
@@ -542,4 +542,49 @@ fn version_17_keys_are_rejected_in_older_versions() {
         let text = doc.to_json().unwrap();
         assert_eq!(ProjectDocument::from_json(&text).unwrap(), doc);
     }
+}
+
+/// The half bridge with IGBTs of the library instead of its MOSFETs.
+fn igbt_bridge() -> (Schematic, EmcSettings) {
+    let (p, mut emc) = half_bridge();
+    let Study::Circuit { mut schematic, .. } = p.study else {
+        unreachable!()
+    };
+    for s in &mut schematic.symbols {
+        if let SymbolData::Mosfet { gate, .. } = &s.data {
+            let igbt = json!({ "r_on": 0.03, "r_off": 1e8, "v_ce0": 0.9, "gate": gate,
+                               "diode": { "r_on": 0.02, "v_f0": 1.3 } });
+            let mut new = serde_json::to_value(&*s).unwrap();
+            new["kind"] = json!("igbt");
+            new["params"] = igbt;
+            *s = serde_json::from_value(new).unwrap();
+        }
+    }
+    let edges = emc.edges.as_mut().unwrap();
+    edges.device = None;
+    edges.igbt = jouleon_library::find_detailed_igbt("example-detailed-igbt-1200v");
+    (schematic, emc)
+}
+
+/// Real edges of IGBTs: the losses heat the junctions as entered, the supply covers them, and a record
+/// without a diode cannot replace a drawn one.
+#[test]
+fn igbts_with_real_edges() {
+    let (schematic, mut emc) = igbt_bridge();
+    let run = |emc: &EmcSettings| {
+        let context = EmissionContext::default();
+        analyse_emission(&schematic, emc, &context, &mut |_| Control::Continue)
+    };
+    emc.edges.as_mut().unwrap().r_th = Some(0.5);
+    let r = run(&emc).unwrap();
+    assert_eq!(r.devices.len(), 2);
+    for d in &r.devices {
+        // 15 A for half of the time cost at least 15 A·0.9 V/2 in the switch or its diode.
+        assert!(d.p > 6.0 && d.p < 300.0, "{d:?}");
+        assert!((d.t_j - 25.0 - 0.5 * d.p).abs() < 1.0, "{d:?}");
+    }
+    let edges = emc.edges.as_mut().unwrap();
+    edges.igbt.as_mut().unwrap().diode = None;
+    let e = run(&emc).unwrap_err().to_string();
+    assert!(e.contains("has no diode"), "{e}");
 }

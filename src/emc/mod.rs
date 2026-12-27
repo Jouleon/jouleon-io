@@ -1066,6 +1066,10 @@ fn window_igbts(c: &Circuit, x: &EmissionEdges) -> Result<Vec<WindowIgbt>, Circu
             let drawn = c.elements.iter().any(|e| e.name == diode);
             if !drawn {
                 model.diode = None;
+            } else if model.diode.is_none() {
+                return Err(settings(format!(
+                    "{name}: the chosen IGBT has no diode, but a diode is drawn at it"
+                )));
             }
             let mut w = WindowIgbt::new(name, model, x.drive, x.t_j);
             w.package = d.package;
