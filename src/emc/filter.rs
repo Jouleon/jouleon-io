@@ -13,9 +13,13 @@ use super::{common_frequency, emission_circuit, network, settings, SupplyPower};
 use crate::circuit::CircuitRunError;
 use crate::schematic::{Schematic, SchematicNetlist, Symbol, SymbolData};
 
-/// Lowest frequency of the curves in Hz: the resonances of a filter are often below the range of
-/// the limits.
+/// Lowest frequency of the insertion loss in Hz: the resonances of a filter are often below the
+/// range of the limits.
 const F_MIN: f64 = 1e3;
+
+/// Lowest frequency of the output impedance in Hz. It starts at a tenth of the lowest possible
+/// resonance of the parts, but not above [`F_MIN`] and not below this value.
+const F_LOWEST: f64 = 0.01;
 
 /// Highest frequency of the curves in Hz.
 const F_MAX: f64 = 30e6;
@@ -95,7 +99,8 @@ pub struct FilterAnalysis {
     pub link: Vec<String>,
     /// Insertion loss, 1 kHz to 30 MHz.
     pub loss: InsertionLoss,
-    /// Output impedance at the converter, with the capacitors `link`.
+    /// Output impedance at the converter, with the capacitors `link`, up to 30 MHz. It starts at 1 kHz,
+    /// or lower if a resonance with the capacitors `link` can lie below.
     pub impedance: OutputImpedance,
     /// Distance in dB between the input resistance V²/P of the converter and the largest output
     /// impedance up to half the switching frequency; `None` without an operating point. Above, the
@@ -249,6 +254,38 @@ fn across(
     out
 }
 
+/// Frequencies in Hz of the output impedance of `c`: `above` (from [`F_MIN`]), and points of the same
+/// density below it down to a tenth of 1/(2π·√(ΣL·ΣC)). No resonance of the parts is lower: neither
+/// the inductance of a loop nor the capacitance at it can be larger than the sum of all.
+fn impedance_frequencies(
+    c: &Circuit,
+    supply: &SeriesImpedance,
+    above: &[f64],
+) -> jouleon_core::Result<Vec<f64>> {
+    let (mut l, mut farad) = (supply.l, 0.0);
+    for e in &c.elements {
+        match e.kind {
+            ElementKind::Inductor { l: x, .. } => l += x,
+            // Two windings in series aiding have the inductance 4·L_m.
+            ElementKind::Transformer { l_m, l_leak, .. } => l += 4.0 * l_m + l_leak,
+            ElementKind::Winding { l_leak, .. } => l += l_leak,
+            ElementKind::Capacitor { c, .. } => farad += c,
+            _ => {}
+        }
+    }
+    let lowest = 0.1 / (2.0 * std::f64::consts::PI * (l * farad).sqrt());
+    if lowest >= F_MIN {
+        return Ok(above.to_vec());
+    }
+    let from = lowest.max(F_LOWEST);
+    let density = (POINTS - 1) as f64 / (F_MAX / F_MIN).log10();
+    let n = ((F_MIN / from).log10() * density).ceil() as usize;
+    let mut f = log_frequencies(from, F_MIN, n.max(1) + 1)?;
+    f.pop();
+    f.extend_from_slice(above);
+    Ok(f)
+}
+
 /// Insertion loss and output impedance of the filter `f` in `schematic`, with the parasitics of its
 /// parts, and for the operating point `supply` of the converter its distance to an oscillation.
 ///
@@ -291,8 +328,9 @@ pub fn analyse_filter(
     let freq = log_frequencies(F_MIN, F_MAX, POINTS).map_err(calc)?;
     let loss =
         insertion_loss(&circuit(&[&parts]), s.ports, &f.terminations, &freq).map_err(calc)?;
-    let impedance =
-        output_impedance(&circuit(&[&parts, &link]), s.ports, &f.supply, &freq).map_err(calc)?;
+    let all = circuit(&[&parts, &link]);
+    let freq = impedance_frequencies(&all, &f.supply, &freq).map_err(calc)?;
+    let impedance = output_impedance(&all, s.ports, &f.supply, &freq).map_err(calc)?;
     let f_top = common_frequency(&n.circuit).map_or(F_MAX, |f| (0.5 * f).max(2.0 * F_MIN));
     let points = impedance.f.partition_point(|f| *f <= f_top);
     let controlled = OutputImpedance {

@@ -257,11 +257,47 @@ fn a_drawn_filter_matches_the_closed_form() {
     // V²/P = 10 Ω; nothing switches, so the whole curve counts.
     let peak = r.impedance.largest();
     assert!(peak >= z_max);
+    let margin = r.stability_margin.unwrap();
+    let want = 20.0 * (9.6 / peak).log10();
+    assert!(
+        (margin - want).abs() < 0.1,
+        "{margin} dB instead of {want} dB"
+    );
+}
+
+/// 2 × 47 µH with 470 µF and 10 mΩ at the converter resonate at 757 Hz. |jωL ‖ (ESR + 1/jωC)| at
+/// ω₀ = 1/√(LC) is √((L/(C·ESR))² + L/C) = 20.0 Ω, V²/P = 48²/240 = 9.6 Ω: margin
+/// 20·lg(9.6/20.0) = −6.4 dB. Tolerance 0.1 dB: ω₀ is not exactly the maximum (Q = 45).
+#[test]
+fn a_resonance_below_1_khz_counts_for_the_stability() {
+    let lisn = json!({ "l": 5e-6, "c_supply": 1e-6, "c_couple": 1e-7, "r_measure": 50.0,
+                       "r_bleed": 1e6 });
+    let coil = json!({ "l": 47e-6, "i0": 0.0 });
+    let dc = json!({ "waveform": { "Dc": { "value": 48.0 } } });
+    let bulk = json!({ "c": 470e-6, "v0": 48.0 });
+    #[rustfmt::skip]
+    let mut s = drawn(&[
+        ("V1", "voltage_source", dc, &["s1", "s2"]),
+        ("LISN1", "lisn", lisn, &["s1", "s2", "x1", "x2", "0"]),
+        ("C1", "capacitor", json!({ "c": 1e-6, "v0": 48.0 }), &["x1", "x2"]),
+        ("L1", "inductor", coil.clone(), &["x1", "y1"]),
+        ("L2", "inductor", coil, &["x2", "y2"]),
+        ("C2", "capacitor", bulk, &["y1", "y2"]),
+    ]);
+    let c2 = s.symbols.iter_mut().find(|s| s.name == "C2").unwrap();
+    c2.parasitics.esr = Some(0.01);
+    let f = FilterSettings::new(["y1".into(), "y2".into()]);
+    let r = analyse_filter(&s, &f, Some(SupplyPower { v: 48.0, p: 240.0 })).unwrap();
+    let z02 = 94e-6f64 / 470e-6;
+    let peak = ((z02 / 0.01).powi(2) + z02).sqrt();
     close(
         r.stability_margin.unwrap(),
-        20.0 * (10.0 / peak).log10(),
-        1e-6,
+        20.0 * (9.6 / peak).log10(),
+        0.1,
     );
+    assert!((r.impedance.maxima[0].f / 757.2 - 1.0).abs() < 0.01);
+    // The insertion loss keeps its range.
+    assert_eq!(r.loss.f[0], 1e3);
 }
 
 fn half_bridge() -> (Project, EmcSettings) {
