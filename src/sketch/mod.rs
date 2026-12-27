@@ -1,8 +1,8 @@
 //! Import of a hand-drawn circuit from a photo (jouleon/jouleon#406, plan
 //! `docs/roadmap/hand-drawn-schematics.md` in the umbrella repo).
 //!
-//! 1. Somebody finds the parts: the user by tapping, a language model, later a detector on the
-//!    device. The result is a [`SketchDraft`]: part boxes in photo pixels, kinds, labels.
+//! 1. Somebody finds the parts: the user by tapping, a language model, or the recognition on the
+//!    device ([`find_parts`], `jouleon-sketch-parts`). The result is a [`SketchDraft`]: part boxes in photo pixels, kinds, labels.
 //! 2. [`trace_draft`] follows the wires between the boxes (`jouleon-sketch`).
 //! 3. [`review`] joins both: pins, nets, values, and every open question as a [`SketchIssue`]. The
 //!    user answers by changing the draft; the review is computed again.
@@ -13,6 +13,7 @@
 //! ([`ValueSource::Default`]), a gap in a wire stays a gap until the user closes it. The draft holds
 //! no photo and is not part of a project file.
 
+mod detect;
 mod layout;
 mod value;
 
@@ -21,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use jouleon_core::circuit::{Pwm, Waveform};
 use serde::{Deserialize, Serialize};
 
+pub use detect::find_parts;
 pub use jouleon_sketch::{
     CrossingChoice, GapTo, GrayImage, ImageError, Point, Rect, Trace, TraceOptions,
 };
