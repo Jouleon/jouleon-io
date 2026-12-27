@@ -61,8 +61,8 @@ fn prefix(class: PartClass) -> &'static str {
 
 /// Probability that a part is there and of this kind, from its score and that of the next best
 /// kind: a logistic fit to the held-out photos (`jouleon-sketch-parts/training/evaluate.py` prints
-/// it). With [`super::SURE`] about every fifth part is asked, among them three of five wrong ones;
-/// about 7 % of the parts that are not asked are wrong.
+/// it). With [`super::SURE`] 15 to 20 % of the parts are asked, among them six of ten wrong ones;
+/// 6 to 9 % of the parts that are not asked are wrong.
 fn confidence(f: &FoundPart) -> f64 {
     let logit = |v: f32| (f64::from(v) / (1.0 - f64::from(v))).ln().clamp(-5.0, 5.0);
     1.0 / (1.0 + (0.7 * logit(f.second.1) - 2.5 * logit(f.score)).exp())

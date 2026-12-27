@@ -29,6 +29,8 @@ TERMINAL = INDEX["terminal"]
 LEAST, LEAST_TERMINAL = 0.25, 0.4
 SURE_SIDE = 0.8  # share from which find_parts takes a direction
 SURE = 0.7  # confidence below which the review asks
+CONFIDENCE = 0, 2.5, -0.7  # offset, weights of the score and of the next best one in find_parts
+NO_KIND = INDEX["bjt"], INDEX["other"]  # always asked: Jouleon has no part for them
 
 
 def overlap(a, b):
@@ -67,7 +69,7 @@ def compare(photos, found):
     total, right, seen, wrong = Counter(), Counter(), Counter(), Counter()
     directions, right_directions, mixed = Counter(), Counter(), Counter()
     sure, right_sure = 0, 0
-    scores = []  # (score, that of the next best kind, right)
+    scores = []  # (score, that of the next best kind, right, Jouleon has a part for it)
     for (_, _, objects, ignore), boxes in zip(photos, found):
         boxes = [b for b in boxes if b[0] != TERMINAL or b[5] >= LEAST_TERMINAL]
         used = set()
@@ -86,7 +88,7 @@ def compare(photos, found):
             b = boxes[i]
             seen[kind] += 1
             if kind != TEXT:
-                scores.append((b[5], b[7], b[0] == kind))
+                scores.append((b[5], b[7], b[0] == kind, b[0] not in NO_KIND))
             if b[0] != kind:
                 mixed[f"{CLASSES[kind]} as {CLASSES[b[0]]}"] += 1
                 continue
@@ -102,7 +104,7 @@ def compare(photos, found):
             if i not in used and not any(r[0] <= x <= r[2] and r[1] <= y <= r[3] for r in ignore):
                 wrong[b[0]] += 1
                 if b[0] != TEXT:
-                    scores.append((b[5], b[7], False))
+                    scores.append((b[5], b[7], False, b[0] not in NO_KIND))
     symbols = [k for k in sorted(total) if k != TEXT]
     n = sum(total[k] for k in symbols)
     share = lambda c: sum(c[k] for k in symbols) / n
@@ -128,17 +130,22 @@ def features(scores):
     return np.c_[np.ones(len(scores)), logit]
 
 
-def confidence(fit_to, scores):
-    """Logistic fit of "right" to one set; what it says about another one."""
-    x, y, w = features(fit_to), fit_to[:, 2], np.zeros(3)
+def fitted(scores):
+    """Logistic fit of "right" to the scores: offset and two weights."""
+    x, y, w = features(scores), scores[:, 2], np.zeros(3)
     for _ in range(50):
         p = 1 / (1 + np.exp(-x @ w))
         w += np.linalg.solve((x * (p * (1 - p))[:, None]).T @ x, x.T @ (y - p))
-    p, y = 1 / (1 + np.exp(-features(scores) @ w)), scores[:, 2]
-    asked = p < SURE
-    print(f"  weights {w.round(2)}: {asked.mean():.0%} of the boxes are asked,")
-    print(f"  {(asked & (y == 0)).sum() / (y == 0).sum():.0%} of the wrong ones among them,")
-    print(f"  {1 - y[~asked].mean():.1%} of the others are wrong")
+    return w
+
+
+def questions(scores, weights):
+    """How many boxes the review asks about with these weights, and how many mistakes that catches."""
+    scores = scores[scores[:, 3] == 1]
+    wrong = scores[:, 2] == 0
+    asked = 1 / (1 + np.exp(-features(scores) @ weights)) < SURE
+    print(f"    {asked.mean():.0%} of the boxes are asked, {asked[wrong].mean():.0%} of the wrong ones,")
+    print(f"    {wrong[~asked].mean():.1%} of the others are wrong")
 
 
 def main(work):
@@ -163,12 +170,16 @@ def main(work):
         at = [i for i, p in enumerate(photos) if p[0] == kind]
         print(kind)
         scores[kind] = compare([photos[i] for i in at], [found[i] for i in at])
+    print("questions, with the confidence of find_parts")
+    for kind in scores:
+        print(f"  {kind}")
+        questions(scores[kind], np.array(CONFIDENCE))
+    print("  with a confidence fitted to the other set")
     for a, b in (("drafter", "circuit"), ("circuit", "drafter")):
-        print(f"confidence fitted to {a}, used on {b}")
-        confidence(scores[a], scores[b])
+        print(f"  {b}")
+        questions(scores[b], fitted(scores[a]))
     both = np.concatenate([scores["drafter"], scores["circuit"]])
-    print("confidence fitted to both (the weights in jouleon_io::sketch::find_parts)")
-    confidence(both, both)
+    print("fit to both sets, for CONFIDENCE:", fitted(both).round(2))
 
 
 if __name__ == "__main__":

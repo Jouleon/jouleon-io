@@ -13,7 +13,7 @@ All notable changes to `jouleon-io` are listed here. The format follows
   computed in plain Rust, and `sketch::find_parts`, which makes a `SketchDraft` of its result.
   Kinds and directions only: values are not read. Doubtful parts become questions, but not every
   mistake is doubtful to the network: on photos it did not know 85 % of the symbols were found with
-  the right kind, and about 7 % of the parts it does not ask about are wrong. Programs that use it grow by about 3.3 MB of weights. Repositories above need a
+  the right kind, and 6 to 9 % of the parts it does not ask about are wrong. Programs that use it grow by about 3.3 MB of weights. Repositories above need a
   licence exception for `jouleon-sketch-parts` in their `deny.toml`.
 
 ### Changed
