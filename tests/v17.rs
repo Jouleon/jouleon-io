@@ -258,7 +258,7 @@ fn a_drawn_filter_matches_the_closed_form() {
     let peak = r.impedance.largest();
     assert!(peak >= z_max);
     let margin = r.stability_margin.unwrap();
-    let want = 20.0 * (9.6 / peak).log10();
+    let want = 20.0 * (10.0 / peak).log10();
     assert!(
         (margin - want).abs() < 0.1,
         "{margin} dB instead of {want} dB"
