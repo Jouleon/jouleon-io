@@ -24,7 +24,7 @@ All notable changes to `jouleon-io` are listed here. The format follows
 - **Breaking:** project file format 16. Files of version 1 to 15 open as before.
 - **Breaking:** new enum variants `SymbolKind::Lisn` and `SymbolData::Lisn`, new fields
   `Symbol::parasitics` and `CircuitAnalysis::emc`.
-- Pin jouleon-core 3.8.0 and jouleon-library 3.5.0.
+- Pin jouleon-core 3.8.0, jouleon-library 3.5.0 and jouleon-fem2d 3.0.9.
 
 ## [5.2.1] - 2026-12-27
 
