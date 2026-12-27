@@ -305,17 +305,30 @@ fn edits_by_key() {
     assert_eq!(parasitic_parameter(get("C1"), "esl"), None);
 }
 
-/// The netlist has the series inductances as inductors and the measuring nodes.
+/// The netlist has the series inductances as inductors, and the dead time of 200 ns in the pulses
+/// of both gates (10 µs, duty cycle 0.5): Q1 is on from 0.2 to 5 µs, Q2 is off from 0 to 5.2 µs.
 #[test]
 fn spice_netlist() {
     let mut p = project();
-    let s = schematic(&mut p);
-    for y in &mut s.symbols {
-        if let SymbolData::Mosfet { gate, .. } = &mut y.data {
-            gate.t_dead = 0.0;
+    let text = emission_netlist(schematic(&mut p)).unwrap();
+    for (q, want) in [
+        ("Q1", [0.0, 1.0, 0.2e-6, 4.8e-6]),
+        ("Q2", [1.0, 0.0, 0.0, 5.2e-6]),
+    ] {
+        let card = text.lines().find(|l| l.starts_with(&format!("VG_{q} ")));
+        let x: Vec<f64> = card
+            .unwrap()
+            .split(['(', ')'])
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .map(|v| v.parse().unwrap())
+            .collect();
+        for (a, b) in [x[0], x[1], x[2], x[5]].iter().zip(want) {
+            assert!((a - b).abs() < 1e-15 + 1e-9 * b, "{q}: {x:?}");
         }
+        assert!((x[6] - 10e-6).abs() < 1e-14);
     }
-    let text = emission_netlist(s).unwrap();
     assert!(text.to_lowercase().contains("c1.esl"), "{text}");
     assert!(text.contains("2e-8"), "{text}");
 }

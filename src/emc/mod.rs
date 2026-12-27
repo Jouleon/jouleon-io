@@ -443,15 +443,29 @@ pub fn emission_circuit(schematic: &Schematic) -> Result<EmissionCircuit, Circui
 
 /// SPICE netlist of the circuit of the EMC analysis with the series inductances as inductors.
 /// The disturbance voltage of line k is the voltage of the node `<lisn>.<k>.m` against the
-/// reference.
+/// reference. A dead time becomes a later and shorter pulse of the gate.
 ///
-/// Errors: those of [`emission_circuit`] and [`write_spice`], e.g. gates with a dead time.
+/// Errors: those of [`emission_circuit`] and [`write_spice`].
 pub fn emission_netlist(schematic: &Schematic) -> Result<String, CircuitRunError> {
     let e = emission_circuit(schematic)?;
     let mut c = e.circuit;
     for s in &e.stray {
         if let Some(x) = c.elements.iter_mut().find(|x| x.name == s.element) {
             x.kind = ElementKind::Inductor { l: s.l, i0: 0.0 };
+        }
+    }
+    for x in &mut c.elements {
+        if let ElementKind::Switch { gate: g, .. } | ElementKind::Igbt { gate: g, .. } = &mut x.kind
+        {
+            let dead = g.t_dead * g.f_sw;
+            g.t_dead = 0.0;
+            if g.complementary {
+                // Off during the pulse of the other switch and the dead time after it.
+                g.duty += dead;
+            } else {
+                g.phase += dead;
+                g.duty -= dead;
+            }
         }
     }
     write_spice(&c, &schematic.title, None).map_err(CircuitRunError::Schematic)
