@@ -22,7 +22,7 @@ circuit, a relay or an optocoupler, and the windings of a transformer.
 | Photos | Symbols | Found | Found, right kind | Boxes without a symbol, per photo |
 |--------|---------|-------|-------------------|-----------------------------------|
 | 188 photos of two people of whom the training saw nothing | 3183 | 95 % | 86 % | 1.4 |
-| 149 photos of circuits the training did not see | 4720 | 92 % | 85 % | 2.5 |
+| 149 photos of circuits the training did not see | 4720 | 92 % | 85 % | 2.6 |
 | 86 of the first ones with drawn IGBTs, MOSFETs and current sources put in | 2012 | 94 % | 84 % | 2.5 |
 
 - Good: capacitors, diodes, grounds, transformers (90 to 100 % right). Weak: switches (54 to 60 %)
@@ -39,7 +39,7 @@ circuit, a relay or an optocoupler, and the windings of a transformer.
 - Not every mistake is asked: `jouleon_io::sketch` asks about every fifth box, which catches three of
   five wrong ones. About 7 % of the boxes it does not ask about are wrong, so the result has to be
   compared with the photo.
-- From the photo to the nets without any help, together with `jouleon-sketch`: 82 of 91 nets in the
+- From the photo to the nets without any help, together with `jouleon-sketch`: 83 of 91 nets in the
   seven test photos (`tests/find_parts.rs` of jouleon-io).
 
 The figures flatter a little: the thresholds were chosen on the same photos, and the dataset has
