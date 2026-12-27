@@ -593,7 +593,9 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
             continue;
         }
         let mut floating = false;
-        for j in 0..n_pins {
+        // The reference of a network joins its two lines, so nothing else has to be connected to it.
+        let last = n_pins - usize::from(matches!(y.data, SymbolData::Lisn(_)));
+        for j in 0..last {
             if Some(roots[j]) != ground_root && el_pins.get(&roots[j]).copied() == Some(1) {
                 let source = matches!(y.data, SymbolData::VoltageSource { .. });
                 floating |= !source;

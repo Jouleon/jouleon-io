@@ -10,6 +10,7 @@
 //! This module maps data; the calculation is in `jouleon-core`. The result carries [`EmissionNote`]s
 //! about what it does not contain. It never says that a limit is met: that is for a measurement.
 
+mod insert;
 mod measurement;
 
 use jouleon_core::circuit::detailed::GateDrive;
@@ -21,6 +22,7 @@ use jouleon_core::emc::{
 use jouleon_library::{find_emission_limit, DetailedMosfet, EmissionLimit};
 use serde::{Deserialize, Serialize};
 
+pub use insert::insert_network;
 pub use measurement::{limit_from_csv, read_measurement, MeasuredCurve, Measurement};
 
 use crate::circuit::CircuitRunError;

@@ -12,7 +12,8 @@ All notable changes to `jouleon-io` are listed here. The format follows
   `analyse_project_emission` calculate the disturbance voltage of a schematic from 150 kHz to
   30 MHz at an artificial network, compare it with limits and list what the result does not
   contain (`EmissionNote`). `emission_netlist` writes the circuit for SPICE. `read_measurement`
-  reads measured curves and `limit_from_csv` own limits from CSV files.
+  reads measured curves and `limit_from_csv` own limits from CSV files. `insert_network` puts an
+  artificial network between the supply and the rest of a drawn circuit.
 - Schematic symbol `SymbolKind::Lisn` (artificial network for both lines).
 - `Symbol::parasitics`: ESR and ESL of a capacitor, winding capacitance of an inductor, capacitance
   of a semiconductor to the heat sink. They act in the EMC analysis only and can be edited by key

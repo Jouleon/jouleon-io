@@ -8,8 +8,8 @@
 use jouleon_core::circuit::{Control, ElementKind};
 use jouleon_core::emc::{ArtificialNetwork, Trace};
 use jouleon_io::emc::{
-    analyse_project_emission, emission_circuit, emission_netlist, Detector, EmcSettings,
-    EmissionAnalysis, EmissionNote,
+    analyse_project_emission, emission_circuit, emission_netlist, insert_network, Detector,
+    EmcSettings, EmissionAnalysis, EmissionNote,
 };
 use jouleon_io::schematic::{
     parasitic_parameter, set_parasitic_parameter, Parasitics, Schematic, Severity, SymbolData,
@@ -318,4 +318,91 @@ fn spice_netlist() {
     let text = emission_netlist(s).unwrap();
     assert!(text.to_lowercase().contains("c1.esl"), "{text}");
     assert!(text.contains("2e-8"), "{text}");
+}
+
+/// Taking the network out of the drawing and putting it in again gives the same circuit, up to the
+/// place of the ground: the levels are the same. Here the ground of the drawing is the negative
+/// rail and the reference is a net of its own.
+#[test]
+fn an_inserted_network_gives_the_levels_of_the_drawn_one() {
+    let mut drawn = project();
+    // Remove the 1 Ω of the supply from both: the network goes directly to the source.
+    let mut v: Value = serde_json::from_str(HALF_BRIDGE).unwrap();
+    let s = &mut v["study"]["schematic"];
+    for y in s["symbols"].as_array_mut().unwrap() {
+        if y["name"] == "R1" {
+            y["params"]["r"] = json!(1e-6);
+        }
+    }
+    let base = Project::from_json(&v.to_string()).unwrap();
+    drawn.study = base.study.clone();
+
+    let s = &mut v["study"]["schematic"];
+    let symbols = s["symbols"].as_array_mut().unwrap();
+    symbols.retain(|y| y["kind"] != "lisn" && y["kind"] != "ground" && y["name"] != "R1");
+    for y in symbols.iter_mut() {
+        if y["name"] == "V1" {
+            y["position"] = json!({ "x": 3, "y": 0 });
+        }
+    }
+    let at = |x: i32, y: i32| json!({ "x": x, "y": y });
+    let one =
+        |kind: &str, x: i32, y: i32| json!({ "name": "", "kind": kind, "position": at(x, y) });
+    symbols.push(one("ground", 5, 6));
+    let mut pe = one("net_label", 19, 0);
+    pe["params"] = json!({ "net": "chassis" });
+    symbols.push(pe);
+    let wires = s["wires"].as_array_mut().unwrap();
+    wires.retain(|w| {
+        w["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["x"].as_i64() >= Some(3))
+    });
+    let mut p = Project::from_json(&v.to_string()).unwrap();
+    let s = schematic(&mut p);
+    let name = insert_network(s, None, ArtificialNetwork::LINE_5_UH).unwrap();
+    assert_eq!(name, "LISN1");
+    // The Y capacitors go to the reference.
+    for y in &mut s.symbols {
+        if let SymbolData::NetLabel { net } = &mut y.data {
+            if net == "chassis" {
+                *net = "PE".into();
+            }
+        }
+    }
+    assert!(insert_network(s, None, ArtificialNetwork::LINE_5_UH).is_err());
+    let e = emission_circuit(s).unwrap();
+    assert_ne!(e.ports.reference, jouleon_core::circuit::NodeId::GROUND);
+
+    let a = run(&drawn, Some(&ideal())).unwrap().disturbance;
+    let b = run(&p, Some(&ideal())).unwrap().disturbance;
+    for trace in [Trace::Common, Trace::Differential] {
+        for (k, (x, y)) in a.levels(trace).iter().zip(b.levels(trace)).enumerate() {
+            assert!(
+                (x - y).abs() < 0.1 || x.max(*y) < 40.0,
+                "{trace:?} {k}: {x} / {y}"
+            );
+        }
+    }
+}
+
+#[test]
+fn insert_network_names_the_supply() {
+    let text = "two sources\nV1 a 0 10\nV2 b 0 5\nR1 a b 1\n.end\n";
+    let mut s = Schematic::from_spice(text).unwrap();
+    let before = s.clone();
+    let an = ArtificialNetwork::LINE_50_UH;
+    let e = insert_network(&mut s, None, an).unwrap_err();
+    assert!(e.contains("V1, V2"), "{e}");
+    assert!(insert_network(&mut s, Some("R1"), an).is_err());
+    assert_eq!(s, before);
+    insert_network(&mut s, Some("V2"), an).unwrap();
+    let c = s.to_circuit().unwrap().circuit;
+    let find = |n: &str| c.elements.iter().find(|e| e.name == n).unwrap();
+    assert_eq!(find("LISN1.1.L").b, find("R1").b);
+    assert_eq!(find("LISN1.1.L").a, find("V2").a);
+    assert_eq!(find("LISN1.2.L").a, find("V2").b);
+    assert_eq!(find("LISN1.2.L").b, find("V1").b);
 }
