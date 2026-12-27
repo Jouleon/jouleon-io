@@ -16,7 +16,8 @@ Owner role: `library-io` · Full instructions: [docs/agents/implementation/libra
   `ProjectDocument::to_json` is canonical (save → load → save identical for every example,
   `tests/workspace.rs` with 20 hand-written merge cases).
 - Hand-drawn circuits (`src/sketch/`, jouleon/jouleon#406): draft (JSON from a recogniser or the
-  user) + traced wires (`jouleon-sketch/`, own `AGENTS.md`) -> `SketchReview` with questions ->
+  user, or `find_parts` with the offline recogniser `jouleon-sketch-parts/`, own `AGENTS.md`,
+  jouleon/jouleon#409) + traced wires (`jouleon-sketch/`, own `AGENTS.md`) -> `SketchReview` with questions ->
   schematic. Drawn is drawn: contradictions, gaps and unknown parts become issues, never silent
   corrections, and a starting value is marked `ValueSource::Default`.
 - Template recognition (`src/recognise.rs`, jouleon/jouleon#410): rules on the nets, no AI, for
