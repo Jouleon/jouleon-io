@@ -334,7 +334,9 @@ fn the_assistant_brings_the_half_bridge_below_the_limit() {
     assert!(r.after.smallest_margin().unwrap() >= 6.0);
     assert!(r.keeps(6.0) && !r.keeps(60.0));
     assert_eq!(r.values.stages, 2);
-    assert!(2.0 * r.values.c_y <= 47e-9);
+    // C3 and C4 of the converter take 4.7 nF per line of the 47 nF.
+    assert!((r.c_y_drawn - 4.7e-9).abs() < 1e-15 && r.c_y_max == 47e-9);
+    assert!(2.0 * r.values.c_y <= 47e-9 - 4.7e-9);
     assert!(r.response.stability_margin.unwrap() >= 6.0);
     // The converter draws the same power within 1 %, and its transistors have the same losses.
     let supply = |a: &jouleon_io::emc::EmissionAnalysis| a.supply.unwrap().p;
@@ -408,7 +410,38 @@ fn the_assistant_refuses_what_it_cannot_do() {
             },
             ..x.clone()
         },
+        AssistantSettings {
+            y_limit: YLimit::Capacitance(0.0),
+            ..x.clone()
+        },
+        // The drawn capacitors have 4.7 nF.
+        AssistantSettings {
+            y_limit: YLimit::Capacitance(4e-9),
+            ..x.clone()
+        },
+        AssistantSettings {
+            c_x: 0.0,
+            ..x.clone()
+        },
+        AssistantSettings {
+            leakage_ratio: 2.0,
+            ..x.clone()
+        },
+        AssistantSettings {
+            material: "no-such-material".into(),
+            ..x.clone()
+        },
+        AssistantSettings {
+            stages: Some(3),
+            ..x.clone()
+        },
+        AssistantSettings {
+            stages: Some(0),
+            ..x.clone()
+        },
     ] {
+        // Before the first calculation, which would call this.
+        let go = &mut |_| panic!("calculates with {bad:?}");
         assert!(propose_project_filter(&p, Some(&ideal), &bad, go).is_err());
     }
 }

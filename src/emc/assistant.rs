@@ -46,7 +46,8 @@ pub enum YLimit {
         /// Mains frequency in Hz (finite, > 0).
         f: f64,
     },
-    /// Largest capacitance from one line to the reference in F (finite, > 0), all stages together.
+    /// Largest capacitance from one line to the reference in F (finite, > 0), all stages together and
+    /// with the capacitors that are already drawn.
     Capacitance(f64),
 }
 
@@ -174,6 +175,9 @@ impl AssistantSettings {
                 return Err(format!("{name} = {x} must be finite and >= 0"));
             }
         }
+        if self.stages.is_some_and(|n| !(1..=2).contains(&n)) {
+            return Err("stages must be 1 or 2".into());
+        }
         if !(self.q_self.is_finite() && self.q_self > 0.0) {
             return Err(format!("q_self = {} must be finite and > 0", self.q_self));
         }
@@ -195,8 +199,11 @@ pub struct NeededAttenuation {
 pub struct FilterProposal {
     /// Attenuation that the circuit without the filter needs.
     pub needed: NeededAttenuation,
-    /// Largest capacitance from one line to the reference in F.
+    /// Largest capacitance from one line to the reference in F, by the leakage current or as given.
     pub c_y_max: f64,
+    /// Part of it in F that the capacitors of the circuit without the filter already take: the sum
+    /// at the line with more of them.
+    pub c_y_drawn: f64,
     /// Values of each stage of the drawn filter.
     pub values: FilterValues,
     /// Capacitance between the lines on the converter side in F, placed because nothing else gives
@@ -393,6 +400,55 @@ fn links(
     Ok(out)
 }
 
+/// Capacitance in F from one line of the converter to the reference that is already drawn, at the
+/// line with more of it: capacitors between the reference and a net that inductors, chokes or
+/// nothing connect to an output of the artificial network.
+fn drawn_c_y(schematic: &Schematic) -> Result<f64, CircuitRunError> {
+    let (lisn, _) = network(schematic)?;
+    let n = schematic.to_circuit().map_err(CircuitRunError::Schematic)?;
+    let nodes = &n.symbol_nodes;
+    let reference = nodes[lisn][4];
+    let symbols = || schematic.symbols.iter().enumerate();
+    let mut largest = 0.0f64;
+    for line in [nodes[lisn][2], nodes[lisn][3]] {
+        if line == reference {
+            continue;
+        }
+        let mut reached = vec![line];
+        let mut at = 0;
+        while let Some(&node) = reached.get(at) {
+            for (k, s) in symbols() {
+                let pairs: &[(usize, usize)] = match s.data {
+                    SymbolData::Inductor { .. } => &[(0, 1)],
+                    SymbolData::CmChoke(_) => &[(0, 1), (2, 3)],
+                    _ => &[],
+                };
+                for &(a, b) in pairs {
+                    for (from, to) in [(a, b), (b, a)] {
+                        let to = nodes[k][to];
+                        if nodes[k][from] == node && to != reference && !reached.contains(&to) {
+                            reached.push(to);
+                        }
+                    }
+                }
+            }
+            at += 1;
+        }
+        let sum: f64 = symbols()
+            .filter_map(|(k, s)| match s.data {
+                SymbolData::Capacitor { c, .. } => Some((c, nodes[k][0], nodes[k][1])),
+                _ => None,
+            })
+            .filter(|(_, a, b)| {
+                (*a == reference && reached.contains(b)) || (*b == reference && reached.contains(a))
+            })
+            .map(|(c, ..)| c)
+            .sum();
+        largest = largest.max(sum);
+    }
+    Ok(largest)
+}
+
 /// Capacitance in F of the parts `names` of `s`.
 fn capacitance(s: &Schematic, names: &[String]) -> f64 {
     s.symbols
@@ -438,6 +494,38 @@ pub fn propose_filter(
         YLimit::Leakage { i, v, f } => y_capacitance_limit(i, v, f).map_err(solver)?,
         YLimit::Capacitance(c) => c,
     };
+    if !(c_y_max.is_finite() && c_y_max > 0.0) {
+        return Err(settings(format!(
+            "c_y_max = {c_y_max} F must be finite and > 0"
+        )));
+    }
+    let c_y_drawn = drawn_c_y(schematic)?;
+    let c_y_free = c_y_max - c_y_drawn;
+    if c_y_free <= 0.0 {
+        return Err(settings(format!(
+            "the drawn capacitors to the reference ({:.3} nF per line) already take the largest \
+             allowed capacitance of {:.3} nF",
+            c_y_drawn * 1e9,
+            c_y_max * 1e9
+        )));
+    }
+    let targets = |t: NeededAttenuation, stages| FilterTargets {
+        common_mode: t.common_mode,
+        differential_mode: t.differential_mode,
+        stages,
+        c_y_max: c_y_free,
+        c_x: x.c_x,
+        leakage_ratio: x.leakage_ratio,
+    };
+    // A design for any target finds invalid values before the first long calculation.
+    let any = vec![AttenuationPoint { f: 1e6, a: 20.0 }];
+    let any = NeededAttenuation {
+        common_mode: any.clone(),
+        differential_mode: any,
+    };
+    let numbers = x.stages.map_or(vec![1, 2], |n| vec![n]);
+    let trial = design_filter(&targets(any, numbers[0])).map_err(solver)?;
+    links(&trial, None, None, x, Lines::default())?;
     let before = analyse_emission(schematic, emc, context, observer)?;
     let Some(margin) = before.smallest_margin() else {
         return Err(settings(
@@ -452,7 +540,6 @@ pub fn propose_filter(
     let at = lines(schematic, before.supply)?;
     let needed_before = needed(&before, x.reserve)?;
     let mut best: Option<FilterProposal> = None;
-    let numbers = x.stages.map_or(vec![1, 2], |n| vec![n]);
     let designs = numbers
         .iter()
         .flat_map(|&n| (0..ROUNDS).map(move |k| (n, k)));
@@ -470,15 +557,7 @@ pub fn propose_filter(
             target = needed_before.clone();
             last = f64::NEG_INFINITY;
         }
-        let values = design_filter(&FilterTargets {
-            common_mode: target.common_mode.clone(),
-            differential_mode: target.differential_mode.clone(),
-            stages,
-            c_y_max,
-            c_x: x.c_x,
-            leakage_ratio: x.leakage_ratio,
-        })
-        .map_err(solver)?;
+        let values = design_filter(&targets(target.clone(), stages)).map_err(solver)?;
         let draw = |c_converter, damping| -> Result<_, CircuitRunError> {
             let d = draw_filter(schematic, links(&values, c_converter, damping, x, at)?)?;
             let filter = FilterSettings::new(d.converter.clone());
@@ -520,6 +599,7 @@ pub fn propose_filter(
             best = Some(FilterProposal {
                 needed: needed_before.clone(),
                 c_y_max,
+                c_y_drawn,
                 values,
                 c_converter,
                 damping,
