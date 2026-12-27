@@ -457,6 +457,61 @@ fn extra_parts_at_the_wrong_place() {
     assert_eq!(m.topology, T::Buck);
 }
 
+/// Each of the ten templates with an input filter and an RC snubber across a switch: the same
+/// converter. The filter inductor and the snubber are listed; the filter capacitor counts as the
+/// input capacitor (jouleon/jouleon#410).
+#[test]
+fn every_template_with_a_filter_and_a_snubber() {
+    let load = "C1 o 0\n R1 o 0\n";
+    let primary = "M1 p a\n M2 a 0\n M3 p b\n M4 b 0\n";
+    let diodes = "D1 c r\n D2 g c\n D3 d r\n D4 g d\n L1 r o\n C1 o g\n R1 o g\n";
+    let active = "M5 o c\n M6 c g\n M7 o d\n M8 d g\n V2 o g\n";
+    let sync_buck = format!("M1 p a\n M2 a 0\n L1 a o\n {load}");
+    for (t, lines) in [
+        (T::Buck, sync_buck.clone()),
+        (T::HalfBridge, sync_buck),
+        (T::Boost, format!("L1 p a\n M1 a 0\n D1 a o\n {load}")),
+        (T::FullBridge, format!("{primary}{diodes} T1 a b c d")),
+        (
+            T::PushPull,
+            "T1 a p p b sa g g sb\n M1 a 0\n M2 b 0\n D1 sa r\n D2 sb r\n
+             L1 r o\n C1 o g\n R1 o g"
+                .into(),
+        ),
+        (T::Flyback, format!("M1 a 0\n T1 p a 0 s\n D1 s o\n {load}")),
+        (
+            T::B6,
+            "Z1 p a\n Z2 a 0\n Z3 p b\n Z4 b 0\n Z5 p c\n Z6 c 0\n
+             L1 a s\n L2 b s\n L3 c s"
+                .into(),
+        ),
+        (T::Dab, format!("{primary}{active} L5 a x\n T1 x b c d")),
+        (
+            T::Cllc,
+            format!("{primary}{active} L5 a x\n C5 x y\n T1 y b c z\n C6 z w\n L7 w d"),
+        ),
+        (
+            T::BidirectionalCll,
+            format!("{primary}{active} L5 a x\n C5 x y\n L6 y b\n T1 y b c d"),
+        ),
+    ] {
+        for (added, parts) in [
+            ("V1 p 0\n R7 a n\n C7 n 0\n", &["R7", "C7"][..]),
+            ("V1 bat 0\n L9 bat p\n C9 p 0\n", &["L9"]),
+            (
+                "V1 bat 0\n L9 bat p\n C9 p 0\n R7 a n\n C7 n 0\n",
+                &["L9", "R7", "C7"],
+            ),
+        ] {
+            let found = exact(&format!("{added}{lines}"));
+            let m = found.iter().find(|m| m.topology == t);
+            let m = m.unwrap_or_else(|| panic!("{t} with {parts:?}: {found:#?}"));
+            assert_eq!(m.left_out, parts, "{t}");
+            assert_eq!(value(m, "l_lk"), None, "{t}");
+        }
+    }
+}
+
 #[test]
 fn an_input_filter_is_no_leakage_inductance() {
     let filter = "V1 bat 0\n L9 bat p\n C9 p 0\n";
