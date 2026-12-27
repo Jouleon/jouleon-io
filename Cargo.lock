@@ -1559,13 +1559,12 @@ dependencies = [
 
 [[package]]
 name = "jouleon-io"
-version = "5.2.0"
+version = "5.2.1"
 dependencies = [
  "jouleon-core",
  "jouleon-fem2d",
  "jouleon-library",
  "jouleon-sketch",
- "jouleon-sketch-parts",
  "jouleon-surrogate",
  "rhai",
  "roxmltree",
@@ -1587,7 +1586,7 @@ dependencies = [
 
 [[package]]
 name = "jouleon-sketch"
-version = "5.2.0"
+version = "5.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1595,17 +1594,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "jouleon-sketch-parts"
-version = "5.2.0"
-dependencies = [
- "jouleon-sketch",
- "serde_json",
- "zune-jpeg",
-]
-
-[[package]]
 name = "jouleon-surrogate"
-version = "5.2.0"
+version = "5.2.1"
 dependencies = [
  "burn",
  "jouleon-core",

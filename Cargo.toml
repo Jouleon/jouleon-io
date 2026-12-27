@@ -4,10 +4,10 @@
 # vX.Y.Z (release-plz.toml).
 [workspace]
 resolver = "2"
-members = [".", "jouleon-sketch", "jouleon-sketch-parts", "jouleon-surrogate"]
+members = [".", "jouleon-sketch", "jouleon-surrogate"]
 
 [workspace.package]
-version = "5.2.0"
+version = "5.2.1"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/jouleon/jouleon-io"
@@ -24,9 +24,8 @@ zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
 jouleon-core = { git = "https://github.com/jouleon/jouleon-core", tag = "v3.7.0", version = "3.7.0" }
 jouleon-library = { git = "https://github.com/jouleon/jouleon-library", tag = "v3.4.2", version = "3.4.2" }
 jouleon-fem2d = { git = "https://github.com/jouleon/jouleon-fem2d", tag = "v3.0.8", version = "3.0.8" }
-jouleon-sketch = { path = "jouleon-sketch", version = "5.2.0" }
-jouleon-sketch-parts = { path = "jouleon-sketch-parts", version = "5.2.0" }
-jouleon-surrogate = { path = "jouleon-surrogate", version = "5.2.0" }
+jouleon-sketch = { path = "jouleon-sketch", version = "5.2.1" }
+jouleon-surrogate = { path = "jouleon-surrogate", version = "5.2.1" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Neural-network training for the surrogate models (jouleon-surrogate only, v2.13.0). MIT OR
@@ -54,8 +53,6 @@ debug = false
 opt-level = 3
 # Pixel loops over whole photos: about 20x slower unoptimised.
 [profile.dev.package.jouleon-sketch]
-opt-level = 3
-[profile.dev.package.jouleon-sketch-parts]
 opt-level = 3
 [profile.dev.package.burn-flex]
 opt-level = 3
@@ -122,9 +119,6 @@ rhai = { version = "1.27", default-features = false, features = ["std", "compact
 jouleon-surrogate = { workspace = true, optional = true }
 # Wires in the photo of a hand-drawn circuit (module `sketch`). Crate in this repo, only `serde`.
 jouleon-sketch = { workspace = true }
-# Recognition of the parts in that photo on the device (module `sketch`). Crate in this repo, only
-# `jouleon-sketch`; its weights (about 3 MB) are linked only into programs that use it.
-jouleon-sketch-parts = { workspace = true }
 # XML of the PLECS thermal descriptions (module `plecs`): read-only tree, MIT OR Apache-2.0, pure
 # Rust, no dependencies without `std`, limits the expansion of entities; builds for Android and
 # wasm32.
