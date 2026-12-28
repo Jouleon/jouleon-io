@@ -69,6 +69,7 @@ mod document;
 mod edit;
 pub mod emc;
 mod evaluate;
+pub mod field;
 mod inductor;
 mod isolated;
 mod magnetics;

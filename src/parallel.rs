@@ -1,5 +1,5 @@
 //! Parallel evaluation of independent kernel runs (sweep points, surrogate training and check
-//! points).
+//! points, field solves of a frequency sweep).
 //!
 //! `jouleon-core` has no threads (AGENTS.md rule 3), so the fan-out lives here. Every point is
 //! an independent project run, so the results do not depend on the number of threads or the
@@ -40,9 +40,9 @@ pub fn threads() -> usize {
 const FORWARD_INTERVAL: Duration = Duration::from_millis(50);
 
 /// What a worker reports to the calling thread.
-enum Msg<R> {
-    /// Progress of one running kernel run.
-    Run(Progress),
+enum Msg<R, P> {
+    /// Progress of the running kernel run of point `index`.
+    Run(usize, P),
     /// Point `index` is done.
     Done(usize, R),
 }
@@ -73,12 +73,38 @@ where
     R: Send,
     F: Fn(&T, &mut dyn FnMut(Progress) -> Control) -> R + Sync,
 {
+    map_observed(
+        items,
+        threads,
+        eval,
+        is_cancel,
+        &mut |_, p| run_observer(p),
+        done,
+    )
+}
+
+/// [`map_points`] for runs with any progress type `P`; `run_observer` also gets the index of the
+/// point in `items` that reports.
+pub fn map_observed<T, R, P, F>(
+    items: &[T],
+    threads: usize,
+    eval: F,
+    is_cancel: &dyn Fn(&R) -> bool,
+    run_observer: &mut dyn FnMut(usize, P) -> Control,
+    done: &mut dyn FnMut(usize, usize, &R) -> Control,
+) -> Option<Vec<R>>
+where
+    T: Sync,
+    R: Send,
+    P: Send,
+    F: Fn(&T, &mut dyn FnMut(P) -> Control) -> R + Sync,
+{
     let total = items.len();
     let threads = threads.min(total).max(1);
     if threads == 1 {
         let mut out = Vec::with_capacity(total);
         for (k, item) in items.iter().enumerate() {
-            let r = eval(item, run_observer);
+            let r = eval(item, &mut |p| run_observer(k, p));
             let stop = is_cancel(&r);
             out.push(r);
             if stop || done(k + 1, total, out.last().expect("just pushed")) == Control::Stop {
@@ -91,7 +117,7 @@ where
     let next = AtomicUsize::new(0);
     let cancelled = AtomicBool::new(false);
     let mut slots: Vec<Option<R>> = (0..total).map(|_| None).collect();
-    let (tx, rx) = mpsc::channel::<Msg<R>>();
+    let (tx, rx) = mpsc::channel::<Msg<R, P>>();
     std::thread::scope(|scope| {
         for _ in 0..threads {
             let tx = tx.clone();
@@ -108,14 +134,14 @@ where
                 // second (measured: 8× slower on 2 threads); forward at most every
                 // FORWARD_INTERVAL per worker and check the cancel flag at every step.
                 let mut last: Option<Instant> = None;
-                let mut forward = |p: Progress| {
+                let mut forward = |p: P| {
                     if cancelled.load(Ordering::Relaxed) {
                         return Control::Stop;
                     }
                     if last.is_none_or(|t| t.elapsed() >= FORWARD_INTERVAL) {
                         last = Some(Instant::now());
                         // A closed receiver means the caller is gone: stop.
-                        if tx.send(Msg::Run(p)).is_err() {
+                        if tx.send(Msg::Run(k, p)).is_err() {
                             return Control::Stop;
                         }
                     }
@@ -132,8 +158,8 @@ where
         // Receives until every worker has dropped its sender.
         for msg in rx {
             match msg {
-                Msg::Run(p) => {
-                    if !cancelled.load(Ordering::Relaxed) && run_observer(p) == Control::Stop {
+                Msg::Run(k, p) => {
+                    if !cancelled.load(Ordering::Relaxed) && run_observer(k, p) == Control::Stop {
                         cancelled.store(true, Ordering::Relaxed);
                     }
                 }

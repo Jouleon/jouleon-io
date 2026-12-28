@@ -35,6 +35,8 @@ Owner role: `library-io` · Full instructions: [docs/agents/implementation/libra
   schematic needed. Sources stay separate, limits are never converted to another distance, and no
   text may say that a limit is met. `tests/v18.rs`. A current can come from the schematic (real edges only,
   `analyse_radiated_circuit`, `tests/v19.rs`); it is never stored in the project.
+- Threads (`src/parallel.rs`, `src/field.rs`): the only place that starts any. Independent field solves go
+  through `field::solve_all` (at most 8, each factorisation takes up to 256 MB).
 - Template recognition (`src/recognise.rs`, jouleon/jouleon#410): rules on the nets, no AI, for
   every schematic. A new template needs its circuit in `PATTERNS`; `tests/recognise.rs` checks
   that every template recognises itself.
