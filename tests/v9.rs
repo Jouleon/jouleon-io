@@ -39,6 +39,7 @@ fn rc_analysis() -> CircuitAnalysis {
         controller: None,
         emc: None,
         passives: Vec::new(),
+        junction_over_time: None,
     }
 }
 
@@ -48,7 +49,7 @@ fn no_observer() -> impl FnMut(Progress) -> Control {
 
 #[test]
 fn stored_v9_circuit_project_migrates_to_v10_unchanged() {
-    assert_eq!(FORMAT_VERSION, 19);
+    assert_eq!(FORMAT_VERSION, 20);
     let doc = ProjectDocument::from_json(V9_CIRCUIT).unwrap();
     let Study::Circuit {
         schematic,
@@ -64,7 +65,7 @@ fn stored_v9_circuit_project_migrates_to_v10_unchanged() {
     // Migration v9 → v10 changes nothing but the version.
     assert_eq!(
         doc.to_json().unwrap(),
-        V9_CIRCUIT.replacen("\"format_version\": 9,", "\"format_version\": 19,", 1)
+        V9_CIRCUIT.replacen("\"format_version\": 9,", "\"format_version\": 20,", 1)
     );
     // The embedded schematic is the schematic file's data: written out as a `*.jsch.json`
     // file it reads back equal.
@@ -89,7 +90,7 @@ fn circuit_project_built_in_code_round_trips() {
         junction_temperature: None,
     };
     let s = p.to_json().unwrap();
-    assert!(s.starts_with("{\n  \"format_version\": 19,"));
+    assert!(s.starts_with("{\n  \"format_version\": 20,"));
     let q = Project::from_json(&s).unwrap();
     assert_eq!(q, p);
     assert_eq!(q.to_json().unwrap(), s);

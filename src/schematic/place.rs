@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use jouleon_core::circuit::{Circuit, Element, ElementKind, NodeId};
 
 use super::{
-    AntiparallelDiode, GridPoint, Rotation, Schematic, SchematicError, Symbol, SymbolData,
-    SymbolWinding, Wire,
+    AntiparallelDiode, CapacitorBias, GridPoint, Rotation, Saturation, Schematic, SchematicError,
+    Symbol, SymbolData, SymbolWinding, Wire,
 };
 
 /// Grid columns per element (a transformer takes one per winding).
@@ -42,8 +42,30 @@ pub(super) fn next_symbol(els: &[Element]) -> Result<(SymbolData, usize), Schema
     };
     Ok(match &e.kind {
         ElementKind::Resistor { r } => (SymbolData::Resistor { r: *r }, 1),
-        ElementKind::Capacitor { c, v0 } => (SymbolData::Capacitor { c: *c, v0: *v0 }, 1),
-        ElementKind::Inductor { l, i0 } => (SymbolData::Inductor { l: *l, i0: *i0 }, 1),
+        ElementKind::Capacitor { c, v0 } => (SymbolData::capacitor(*c, *v0), 1),
+        ElementKind::Inductor { l, i0 } => (SymbolData::inductor(*l, *i0), 1),
+        ElementKind::NonlinearCapacitor { charge, v0 } => (
+            SymbolData::Capacitor {
+                c: charge.incremental(0.0),
+                v0: *v0,
+                bias: Some(CapacitorBias::Charge {
+                    v: charge.x.clone(),
+                    q: charge.y.clone(),
+                }),
+            },
+            1,
+        ),
+        ElementKind::SaturableInductor { flux, i0 } => (
+            SymbolData::Inductor {
+                l: flux.incremental(0.0),
+                i0: *i0,
+                saturation: Some(Saturation::Flux {
+                    i: flux.x.clone(),
+                    psi: flux.y.clone(),
+                }),
+            },
+            1,
+        ),
         ElementKind::VoltageSource(w) => (
             SymbolData::VoltageSource {
                 waveform: w.clone(),

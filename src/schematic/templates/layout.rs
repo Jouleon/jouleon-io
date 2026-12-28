@@ -179,8 +179,8 @@ impl<'c> Layout<'c> {
         let e = self.find(name)?;
         let data = match &e.kind {
             ElementKind::Resistor { r } => SymbolData::Resistor { r: *r },
-            ElementKind::Capacitor { c, v0 } => SymbolData::Capacitor { c: *c, v0: *v0 },
-            ElementKind::Inductor { l, i0 } => SymbolData::Inductor { l: *l, i0: *i0 },
+            ElementKind::Capacitor { c, v0 } => SymbolData::capacitor(*c, *v0),
+            ElementKind::Inductor { l, i0 } => SymbolData::inductor(*l, *i0),
             ElementKind::VoltageSource(w) => SymbolData::VoltageSource {
                 waveform: w.clone(),
             },

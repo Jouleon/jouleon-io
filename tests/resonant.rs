@@ -250,6 +250,7 @@ fn constant_mission_ends_at_the_analytic_steady_state() {
         let mut doc = ProjectDocument::from(p);
         doc.project.load_profile = Some(ProjectLoadProfile {
             channels: vec![ProjectParameter::SwitchingFrequency],
+            circuit_channels: Vec::new(),
             time: vec![0.0, 1.0],
             values: vec![vec![f], vec![f]],
             interpolation: ProfileInterpolation::Step,

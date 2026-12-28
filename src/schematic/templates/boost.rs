@@ -218,14 +218,14 @@ fn layout(study: &Study, rect: Rect, c_out: Option<f64>) -> Result<Schematic, Io
         symbol("HS", hs_data, (12, 0), hs_rotation, Some(high_side)),
         symbol(
             "L",
-            SymbolData::Inductor { l: t.l, i0 },
+            SymbolData::inductor(t.l, i0),
             (4, 0),
             Rotation::R270,
             None,
         ),
         symbol(
             "C",
-            SymbolData::Capacitor { c: t.c_out, v0 },
+            SymbolData::capacitor(t.c_out, v0),
             (16, 4),
             Rotation::R0,
             None,

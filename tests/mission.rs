@@ -33,6 +33,7 @@ const T_J_LS: f64 = 43.39763823766766;
 fn constant_profile(i_out: f64, duration: f64, h_max: f64) -> ProjectLoadProfile {
     ProjectLoadProfile {
         channels: vec![ProjectParameter::LoadCurrent],
+        circuit_channels: Vec::new(),
         time: vec![0.0, duration],
         values: vec![vec![i_out], vec![i_out]],
         interpolation: ProfileInterpolation::Step,
@@ -157,6 +158,7 @@ fn step_response_of_constant_losses_is_first_order() {
 fn ambient_channel_follows_the_profile() {
     let mut doc = ProjectDocument::from_json(V8).unwrap();
     doc.project.load_profile = Some(ProjectLoadProfile {
+        circuit_channels: Vec::new(),
         channels: vec![
             ProjectParameter::AmbientTemperature,
             ProjectParameter::LoadCurrent,

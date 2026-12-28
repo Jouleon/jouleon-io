@@ -166,6 +166,13 @@ pub fn write_spice(
             ElementKind::CurrentSource(_) => 'I',
             ElementKind::Switch { .. } => 'S',
             ElementKind::Diode { .. } => 'D',
+            ElementKind::SaturableInductor { .. } | ElementKind::NonlinearCapacitor { .. } => {
+                return unsupported(format!(
+                    "{}: the SPICE subset has no saturating inductor and no voltage-dependent \
+                     capacitor; give the part a constant value for the export",
+                    e.name
+                ))
+            }
             _ => {
                 return unsupported(format!(
                     "{}: this element kind has no card in the SPICE subset (supported: R, C, \

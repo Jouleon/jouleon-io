@@ -57,6 +57,15 @@
 //!   appearance, symbol by symbol, pin `a` before pin `b` (the order of [`crate::spice::parse`]);
 //!   unlabelled nets are called `n1`, `n2`, … (skipping label names).
 //!
+//! # Thermal network
+//!
+//! Thermal symbols ([`SymbolKind::is_thermal`]) are connected in the same way, on nets of their own: a
+//! net with pins of the circuit and of a thermal symbol is an error, and so is a ground symbol on a
+//! thermal net. Every thermal net needs a path through thermal resistances to the ambient symbol or a
+//! fixed temperature. [`SymbolData::DeviceHeat`] says which net a semiconductor of the circuit heats.
+//! The result is [`SchematicNetlist::thermal`]; the project run solves it together with the losses
+//! ([`crate::simulate_circuit_project`]).
+//!
 //! # Elements
 //!
 //! Symbols become elements in symbol order, with the symbol name as element name. A MOSFET
@@ -72,8 +81,10 @@ mod geometry;
 mod netlist;
 mod params;
 mod place;
+mod reactive;
 mod spice_out;
 pub mod templates;
+mod thermal;
 
 use jouleon_core::circuit::{
     Circuit, Element, ElementKind, NodeId, OpAmpModel, Pwm, TransformerCore, TransformerWinding,
@@ -88,7 +99,9 @@ pub use params::{
     parasitic_parameter, parasitic_parameter_unit, parasitic_parameters, set_parasitic_parameter,
     set_symbol_parameter, symbol_parameter, symbol_parameter_unit, symbol_parameters,
 };
+pub use reactive::{inductor_from_core, CapacitorBias, CoreInductor, Saturation};
 pub use spice_out::write_spice;
+pub use thermal::{DeviceMount, HeatEntry, ThermalLink, ThermalNetlist, ThermalPlace};
 
 use crate::spice::SpiceError;
 
@@ -215,6 +228,10 @@ pub enum SymbolData {
         /// Initial voltage in V.
         #[serde(default)]
         v0: f64,
+        /// Dependence of the capacitance on the voltage, `None` (or absent) for a constant one (since
+        /// project format version 20).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bias: Option<CapacitorBias>,
     },
     /// Inductor `l` in H (finite, > 0), initial current `i0` a → b in A (default 0).
     Inductor {
@@ -223,6 +240,10 @@ pub enum SymbolData {
         /// Initial current in A.
         #[serde(default)]
         i0: f64,
+        /// Saturation of the core, `None` (or absent) for a constant inductance (since project format
+        /// version 20).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        saturation: Option<Saturation>,
     },
     /// Voltage source v_plus − v_minus = waveform(t) in V.
     VoltageSource {
@@ -380,8 +401,48 @@ pub enum SymbolData {
         /// Net name, non-empty. `0` and `gnd` (any case) mean ground.
         net: String,
     },
-    /// Voltage probe: reports the node under its pin as `name` in [`SchematicNetlist::probes`].
+    /// Voltage probe: reports the node under its pin as `name` in [`SchematicNetlist::probes`]. On a
+    /// thermal net it reports the temperature.
     Probe,
+    /// Thermal resistance between two thermal nets (since project format version 20). The thermal
+    /// symbols form a network of their own (section "Thermal network" of the module docs).
+    ThermalResistor {
+        /// Thermal resistance in K/W (finite, > 0).
+        r_th: f64,
+    },
+    /// Heat capacity of a thermal net, e.g. of a heat sink. It acts in runs with the temperature over
+    /// time and in load profiles; the steady state does not depend on it.
+    ThermalCapacitor {
+        /// Heat capacity in J/K (finite, > 0).
+        c_th: f64,
+    },
+    /// Constant heat flow into a thermal net, e.g. of a part without a loss calculation.
+    HeatSource {
+        /// Heat flow in W (finite; negative: heat is taken away).
+        p: f64,
+    },
+    /// Given temperature of a thermal net, e.g. of a cooling liquid.
+    FixedTemperature {
+        /// Temperature in °C (finite, above −273.15).
+        t: f64,
+    },
+    /// Ambient temperature of the thermal setup of the project.
+    ThermalAmbient,
+    /// Place of a semiconductor of the circuit in the thermal network: its losses heat this net, and the
+    /// calculated junction temperature sets its on-state values and losses. The semiconductor needs a
+    /// library part; the drawn network replaces its entry in the thermal setup.
+    ///
+    /// ```json
+    /// { "name": "TQ1", "kind": "device_heat", "params": { "device": "Q1", "at": "case" },
+    ///   "position": { "x": 0, "y": 0 } }
+    /// ```
+    DeviceHeat {
+        /// Name of the diode, MOSFET or IGBT symbol, or `<name>.diode` for the diode of an IGBT.
+        device: String,
+        /// Whether the net is the case (default) or the junction.
+        #[serde(default)]
+        at: HeatEntry,
+    },
 }
 
 impl SymbolData {
@@ -406,6 +467,12 @@ impl SymbolData {
             SymbolData::Ground => SymbolKind::Ground,
             SymbolData::NetLabel { .. } => SymbolKind::NetLabel,
             SymbolData::Probe => SymbolKind::Probe,
+            SymbolData::ThermalResistor { .. } => SymbolKind::ThermalResistor,
+            SymbolData::ThermalCapacitor { .. } => SymbolKind::ThermalCapacitor,
+            SymbolData::HeatSource { .. } => SymbolKind::HeatSource,
+            SymbolData::FixedTemperature { .. } => SymbolKind::FixedTemperature,
+            SymbolData::ThermalAmbient => SymbolKind::ThermalAmbient,
+            SymbolData::DeviceHeat { .. } => SymbolKind::DeviceHeat,
         }
     }
 
@@ -425,8 +492,8 @@ impl SymbolData {
     ///
     /// # Errors
     ///
-    /// The core's [`jouleon_core::Error::InvalidParameter`] for a single-pole model or an
-    /// artificial network out of range.
+    /// The core's [`jouleon_core::Error::InvalidParameter`] for a single-pole model, an artificial
+    /// network, a saturation or a voltage dependence out of range.
     pub fn add_to(
         &self,
         circuit: &mut Circuit,
@@ -446,6 +513,7 @@ impl SymbolData {
                 an.add_to(circuit, &lisn_line(name, k), port)?;
             }
         } else {
+            self.characteristic()?;
             circuit.elements.extend(self.elements_at(name, nodes));
         }
         Ok(())
@@ -454,7 +522,8 @@ impl SymbolData {
     /// The core elements of a symbol `name` with the node of each pin in `nodes` (in
     /// [`Self::pin_offsets`] order; missing pins are ground). Empty for ground, net label and
     /// probe. An operational amplifier is always the ideal one here, and an artificial network
-    /// is empty: [`Self::add_to`] builds the symbols with internal nodes.
+    /// is empty: [`Self::add_to`] builds the symbols with internal nodes. A saturation or voltage
+    /// dependence out of range, which [`Self::add_to`] reports, is left out here.
     pub fn elements_at(&self, name: &str, nodes: &[NodeId]) -> Vec<Element> {
         let node = |j: usize| nodes.get(j).copied().unwrap_or(NodeId::GROUND);
         match self {
@@ -549,8 +618,14 @@ impl SymbolData {
         let one = |kind| vec![el(name, a, b, kind)];
         match self {
             SymbolData::Resistor { r } => one(ElementKind::Resistor { r: *r }),
-            SymbolData::Capacitor { c, v0 } => one(ElementKind::Capacitor { c: *c, v0: *v0 }),
-            SymbolData::Inductor { l, i0 } => one(ElementKind::Inductor { l: *l, i0: *i0 }),
+            SymbolData::Capacitor { c, v0, .. } => one(match self.characteristic() {
+                Ok(Some(charge)) => ElementKind::NonlinearCapacitor { charge, v0: *v0 },
+                _ => ElementKind::Capacitor { c: *c, v0: *v0 },
+            }),
+            SymbolData::Inductor { l, i0, .. } => one(match self.characteristic() {
+                Ok(Some(flux)) => ElementKind::SaturableInductor { flux, i0: *i0 },
+                _ => ElementKind::Inductor { l: *l, i0: *i0 },
+            }),
             SymbolData::VoltageSource { waveform } => {
                 one(ElementKind::VoltageSource(waveform.clone()))
             }
@@ -620,7 +695,13 @@ impl SymbolData {
             SymbolData::Lisn(_)
             | SymbolData::Ground
             | SymbolData::NetLabel { .. }
-            | SymbolData::Probe => Vec::new(),
+            | SymbolData::Probe
+            | SymbolData::ThermalResistor { .. }
+            | SymbolData::ThermalCapacitor { .. }
+            | SymbolData::HeatSource { .. }
+            | SymbolData::FixedTemperature { .. }
+            | SymbolData::ThermalAmbient
+            | SymbolData::DeviceHeat { .. } => Vec::new(),
         }
     }
 }
@@ -818,6 +899,8 @@ pub struct SchematicNetlist {
     pub symbol_nodes: Vec<Vec<Option<NodeId>>>,
     /// Warnings of [`Schematic::validate`].
     pub warnings: Vec<Diagnostic>,
+    /// The drawn thermal network; empty without thermal symbols.
+    pub thermal: ThermalNetlist,
 }
 
 /// Connectivity of a schematic for the editor ([`Schematic::nets`]): the net index of every
@@ -941,7 +1024,8 @@ impl Schematic {
     /// parameters out of range (core message), both pins on one net (shorted part), floating
     /// pins (a non-ground net with a single element pin; only a warning for voltage sources,
     /// e.g. a SPICE switch control source), loops of voltage sources, no ground, parts with no
-    /// path to ground, empty net labels and probe names.
+    /// path to ground, empty net labels and probe names, and the errors of the thermal network (module
+    /// docs).
     pub fn validate(&self) -> Vec<Diagnostic> {
         netlist::analyse(self).diags
     }
@@ -1011,6 +1095,7 @@ impl Schematic {
             probes,
             symbol_nodes: a.pin_node,
             warnings: a.diags,
+            thermal: a.thermal,
         })
     }
 

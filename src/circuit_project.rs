@@ -26,30 +26,42 @@
 //! the IGBT or MOSFET, else the library's Z_th,jc; an IGBT's diode always uses the library's
 //! diode Z_th,jc). [`ThermalSetup::PerDevice`]: case → ambient by `r_case_ambient`;
 //! [`ThermalSetup::SharedHeatsink`]: case → sink by `r_case_sink`, sink → ambient by
-//! `r_sink_ambient`. With [`CircuitStudy`-level] `junction_temperature` set, every device is
+//! `r_sink_ambient`. A device with a symbol for its heat ([`SymbolData::DeviceHeat`], since format
+//! version 20) sits on the thermal network drawn in the schematic instead, at its case or its junction.
+//! With [`CircuitStudy`-level] `junction_temperature` set, every device is
 //! evaluated at that fixed T_j instead and the thermal setup is not used.
+//!
+//! **Temperatures over time** (since format version 20): a transient with
+//! [`CircuitAnalysis::junction_over_time`] calculates them while the circuit runs
+//! ([`jouleon_core::circuit::thermal_run`]), with the junction-to-case Cauer ladders and all heat
+//! capacities. A periodic steady state with thermal coupling gets the temperatures over its period after
+//! the run, without feedback on the circuit within the period.
 //!
 //! This module only maps data; every formula is in `jouleon-core`.
 
 use jouleon_core::circuit::electro_thermal::{
-    simulate_electro_thermal, CircuitElectroThermal, CircuitJunction, CircuitThermal,
+    apply_junction_temperatures, simulate_electro_thermal, CircuitElectroThermal, CircuitJunction,
 };
-use jouleon_core::circuit::losses::{DeviceSpec, SwitchModel};
-use jouleon_core::circuit::{Control, Progress};
-use jouleon_core::coupling::FixedPointOptions;
+use jouleon_core::circuit::losses::{DeviceSpec, ElementLosses, SwitchModel};
+use jouleon_core::circuit::thermal_run::{
+    periodic_junction_temperature, ThermalRunOptions, ThermalStart, ThermalTrace,
+};
+use jouleon_core::circuit::{Circuit, Control, Progress, SwitchingResult};
 use jouleon_core::losses::{DiodeParams, EnergyScaling};
-use jouleon_core::thermal::{Foster, ThermalNetwork};
+use jouleon_core::thermal::Foster;
 use jouleon_library::datasheet::LibraryRecord;
 use jouleon_library::Library;
 use serde::{Deserialize, Serialize};
 
-use crate::circuit::{CircuitElementPower, CircuitRun, CircuitRunError, Plan, RunExtra};
+use crate::circuit::{
+    CircuitElementPower, CircuitRun, CircuitRunError, JunctionStart, Plan, RunExtra,
+};
+use crate::circuit_thermal::{device_network, DeviceNetwork};
 use crate::document::resolve_component;
-use crate::evaluate::junction_case;
 use crate::passive_loss::{needed_currents, passive_losses, PassiveLoss, PeriodCurrents};
 use crate::schematic::{set_symbol_parameter, symbol_parameters, Schematic, Symbol, SymbolData};
 use crate::{
-    CircuitAnalysis, IoError, JunctionCase, PartKind, PartRef, Project, ProjectDocument,
+    CircuitAnalysis, CircuitAnalysisMode, IoError, PartKind, PartRef, Project, ProjectDocument,
     ProjectSweep, ProjectSweepAxis, Study, SweepPointResult, SweepTarget, ThermalSetup,
 };
 
@@ -115,8 +127,13 @@ pub struct CircuitDeviceResult {
     pub switching: f64,
     /// Reverse-recovery loss in W.
     pub reverse_recovery: f64,
-    /// Junction temperature in °C.
+    /// Junction temperature in °C: the steady state, with temperatures over time
+    /// ([`CircuitRun::thermal`]) the mean over the averaging window.
     pub t_j: f64,
+    /// Highest junction temperature in °C in the averaging window; `None` without temperatures over
+    /// time. The warnings refer to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_j_peak: Option<f64>,
     /// Maximum junction temperature T_j,max in °C of the part (since v2.7.0); `None` when
     /// the record states none. See [`CircuitProjectRun::warnings`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -128,6 +145,16 @@ impl CircuitDeviceResult {
     pub fn total(&self) -> f64 {
         self.conduction + self.switching + self.reverse_recovery
     }
+}
+
+/// Temperature of a node of the thermal network drawn in the schematic.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CircuitNodeTemperature {
+    /// Name of the net or of its probe.
+    pub name: String,
+    /// Temperature in °C: the steady state, with temperatures over time the mean over the averaging
+    /// window.
+    pub t: f64,
 }
 
 /// Result of [`simulate_circuit_project`].
@@ -143,9 +170,14 @@ pub struct CircuitProjectRun {
     /// Ambient temperature in °C of the thermal coupling; `None` without coupling (no part,
     /// or a fixed junction temperature).
     pub t_ambient: Option<f64>,
-    /// Heat-sink temperature in °C of a shared heat sink; `None` otherwise.
+    /// Temperature in °C of the shared heat sink of the thermal setup (as [`CircuitDeviceResult::t_j`]
+    /// the steady state or a mean); `None` without one or without a device on it.
     pub t_sink: Option<f64>,
-    /// Fixed-point iterations of the electro-thermal coupling (0 without coupling).
+    /// Temperatures of the drawn thermal network: its nets, then the probes on them. Empty without one
+    /// and with a fixed junction temperature.
+    pub thermal_nodes: Vec<CircuitNodeTemperature>,
+    /// Fixed-point iterations of the electro-thermal coupling (0 without coupling and with temperatures
+    /// over time).
     pub thermal_iterations: usize,
     /// Validity warnings (since v2.7.0): one `JunctionTemperatureAboveMaximum` per device
     /// whose junction temperature exceeds its part's T_j,max, in device order. Text:
@@ -240,15 +272,15 @@ fn drawn_diode(r_on: f64, v_f0: f64) -> DiodeParams {
 }
 
 /// One device of the run and the thermal data it needs.
-struct Device {
-    spec: DeviceSpec,
-    symbol: usize,
-    part: String,
-    library_id: String,
+pub(crate) struct Device {
+    pub spec: DeviceSpec,
+    pub symbol: usize,
+    pub part: String,
+    pub library_id: String,
     /// Library Z_th,jc of the device.
-    z_th_jc: Foster,
+    pub z_th_jc: Foster,
     /// Whether the thermal entry's junction-case override applies (not for an IGBT's diode).
-    use_override: bool,
+    pub use_override: bool,
 }
 
 fn expected_kind(s: &Symbol) -> Option<PartKind> {
@@ -261,7 +293,7 @@ fn expected_kind(s: &Symbol) -> Option<PartKind> {
 }
 
 /// The devices of the schematic's symbols with a part, in symbol order.
-fn devices(
+pub(crate) fn devices(
     project: &Project,
     components: &Library,
     schematic: &Schematic,
@@ -402,97 +434,44 @@ fn devices(
     Ok(out)
 }
 
-/// Thermal network of the devices (see the module docs), the junction node per device, T_a
-/// in °C and the sink node of a shared heat sink.
-fn network(
-    project: &Project,
-    schematic: &Schematic,
-    devs: &[Device],
-) -> Result<(CircuitThermal, Option<usize>), CircuitRunError> {
-    let calc = |e: jouleon_core::Error| setup(format!("thermal setup: {e}"));
-    let (t_ambient, sink) = match &project.thermal {
-        ThermalSetup::PerDevice { t_ambient, .. } => (*t_ambient, None),
-        ThermalSetup::SharedHeatsink {
-            t_ambient,
-            r_sink_ambient,
-            ..
-        } => (*t_ambient, Some(*r_sink_ambient)),
+/// What a run gives, whatever its analysis.
+struct Simulated {
+    /// The circuit with the on-state parameters at `t_j`.
+    circuit: Circuit,
+    waveforms: SwitchingResult,
+    window: (f64, f64),
+    extra: RunExtra,
+    p_sources: f64,
+    element_losses: Vec<ElementLosses>,
+    /// Per device in °C, steady state or mean over the window.
+    t_j: Vec<f64>,
+    /// As `t_j`, of the nodes [`DeviceNetwork::recorded`].
+    nodes: Vec<f64>,
+    iterations: usize,
+    thermal: Option<ThermalTrace>,
+}
+
+/// One period in s of the highest switching frequency of `c`; `None` without a gate.
+fn switching_period(c: &Circuit) -> Option<f64> {
+    let f = c.elements.iter().filter_map(|e| e.gate()).map(|g| g.f_sw);
+    Some(f.fold(0.0, f64::max))
+        .filter(|f| *f > 0.0)
+        .map(|f| 1.0 / f)
+}
+
+/// `trace` with a value at each of `times`: it ends at the first point of the last time.
+fn at_all_points(mut trace: ThermalTrace, times: &[f64]) -> ThermalTrace {
+    let extend = |y: &mut Vec<f64>| {
+        let last = y.last().copied().unwrap_or(f64::NAN);
+        y.resize(times.len(), last);
     };
-    // Node layout: per symbol with a part: case node, then its junction nodes; sink last.
-    let mut nodes = Vec::with_capacity(devs.len());
-    // Collect edges first, then build the network once with the final node count.
-    let mut edges: Vec<(usize, Option<usize>, f64)> = Vec::new();
-    let mut count = 0usize;
-    let sink_node = sink.map(|_| usize::MAX);
-    let mut k = 0;
-    while k < devs.len() {
-        let sym = devs[k].symbol;
-        let s = &schematic.symbols[sym];
-        let part = &devs[k].part;
-        let label = s.label();
-        let missing = || setup(format!("{label}: part \"{part}\" has no thermal entry"));
-        let (r_case, jc): (f64, &Option<JunctionCase>) = match &project.thermal {
-            ThermalSetup::PerDevice { devices, .. } => {
-                let d = devices
-                    .iter()
-                    .find(|d| &d.part == part)
-                    .ok_or_else(missing)?;
-                (d.r_case_ambient, &d.junction_case)
-            }
-            ThermalSetup::SharedHeatsink { devices, .. } => {
-                let d = devices
-                    .iter()
-                    .find(|d| &d.part == part)
-                    .ok_or_else(missing)?;
-                (d.r_case_sink, &d.junction_case)
-            }
-        };
-        let case = count;
-        count += 1;
-        edges.push((case, sink_node, r_case));
-        while k < devs.len() && devs[k].symbol == sym {
-            let d = &devs[k];
-            let z = if d.use_override {
-                junction_case(jc, &d.z_th_jc).map_err(|e| setup(format!("{label}: {e}")))?
-            } else {
-                d.z_th_jc.clone()
-            };
-            let j = count;
-            count += 1;
-            edges.push((j, Some(case), z.r_th()));
-            nodes.push(j);
-            k += 1;
-        }
+    for d in &mut trace.devices {
+        extend(&mut d.t_j);
+        extend(&mut d.loss);
     }
-    let sink_index = sink.map(|_| count);
-    if sink.is_some() {
-        count += 1;
-    }
-    let mut net = ThermalNetwork::new(count);
-    for (a, b, r) in edges {
-        let b = match b {
-            Some(usize::MAX) => sink_index,
-            other => other,
-        };
-        net.add_resistance(Some(a), b, r).map_err(calc)?;
-    }
-    if let (Some(r_sa), Some(sn)) = (sink, sink_index) {
-        net.add_resistance(Some(sn), None, r_sa).map_err(calc)?;
-    }
-    Ok((
-        CircuitThermal {
-            network: net,
-            device_nodes: nodes,
-            t_ambient,
-            options: FixedPointOptions {
-                // Every iterate re-simulates the circuit: stop at 1 mK.
-                tol: 1e-3,
-                max_iter: 200,
-                ..FixedPointOptions::default()
-            },
-        },
-        sink_index,
-    ))
+    trace.nodes.iter_mut().for_each(|n| extend(&mut n.t));
+    trace.times = times.to_vec();
+    trace
 }
 
 /// Runs the own-circuit study of `project` (components: the project's embedded component
@@ -514,32 +493,132 @@ pub fn simulate_circuit_project(
     let plan = Plan::new(analysis, schematic, &netlist)?;
     let devs = devices(project, components, schematic)?;
     let specs: Vec<DeviceSpec> = devs.iter().map(|d| d.spec.clone()).collect();
-    let (junction, sink) = match t_j_fixed {
-        Some(t) if t.is_finite() => (CircuitJunction::Fixed(t), None),
-        Some(t) => {
-            return Err(setup(format!(
-                "junction_temperature = {t} °C is not finite"
-            )))
-        }
-        None if devs.is_empty() => (CircuitJunction::Fixed(25.0), None),
-        None => {
-            let (th, sink) = network(project, schematic, &devs)?;
-            (CircuitJunction::Coupled(th), sink)
-        }
-    };
-    let r: CircuitElectroThermal<RunExtra> =
-        simulate_electro_thermal(&netlist.circuit, &specs, &junction, &mut |c| {
+    if let Some(t) = t_j_fixed.filter(|t| !t.is_finite()) {
+        return Err(setup(format!(
+            "junction_temperature = {t} °C is not finite"
+        )));
+    }
+    let coupled = t_j_fixed.is_none() && (!devs.is_empty() || !netlist.thermal.is_empty());
+    let over_time = (analysis.junction_over_time.as_ref())
+        .filter(|_| coupled && !devs.is_empty())
+        .filter(|_| analysis.mode == CircuitAnalysisMode::Transient);
+    let c_sink = over_time.map(|j| j.c_sink.unwrap_or(0.0));
+    let network = |c_sink| device_network(project, schematic, &netlist.thermal, &devs, c_sink);
+    let net = coupled.then(|| network(c_sink)).transpose()?;
+    let mut solved = |circuit: &Circuit, junction: &CircuitJunction| {
+        simulate_electro_thermal(circuit, &specs, junction, &mut |c| {
             plan.integrate(c, observer)
         })
-        .map_err(|e| plan.error(e))?;
+        .map_err(|e| plan.error(e))
+    };
+    let junction = |net: &DeviceNetwork| CircuitJunction::Coupled(net.thermal.clone());
+    let mut s = match (&net, over_time) {
+        (Some(net), Some(j)) => {
+            let start = match j.start {
+                JunctionStart::Ambient => ThermalStart::Ambient,
+                JunctionStart::Temperature { t } => ThermalStart::Uniform(t),
+                JunctionStart::SteadyState => {
+                    let r = solved(&netlist.circuit, &junction(net))?;
+                    ThermalStart::Nodes(r.node_temperatures)
+                }
+            };
+            let (from, to) = plan.window();
+            let options = ThermalRunOptions {
+                update_interval: (j.update_interval)
+                    .unwrap_or_else(|| switching_period(&netlist.circuit).unwrap_or(to * 1e-3)),
+                start,
+                average_from: from,
+                record_nodes: net.recorded(),
+            };
+            let (r, extra) = plan
+                .integrate_thermal(&netlist.circuit, &specs, &net.thermal, &options, observer)
+                .map_err(|e| plan.error(e))?;
+            let calc = CircuitRunError::Solver;
+            let over = |k| r.thermal.over(k, from, to).map(|x| x.mean);
+            let t_j: Vec<f64> = (0..devs.len())
+                .map(over)
+                .collect::<Result<_, _>>()
+                .map_err(calc)?;
+            let nodes = (0..options.record_nodes.len())
+                .map(|k| r.thermal.node_over(k, from, to).map(|x| x.mean))
+                .collect::<Result<_, _>>()
+                .map_err(calc)?;
+            let mut circuit = netlist.circuit.clone();
+            apply_junction_temperatures(&mut circuit, &specs, &t_j).map_err(calc)?;
+            Simulated {
+                circuit,
+                waveforms: r.waveforms,
+                window: (from, to),
+                extra,
+                p_sources: r.losses.power.p_sources,
+                element_losses: r.element_losses,
+                t_j,
+                nodes,
+                iterations: 0,
+                thermal: Some(r.thermal),
+            }
+        }
+        _ => {
+            let junction = match &net {
+                Some(net) if !devs.is_empty() => junction(net),
+                _ => CircuitJunction::Fixed(t_j_fixed.unwrap_or(25.0)),
+            };
+            let r: CircuitElectroThermal<RunExtra> = solved(&netlist.circuit, &junction)?;
+            let nodes = match &net {
+                None => Vec::new(),
+                Some(net) => {
+                    let t = match devs.is_empty() {
+                        false => r.node_temperatures,
+                        // Only heat sources and given temperatures.
+                        true => (net.thermal.network.idle_temperatures(net.thermal.t_ambient))
+                            .map_err(CircuitRunError::Solver)?,
+                    };
+                    net.recorded().into_iter().map(|n| t[n]).collect()
+                }
+            };
+            Simulated {
+                circuit: r.circuit,
+                waveforms: r.waveforms,
+                window: r.window,
+                extra: r.extra,
+                p_sources: r.losses.power.p_sources,
+                element_losses: r.element_losses,
+                t_j: r.t_j,
+                nodes,
+                iterations: r.iterations,
+                thermal: None,
+            }
+        }
+    };
+    if net.is_some() && !devs.is_empty() && analysis.mode != CircuitAnalysisMode::Transient {
+        // The capacities of the sinks have no influence on the mean values.
+        let net = network(Some(0.0))?;
+        let period = s.window.1 - s.window.0;
+        let interval = switching_period(&s.circuit).map_or(period, |t| t.min(period));
+        let trace = periodic_junction_temperature(
+            &s.circuit,
+            &s.waveforms,
+            &specs,
+            &s.t_j,
+            &net.thermal,
+            interval,
+            &net.recorded(),
+        )
+        .map_err(CircuitRunError::Solver)?;
+        s.thermal = Some(at_all_points(trace, &s.waveforms.times));
+    }
     let mut results = Vec::with_capacity(devs.len());
     for (k, d) in devs.iter().enumerate() {
         let (mut cond, mut sw, mut rr) = (0.0, 0.0, 0.0);
-        for e in r.element_losses.iter().filter(|e| e.device == d.spec.name) {
+        for e in s.element_losses.iter().filter(|e| e.device == d.spec.name) {
             cond += e.conduction;
             sw += e.switching;
             rr += e.reverse_recovery;
         }
+        let peak = s
+            .thermal
+            .as_ref()
+            .map(|t| t.over(k, s.window.0, s.window.1));
         results.push(CircuitDeviceResult {
             name: d.spec.name.clone(),
             symbol: d.symbol,
@@ -548,30 +627,44 @@ pub fn simulate_circuit_project(
             conduction: cond,
             switching: sw,
             reverse_recovery: rr,
-            t_j: r.t_j[k],
+            t_j: s.t_j[k],
+            t_j_peak: peak
+                .transpose()
+                .map_err(CircuitRunError::Solver)?
+                .map(|r| r.max),
             t_j_max: None,
         });
     }
     let (limits, warnings) = crate::junction_limits(
         components,
-        results.iter().map(|d| (d.library_id.as_str(), d.t_j)),
+        (results.iter()).map(|d| (d.library_id.as_str(), d.t_j_peak.unwrap_or(d.t_j))),
     )
     .map_err(|e| CircuitRunError::Setup(e.to_string()))?;
     for (d, m) in results.iter_mut().zip(limits) {
         d.t_j_max = m;
     }
-    let coupled = matches!(junction, CircuitJunction::Coupled(_));
-    let t_ambient = match (&junction, coupled) {
-        (CircuitJunction::Coupled(th), true) => Some(th.t_ambient),
-        _ => None,
-    };
-    let t_sink = sink.and_then(|n| r.node_temperatures.get(n).copied());
-    let p_sources = r.losses.power.p_sources;
+    let t_ambient = net.as_ref().map(|n| n.thermal.t_ambient);
+    // The recorded nodes: the sink, then those with a name.
+    let has_sink = net.as_ref().is_some_and(|n| n.sink.is_some());
+    let t_sink = s.nodes.first().copied().filter(|_| has_sink);
+    let names: Vec<String> = net
+        .map(|n| n.named.into_iter().map(|x| x.0).collect())
+        .unwrap_or_default();
+    let temperatures = s.nodes.iter().skip(usize::from(has_sink));
+    let thermal_nodes = (names.iter().cloned())
+        .zip(temperatures)
+        .map(|(name, &t)| CircuitNodeTemperature { name, t })
+        .collect();
     let netlist = crate::schematic::SchematicNetlist {
-        circuit: r.circuit,
+        circuit: s.circuit,
         ..netlist
     };
-    let run = CircuitRun::new(schematic, netlist, r.waveforms, r.window, r.extra)?;
+    let mut run = CircuitRun::new(schematic, netlist, s.waveforms, s.window, s.extra)?;
+    if s.thermal.is_some() {
+        let sink = has_sink.then(|| "sink".to_string());
+        run.thermal_names = sink.into_iter().chain(names).collect();
+        run.thermal = s.thermal;
+    }
     let context = crate::emc::context_of(project);
     let needed = needed_currents(schematic, context.passives)?;
     let passives = if needed.is_empty() {
@@ -583,10 +676,11 @@ pub fn simulate_circuit_project(
     Ok(CircuitProjectRun {
         run,
         devices: results,
-        p_sources,
+        p_sources: s.p_sources,
         t_ambient,
         t_sink,
-        thermal_iterations: r.iterations,
+        thermal_nodes,
+        thermal_iterations: s.iterations,
         warnings,
         passives,
     })
@@ -689,7 +783,7 @@ pub(crate) fn set_circuit_target(
         .symbols
         .iter_mut()
         .find(|s| s.name == symbol)
-        .ok_or_else(|| format!("sweep: no symbol named \"{symbol}\""))?;
+        .ok_or_else(|| format!("no symbol named \"{symbol}\""))?;
     set_symbol_parameter(s, parameter, value)
 }
 
@@ -715,12 +809,12 @@ pub(crate) fn check_circuit_target(
         .symbols
         .iter()
         .find(|s| s.name == symbol)
-        .ok_or_else(|| format!("sweep: no symbol named \"{symbol}\""))?;
+        .ok_or_else(|| format!("no symbol named \"{symbol}\""))?;
     if symbol_parameters(s).contains(&parameter) {
         Ok(())
     } else {
         Err(format!(
-            "sweep: {} has no parameter \"{}\" (parameters: {})",
+            "{} has no parameter \"{}\" (parameters: {})",
             s.label(),
             parameter,
             symbol_parameters(s).join(", ")

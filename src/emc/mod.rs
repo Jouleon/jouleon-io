@@ -21,7 +21,9 @@ mod radiated;
 mod tradeoff;
 
 use jouleon_core::circuit::detailed::{GateDrive, WindowDevice, WindowIgbt};
-use jouleon_core::circuit::{Circuit, Control, Element, ElementKind, Progress, Waveform};
+use jouleon_core::circuit::{
+    Circuit, Control, Element, ElementKind, PeriodicMode, PeriodicOptions, Progress, Waveform,
+};
 use jouleon_core::emc::{
     conducted_emission_with, DetectorKind, Disturbance, EdgeModel, EmissionDetail, EmissionExtras,
     EmissionOptions, Margin, MeasuringPorts, RealEdges, ReceiverSpectrum, StrayInductance, F_0_MIN,
@@ -328,6 +330,12 @@ pub enum EmissionNote {
         /// Last change in K.
         change: f64,
     },
+    /// Saturating inductors and voltage-dependent capacitors act with their value at the mean current or
+    /// voltage of the steady state. For a ripple that reaches far into the bend this is too coarse.
+    LinearizedParts {
+        /// Names of the parts.
+        parts: Vec<String>,
+    },
     /// Capacitors without a series inductance: a filter looks better than it is.
     NoSeriesInductance {
         /// Names of the parts.
@@ -423,6 +431,12 @@ impl std::fmt::Display for EmissionNote {
             Self::TemperatureNotSettled { change } => write!(
                 f,
                 "the junction temperatures still changed by {change:.1} K in the last calculation"
+            ),
+            Self::LinearizedParts { parts } => write!(
+                f,
+                "{}: calculated with the inductance or capacitance at the mean current or voltage; for a \
+                 ripple that reaches far into the saturation the levels are wrong",
+                parts.join(", ")
             ),
             Self::NoSeriesInductance { parts } => write!(
                 f,
@@ -996,9 +1010,10 @@ pub fn analyse_emission(
 ) -> Result<EmissionAnalysis, CircuitRunError> {
     emc.validate().map_err(settings)?;
     let limits = emc.all_limits().map_err(settings)?;
-    let e = emission_circuit(schematic)?;
+    let mut e = emission_circuit(schematic)?;
     let f_0 = common_frequency(&e.circuit)?;
     let mut notes = notes(schematic, emc.edges.as_ref())?;
+    notes.extend(linearize(&mut e.circuit, observer)?);
     let an = network(schematic)?.1;
     if let SymbolData::Lisn(an) = &an.data {
         notes.extend(limits.iter().filter_map(|x| {
@@ -1087,6 +1102,37 @@ pub fn analyse_emission(
     };
     out.margins = compare(&out)?;
     Ok(out)
+}
+
+/// Replaces the saturating inductors and voltage-dependent capacitors of `c` by their values at the mean
+/// state of its steady state, or at the drawn initial values of a circuit without a period; the note
+/// names them.
+fn linearize(
+    c: &mut Circuit,
+    observer: &mut dyn FnMut(Progress) -> Control,
+) -> Result<Option<EmissionNote>, CircuitRunError> {
+    let nonlinear = |e: &&Element| {
+        matches!(
+            e.kind,
+            ElementKind::SaturableInductor { .. } | ElementKind::NonlinearCapacitor { .. }
+        )
+    };
+    let parts = c.elements.iter().filter(nonlinear);
+    let parts: Vec<String> = parts.map(|e| e.name.clone()).collect();
+    if parts.is_empty() {
+        return Ok(None);
+    }
+    let linear = match common_frequency(c) {
+        Ok(f_0) => {
+            let gates = c.elements.iter().filter_map(Element::gate);
+            let f_sw = gates.map(|g| g.f_sw).fold(f_0, f64::max);
+            let opts = PeriodicOptions::new(PeriodicMode::Shooting, 0.01 / f_sw);
+            c.linearized_in_steady_state(1.0 / f_0, &opts, observer)
+        }
+        Err(_) => c.linearized(None),
+    };
+    *c = linear.map_err(CircuitRunError::Solver)?;
+    Ok(Some(EmissionNote::LinearizedParts { parts }))
 }
 
 /// Adds to [`PassiveLoss::in_circuit`] what only the circuit of the EMC analysis contains: the core

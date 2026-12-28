@@ -1168,10 +1168,23 @@ impl ScriptController {
         error: &RefCell<Option<ControllerError>>,
         observer: &mut dyn FnMut(Progress) -> Control,
     ) -> jouleon_core::Result<(SwitchingResult, ControllerTrace)> {
+        self.run_with(error, |(control, script)| {
+            let r = circuit.switching_transient_controlled(opts, x0, control, script, observer)?;
+            Ok((r.waveforms, r.trace))
+        })
+    }
+
+    /// One simulation by `simulate` with a fresh state of the script, as [`Self::run`].
+    pub(crate) fn run_with<T>(
+        &self,
+        error: &RefCell<Option<ControllerError>>,
+        simulate: impl FnOnce(
+            (&ControlLoop, &mut dyn Controller),
+        ) -> jouleon_core::Result<(T, ControlTrace)>,
+    ) -> jouleon_core::Result<(T, ControllerTrace)> {
         let mut run = self.start(error)?;
-        let r =
-            circuit.switching_transient_controlled(opts, x0, &self.control, &mut run, observer)?;
-        Ok((r.waveforms, run.trace(r.trace)))
+        let (r, trace) = simulate((&self.control, &mut run))?;
+        Ok((r, run.trace(trace)))
     }
 
     /// Starts a run: calls `init`.

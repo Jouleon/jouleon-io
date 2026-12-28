@@ -9,8 +9,12 @@
 
 use std::cell::RefCell;
 
-use jouleon_core::circuit::electro_thermal::SimulationOutput;
+use jouleon_core::circuit::electro_thermal::{CircuitThermal, SimulationOutput};
+use jouleon_core::circuit::losses::DeviceSpec;
 use jouleon_core::circuit::signal_expr::{evaluate, SignalRef};
+use jouleon_core::circuit::thermal_run::{
+    switching_transient_thermal, ThermalRun, ThermalRunOptions, ThermalTrace,
+};
 use jouleon_core::circuit::{
     periodic_steady_state_observed, Circuit, Control, PeriodicMode, PeriodicOptions, Progress,
     SwitchingOptions, SwitchingResult,
@@ -66,6 +70,62 @@ pub struct CircuitAnalysis {
     /// per symbol at most. Empty: only the chokes are evaluated.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub passives: Vec<PassivePart>,
+    /// Transient: junction temperatures over time (since format version 20); `None`: the steady state
+    /// of the mean losses. Needs library parts and no fixed junction temperature, else it has no effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub junction_over_time: Option<JunctionOverTime>,
+}
+
+/// Settings of a transient that calculates the junction temperatures while the circuit runs
+/// ([`jouleon_core::circuit::thermal_run`]).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct JunctionOverTime {
+    /// Temperatures at the start.
+    #[serde(default)]
+    pub start: JunctionStart,
+    /// Time in s (finite, > 0) after which the on-state values follow the junction temperature again;
+    /// `None`: one period of the highest switching frequency, without a gate a thousandth of the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_interval: Option<f64>,
+    /// Heat capacity of the shared heat sink of the thermal setup in J/K (finite, ≥ 0); `None`: 0, its
+    /// temperature follows the losses at once. A drawn heat sink has its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub c_sink: Option<f64>,
+}
+
+/// Temperatures at the start of a transient with [`JunctionOverTime`].
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum JunctionStart {
+    /// Everything at the ambient temperature.
+    #[default]
+    Ambient,
+    /// The steady state for the mean losses of the averaging window, from runs before this one.
+    SteadyState,
+    /// Everything at one temperature.
+    Temperature {
+        /// Temperature in °C (finite, above −273.15).
+        t: f64,
+    },
+}
+
+impl JunctionOverTime {
+    fn validate(&self) -> Result<(), String> {
+        if let Some(t) = self.update_interval {
+            positive("junction_over_time.update_interval", t)?;
+        }
+        if let Some(c) = self.c_sink.filter(|c| !(c.is_finite() && *c >= 0.0)) {
+            return Err(format!(
+                "junction_over_time.c_sink = {c} J/K must be finite and >= 0"
+            ));
+        }
+        match self.start {
+            JunctionStart::Temperature { t } if !(t.is_finite() && t > -273.15) => Err(format!(
+                "junction_over_time.start.t = {t} °C must be finite and above -273.15 °C"
+            )),
+            _ => Ok(()),
+        }
+    }
 }
 
 impl Default for CircuitAnalysis {
@@ -81,6 +141,7 @@ impl Default for CircuitAnalysis {
             controller: None,
             emc: None,
             passives: Vec::new(),
+            junction_over_time: None,
         }
     }
 }
@@ -101,6 +162,9 @@ impl CircuitAnalysis {
         }
         if let Some(e) = &self.emc {
             e.validate()?;
+        }
+        if let Some(j) = &self.junction_over_time {
+            j.validate()?;
         }
         for (k, p) in self.passives.iter().enumerate() {
             p.validate()?;
@@ -146,6 +210,12 @@ pub struct CircuitRun {
     pub residual: Option<f64>,
     /// Samples, duty cycles and recorded signals of the controller; `None` without one.
     pub controller: Option<ControllerTrace>,
+    /// Junction temperatures and losses over time, at the times of [`Self::waveforms`]: of a run with
+    /// [`JunctionOverTime`], and of a periodic steady state with thermal coupling, where they repeat
+    /// with the period. `None` for the other runs.
+    pub thermal: Option<ThermalTrace>,
+    /// Names of [`ThermalTrace::nodes`]: nets and probes of the drawn thermal network and `sink`.
+    pub thermal_names: Vec<String>,
 }
 
 /// Error of [`simulate_schematic`].
@@ -281,6 +351,77 @@ impl Plan {
         .map_or(CircuitRunError::Solver(e), CircuitRunError::Controller)
     }
 
+    /// Averaging window in s.
+    pub(crate) fn window(&self) -> (f64, f64) {
+        match *self {
+            Plan::Transient { t_a, t_stop, .. } => (t_a, t_stop),
+            Plan::Periodic { period, .. } => (0.0, period),
+        }
+    }
+
+    /// The transient of `c` with the junction temperatures of `devices` over time
+    /// ([`switching_transient_thermal`]). Errors: [`jouleon_core::Error::InvalidParameter`] for a
+    /// periodic analysis.
+    pub(crate) fn integrate_thermal(
+        &self,
+        c: &Circuit,
+        devices: &[DeviceSpec],
+        thermal: &CircuitThermal,
+        run: &ThermalRunOptions,
+        observer: &mut dyn FnMut(Progress) -> Control,
+    ) -> jouleon_core::Result<(ThermalRun, RunExtra)> {
+        let Plan::Transient {
+            t_stop,
+            h_max,
+            dc_start,
+            ref controller,
+            ref failed,
+            ..
+        } = *self
+        else {
+            return Err(jouleon_core::Error::InvalidParameter(
+                "junction temperatures over time need the transient analysis".into(),
+            ));
+        };
+        let opts = SwitchingOptions::new(t_stop, h_max);
+        let x0 = match dc_start {
+            true => Some(c.switching_dc_state(0.0, opts.abs_tol)?),
+            false => None,
+        };
+        let x0 = x0.as_deref();
+        let (r, trace) = match controller {
+            None => {
+                let r = switching_transient_thermal(
+                    c, devices, thermal, run, &opts, x0, None, observer,
+                )?;
+                (r, None)
+            }
+            Some(script) => {
+                let (r, trace) = script.run_with(failed, |control| {
+                    let r = switching_transient_thermal(
+                        c,
+                        devices,
+                        thermal,
+                        run,
+                        &opts,
+                        x0,
+                        Some(control),
+                        observer,
+                    )?;
+                    let trace = r.control.clone();
+                    Ok((r, trace))
+                })?;
+                (r, Some(trace))
+            }
+        };
+        let extra = RunExtra {
+            t_end: t_stop,
+            residual: None,
+            controller: trace,
+        };
+        Ok((r, extra))
+    }
+
     /// Integrates `c`: waveforms, averaging window (s) and the extra values.
     pub(crate) fn integrate(
         &self,
@@ -381,29 +522,61 @@ impl CircuitRun {
             element_power,
             residual: extra.residual,
             controller: extra.controller,
+            thermal: None,
+            thermal_names: Vec::new(),
         })
     }
 
     /// The signal of the expression `expr` at the times of the waveforms, and its unit. Names are
     /// `V(<node>)` for the voltage of a node against ground and `I(<element>)` for the current of an
     /// element from its first to its second node, e.g. `V(a) - V(b)`
-    /// ([`jouleon_core::circuit::signal_expr`]).
+    /// ([`jouleon_core::circuit::signal_expr`]). With [`Self::thermal`] there are also `T(<device>)` for
+    /// a junction temperature in °C, `P(<device>)` for the loss of a semiconductor in W and `T(<name>)`
+    /// for a named node of the thermal network. The unit of a calculation with temperatures is unknown.
     ///
     /// Errors: [`jouleon_core::Error::InvalidParameter`] for a wrong expression or an unknown name.
     pub fn signal(&self, expr: &str) -> jouleon_core::Result<(Vec<f64>, String)> {
         let c = &self.netlist.circuit;
         let nodes = c.nodes.iter().map(|n| (format!("V({n})"), "V"));
         let elements = c.elements.iter().map(|e| (format!("I({})", e.name), "A"));
-        let names: Vec<(String, &str)> = nodes.chain(elements).collect();
         let w = &self.waveforms;
-        let samples = w.node_voltages.iter().chain(&w.element_currents);
-        let signals: Vec<SignalRef> = names
-            .iter()
-            .zip(samples)
-            .map(|((name, unit), y)| SignalRef { name, unit, y })
+        let electrical = w.node_voltages.iter().chain(&w.element_currents);
+        let mut signals: Vec<(String, &str, &[f64])> = (nodes.chain(elements).zip(electrical))
+            .map(|((name, unit), y)| (name, unit, y.as_slice()))
             .collect();
-        let e = evaluate(expr, &w.times, &signals)?;
-        Ok((e.y, e.unit.symbol()))
+        for (name, unit, y) in self.thermal_signals() {
+            // A device comes before a net or probe with the same name.
+            if signals.iter().all(|s| s.0 != name) {
+                signals.push((name, unit, y));
+            }
+        }
+        let refs: Vec<SignalRef> = signals
+            .iter()
+            .map(|(name, unit, y)| SignalRef { name, unit, y })
+            .collect();
+        let e = evaluate(expr, &w.times, &refs)?;
+        let whole = signals.iter().find(|s| s.0 == expr.trim());
+        Ok((
+            e.y,
+            whole.map_or_else(|| e.unit.symbol(), |s| s.1.to_string()),
+        ))
+    }
+
+    /// Name, unit and values of every signal of [`Self::thermal`]: `T(<device>)`, `P(<device>)`,
+    /// `T(<name>)`.
+    pub fn thermal_signals(&self) -> Vec<(String, &'static str, &[f64])> {
+        let Some(t) = &self.thermal else {
+            return Vec::new();
+        };
+        let devices = t.devices.iter().flat_map(|d| {
+            [
+                (format!("T({})", d.device), "°C", d.t_j.as_slice()),
+                (format!("P({})", d.device), "W", d.loss.as_slice()),
+            ]
+        });
+        let nodes = self.thermal_names.iter().zip(&t.nodes);
+        let nodes = nodes.map(|(name, n)| (format!("T({name})"), "°C", n.t.as_slice()));
+        devices.chain(nodes).collect()
     }
 }
 
