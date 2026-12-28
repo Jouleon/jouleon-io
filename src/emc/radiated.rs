@@ -7,6 +7,7 @@
 //!
 //! This module maps data; the calculation is in `jouleon-core`. It never says that a limit is met.
 
+use jouleon_core::circuit::Control;
 use jouleon_core::emc::radiated::{
     cable_transfer, frequencies, loop_transfer, AllowedCurrent, AntennaSetup, Cable, FieldMargin,
     FieldStrength, Loop, Site, Transfer, C_0, F_MAX, F_MIN,
@@ -16,6 +17,7 @@ use jouleon_library::{find_radiated_limit, RadiatedLimit};
 use serde::{Deserialize, Serialize};
 
 use super::{Detector, MeasuredCurve, WORST_LINES};
+use crate::parallel::{map_points, threads};
 
 /// Most sources of one estimate (count).
 pub const MAX_SOURCES: usize = 8;
@@ -50,7 +52,8 @@ pub struct CurrentCurve {
     pub detector: CurrentDetector,
     /// Frequencies in Hz, ascending (at most [`MAX_CURRENT_POINTS`]).
     pub f: Vec<f64>,
-    /// Levels in dBµA (RMS): the total current of all conductors of the cable, the largest along it.
+    /// Levels in dBµA (RMS): the total current of all conductors of the cable, the largest along it, read with a
+    /// bandwidth of 120 kHz as the field strength ([`RadiatedNote::Bandwidth`]).
     pub level: Vec<f64>,
 }
 
@@ -154,11 +157,26 @@ impl RadiatedSettings {
                 }
             }
         }
-        for s in &self.setups {
+        for (k, s) in self.setups.iter().enumerate() {
             s.validate().map_err(|e| e.to_string())?;
+            if self.setups[..k].contains(s) {
+                return Err(format!(
+                    "the antenna setup at {} m exists twice",
+                    s.distance
+                ));
+            }
         }
-        for l in &self.own_limits {
+        for (k, id) in self.limits.iter().enumerate() {
+            if self.limits[..k].contains(id) {
+                return Err(format!("the limit \"{id}\" exists twice"));
+            }
+        }
+        for (k, l) in self.own_limits.iter().enumerate() {
             l.validate().map_err(|e| format!("own limit: {e}"))?;
+            let twice = |o: &RadiatedLimit| o.id == l.id && o.setup == l.setup;
+            if self.own_limits[..k].iter().any(twice) || self.limits.contains(&l.id) {
+                return Err(format!("the limit \"{}\" exists twice", l.id));
+            }
         }
         Ok(())
     }
@@ -181,6 +199,8 @@ impl RadiatedSettings {
 pub enum RadiatedNote {
     /// Given with every result: what the estimate leaves out.
     Estimate,
+    /// Given with every comparison with a limit: the bandwidth of the reading.
+    Bandwidth,
     /// The setup on a bench is calculated with an endless plane and without any.
     BenchPlane,
     /// The far end of these cables is not known.
@@ -210,17 +230,26 @@ pub enum RadiatedNote {
         /// Frequency in Hz.
         f: f64,
     },
+    /// The loop is not small against this antenna distance and is not calculated there.
+    LoopTooLarge {
+        /// Name of the source.
+        source: String,
+        /// Distance of the antenna in m.
+        distance: f64,
+    },
     /// The current was read with a detector that shows more than that of a limit line.
     DetectorAbove {
         /// Name of the source.
         source: String,
     },
-    /// This limit belongs to a distance that is not calculated.
+    /// This limit belongs to an antenna setup that is not calculated.
     LimitElsewhere {
         /// Name of the limit.
         limit: String,
         /// Its distance in m.
         distance: f64,
+        /// Its site.
+        site: Site,
     },
 }
 
@@ -231,7 +260,13 @@ impl std::fmt::Display for RadiatedNote {
                 f,
                 "estimate for straight cables and small loops alone: enclosure, shields, heat sinks, bends, \
                  other cables, the size of the antenna and the reflections of a chamber are missing; the \
-                 real level can be 10 dB or more away in both directions"
+                 real level can be 10 dB or more away in both directions; narrow peaks of the allowed current \
+                 come from the ideal cable and must not be used"
+            ),
+            Self::Bandwidth => write!(
+                f,
+                "the limits apply to a receiver with a bandwidth of 120 kHz: read the current with 120 kHz too; a \
+                 reading with a smaller bandwidth, or single harmonics, can be more than 10 dB too low"
             ),
             Self::BenchPlane => write!(
                 f,
@@ -265,16 +300,30 @@ impl std::fmt::Display for RadiatedNote {
                 "{source}: above {:.0} MHz the loop is not small against the wavelength and is left out",
                 top / 1e6
             ),
+            Self::LoopTooLarge { source, distance } => write!(
+                f,
+                "{source}: the loop is too large for an antenna distance of {distance} m and is left out there"
+            ),
             Self::DetectorAbove { source } => write!(
                 f,
                 "{source}: the current was read with a detector that shows more than that of a limit \
                  line, so the real distance to this line can be larger"
             ),
-            Self::LimitElsewhere { limit, distance } => write!(
-                f,
-                "{limit} belongs to a distance of {distance} m that is not calculated; a limit is not converted \
-                 to another distance"
-            ),
+            Self::LimitElsewhere {
+                limit,
+                distance,
+                site,
+            } => {
+                let site = match site {
+                    Site::Bench => "a bench",
+                    Site::TestSite => "a test site",
+                };
+                write!(
+                    f,
+                    "{limit} belongs to {distance} m on {site}, which is not calculated; a limit is not converted \
+                     to another distance"
+                )
+            }
         }
     }
 }
@@ -338,7 +387,8 @@ pub struct SetupResult {
     pub setup: AntennaSetup,
     /// The limits of this distance.
     pub limits: Vec<RadiatedLimit>,
-    /// The sources, each for itself: their fields are not added.
+    /// The sources, each for itself: their fields are not added. A loop that is too large for the distance is
+    /// missing ([`RadiatedNote::LoopTooLarge`]).
     pub sources: Vec<SourceResult>,
 }
 
@@ -376,7 +426,9 @@ fn shows_more(current: CurrentDetector, line: Detector) -> bool {
 /// Estimates the radiated emission of every source at every antenna setup.
 ///
 /// Errors (text for the user): settings that are not valid ([`RadiatedSettings::validate`]), no source or
-/// setup, an unknown limit, a loop that is too large.
+/// setup, an unknown limit, a loop that is not small against the wavelength, no source that fits a setup.
+///
+/// The sources are calculated in parallel (`crate::parallel`).
 pub fn analyse_radiated(settings: &RadiatedSettings) -> Result<RadiatedAnalysis, String> {
     settings.validate()?;
     if settings.sources.is_empty() || settings.setups.is_empty() {
@@ -384,7 +436,9 @@ pub fn analyse_radiated(settings: &RadiatedSettings) -> Result<RadiatedAnalysis,
     }
     let limits = settings.all_limits()?;
     let mut setups = Vec::with_capacity(settings.setups.len());
-    for setup in &settings.setups {
+    let mut grids = Vec::with_capacity(settings.setups.len());
+    let mut jobs = Vec::new();
+    for (k, setup) in settings.setups.iter().enumerate() {
         let here: Vec<RadiatedLimit> = limits
             .iter()
             .filter(|l| l.setup == *setup)
@@ -395,24 +449,42 @@ pub fn analyse_radiated(settings: &RadiatedSettings) -> Result<RadiatedAnalysis,
         f.extend(corners.map(|p| p.f).filter(|f| (F_MIN..=F_MAX).contains(f)));
         f.sort_by(f64::total_cmp);
         f.dedup();
-        let sources = settings
-            .sources
-            .iter()
-            .map(|s| {
-                source_result(s, setup, &here, &f)
-                    .map_err(|e| format!("source \"{}\": {e}", s.name))
-            })
-            .collect::<Result<_, _>>()?;
+        let fits = settings.sources.iter().filter(|s| !too_large(s, setup));
+        jobs.extend(fits.map(|s| (k, s)));
+        grids.push(f);
         setups.push(SetupResult {
             setup: *setup,
             limits: here,
-            sources,
+            sources: Vec::new(),
         });
+    }
+    if jobs.is_empty() {
+        return Err("the loop is too large for every antenna distance".into());
+    }
+    let results = map_points(
+        &jobs,
+        threads(),
+        |&(k, s), _| {
+            source_result(s, &setups[k].setup, &setups[k].limits, &grids[k])
+                .map_err(|e| format!("source \"{}\": {e}", s.name))
+        },
+        &|_| false,
+        &mut |_| Control::Continue,
+        &mut |_, _, _| Control::Continue,
+    )
+    .unwrap_or_default();
+    for ((k, _), result) in jobs.into_iter().zip(results) {
+        setups[k].sources.push(result?);
     }
     Ok(RadiatedAnalysis {
         notes: notes(settings, &limits, &setups),
         setups,
     })
+}
+
+/// Whether `source` is a loop that is too large for the distance of `setup`.
+fn too_large(source: &RadiatedSource, setup: &AntennaSetup) -> bool {
+    matches!(&source.shape, SourceShape::Loop(l) if l.min_distance() > setup.distance)
 }
 
 fn source_result(
@@ -473,6 +545,10 @@ fn notes(
     setups: &[SetupResult],
 ) -> Vec<RadiatedNote> {
     let mut out = vec![RadiatedNote::Estimate];
+    let mut results = setups.iter().flat_map(|r| &r.sources);
+    if results.any(|s| !s.allowed.is_empty()) {
+        out.push(RadiatedNote::Bandwidth);
+    }
     let at = |site: Site| settings.setups.iter().any(|s| s.site == site);
     if at(Site::Bench) {
         out.push(RadiatedNote::BenchPlane);
@@ -507,6 +583,12 @@ fn notes(
                 });
             }
         }
+        for setup in settings.setups.iter().filter(|x| too_large(s, x)) {
+            out.push(RadiatedNote::LoopTooLarge {
+                source: source.clone(),
+                distance: setup.distance,
+            });
+        }
         let Some(c) = &s.current else {
             continue;
         };
@@ -531,34 +613,51 @@ fn notes(
             out.push(RadiatedNote::LimitElsewhere {
                 limit: l.name.clone(),
                 distance: l.setup.distance,
+                site: l.setup.site,
             });
         }
     }
     out
 }
 
-/// The curve of a file ([`super::read_current`]) as the current of a source. Points outside
-/// [`F_MIN`] to [`F_MAX`] are left out.
+/// The curve of a file ([`super::read_current`]) as the current of a source. Of the points outside [`F_MIN`] to
+/// [`F_MAX`] only the nearest one on each side is kept: the current runs straight from it into the range.
+/// The detector follows from the title of the column ("QP", "quasi-peak", "AV", "AVG", "average", "Mittelwert");
+/// any other title is taken as a peak reading.
 ///
-/// Errors (text for the user): no point in the range, too many points.
-pub fn current_from_curve(
-    curve: &MeasuredCurve,
-    detector: CurrentDetector,
-) -> Result<CurrentCurve, String> {
-    let inside = |(f, _): &(&f64, &f64)| (F_MIN..=F_MAX).contains(*f);
-    let points = curve.f.iter().zip(&curve.level).filter(inside);
-    let (f, level): (Vec<f64>, Vec<f64>) = points.map(|(&f, &l)| (f, l)).unzip();
-    if f.is_empty() {
+/// Errors (text for the user): a curve that does not reach the range, too many points.
+pub fn current_from_curve(curve: &MeasuredCurve) -> Result<CurrentCurve, String> {
+    let from = curve.f.partition_point(|&f| f < F_MIN);
+    let to = curve.f.partition_point(|&f| f <= F_MAX);
+    if from == curve.f.len() || to == 0 {
         return Err(format!(
             "the file has no value between {:.0} MHz and {:.0} MHz",
             F_MIN / 1e6,
             F_MAX / 1e6
         ));
     }
-    if f.len() > MAX_CURRENT_POINTS {
+    let kept = from.saturating_sub(1)..(to + 1).min(curve.f.len());
+    if kept.len() > MAX_CURRENT_POINTS {
         return Err(format!(
             "the file has more than {MAX_CURRENT_POINTS} points"
         ));
     }
-    Ok(CurrentCurve { detector, f, level })
+    let title = curve.name.to_lowercase();
+    let word = |of: &[&str]| {
+        title
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| of.contains(&w))
+    };
+    let detector = if word(&["qp", "quasi", "quasipeak"]) {
+        CurrentDetector::QuasiPeak
+    } else if word(&["av", "avg", "average", "mittelwert"]) {
+        CurrentDetector::Average
+    } else {
+        CurrentDetector::Peak
+    };
+    Ok(CurrentCurve {
+        detector,
+        f: curve.f[kept.clone()].to_vec(),
+        level: curve.level[kept].to_vec(),
+    })
 }

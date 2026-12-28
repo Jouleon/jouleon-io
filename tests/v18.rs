@@ -44,9 +44,9 @@ fn has(a: &RadiatedAnalysis, test: impl Fn(&RadiatedNote) -> bool) -> bool {
 
 /// Ott, *Electromagnetic Compatibility Engineering*, 11.7: about 5 µA (14 dBµA) of common-mode current on
 /// a cable of 1 m reach the class B limit of the FCC at 3 m near 50 MHz. His formula takes a short antenna; the
-/// cable of 1 m is short enough there for an agreement within 6 dB.
+/// cable of 1 m is short enough there for an agreement within 6 dB. A check of the order of magnitude only.
 #[test]
-fn five_microampere_reach_class_b() {
+fn some_microampere_reach_class_b() {
     let a = analyse_radiated(&settings(vec![cable("DC", 1.0)], &["fcc15-class-b-3m"])).unwrap();
     let at_3_m = &a.setups[1];
     assert_eq!(at_3_m.setup, AntennaSetup::SITE_3_M);
@@ -214,16 +214,83 @@ fn bad_settings_are_errors() {
     let mut s = settings(vec![cable("DC", 1.0)], &[]);
     s.setups.clear();
     assert!(err(&s).contains("distance"));
+    s.setups = vec![AntennaSetup::SITE_3_M; 2];
+    assert!(err(&s).contains("twice"));
+    let e = err(&settings(
+        vec![cable("DC", 1.0)],
+        &["un-r10-component-1m", "un-r10-component-1m"],
+    ));
+    assert!(e.contains("twice"), "{e}");
+}
+
+/// 0.05 m² (0.25 m diameter) is too large at 1 m, but not at 3 m and 10 m; the cable next to it stays.
+#[test]
+fn a_large_loop_is_left_out_where_it_does_not_fit() {
+    let large = |area| RadiatedSource {
+        name: "Bus".into(),
+        shape: SourceShape::Loop(Loop { area, height: None }),
+        current: None,
+    };
+    let a = analyse_radiated(&settings(vec![large(0.05), cable("DC", 1.0)], &[])).unwrap();
+    let names = |k: usize| -> Vec<&str> {
+        let sources = a.setups[k].sources.iter();
+        sources.map(|s| s.source.as_str()).collect()
+    };
+    assert_eq!(names(0), ["DC"]);
+    assert_eq!(names(1), ["Bus", "DC"]);
+    assert_eq!(names(2), ["Bus", "DC"]);
+    assert!(has(
+        &a,
+        |n| matches!(n, RadiatedNote::LoopTooLarge { source, distance } if source == "Bus" && *distance == 1.0)
+    ));
+    let mut s = settings(vec![large(0.05)], &[]);
+    s.setups = vec![AntennaSetup::BENCH_1_M];
+    assert!(analyse_radiated(&s).unwrap_err().contains("too large"));
+}
+
+/// The limits hold for 120 kHz, so every comparison says with which bandwidth the current has to be read.
+#[test]
+fn bandwidth_is_named_with_every_limit() {
+    let bandwidth = |limits: &[&str]| {
+        let a = analyse_radiated(&settings(vec![cable("DC", 1.0)], limits)).unwrap();
+        has(&a, |n| *n == RadiatedNote::Bandwidth)
+    };
+    assert!(bandwidth(&["fcc15-class-b-3m"]) && !bandwidth(&[]));
 }
 
 #[test]
 fn current_from_a_file() {
-    let text = "f (MHz),CM (dBµA)\n1,60\n30,40\n300,30\n500,10\n";
-    let m = read_current(text, None, None).unwrap();
-    let c = current_from_curve(&m.curves[0], CurrentDetector::QuasiPeak).unwrap();
-    assert_eq!((c.f, c.level), (vec![30e6, 300e6], vec![40.0, 30.0]));
+    let curve = |points: &str| {
+        let m = read_current(&format!("f (MHz),CM (dBµA)\n{points}"), None, None).unwrap();
+        current_from_curve(&m.curves[0])
+    };
+    // Of the points outside, the nearest one on each side stays.
+    let c = curve("1,70\n20,60\n30,40\n300,30\n500,10\n600,0\n").unwrap();
+    assert_eq!(c.f, [20e6, 30e6, 300e6, 500e6]);
+    assert_eq!(c.level, [60.0, 40.0, 30.0, 10.0]);
+    let c = curve("1,70\n20,60\n400,10\n").unwrap();
+    assert_eq!(c.f, [20e6, 400e6]);
+    let mut s = settings(vec![cable("DC", 1.0)], &[]);
+    s.sources[0].current = Some(c);
+    let a = analyse_radiated(&s).unwrap();
+    let f = &a.setups[0].sources[0].field.as_ref().unwrap().f;
+    assert_eq!((f[0], f[f.len() - 1]), (30e6, 300e6));
+    assert!(curve("400,60\n500,40\n").is_err());
+    for (title, detector) in [
+        ("CM (dBµA)", CurrentDetector::Peak),
+        ("Peak (dBµA)", CurrentDetector::Peak),
+        ("Quasi-peak (dBµA)", CurrentDetector::QuasiPeak),
+        ("L1 QP (dBµA)", CurrentDetector::QuasiPeak),
+        ("AVG (dBµA)", CurrentDetector::Average),
+        ("Mittelwert (dBµA)", CurrentDetector::Average),
+        ("Wave (dBµA)", CurrentDetector::Peak),
+    ] {
+        let m = read_current(&format!("f (MHz),{title}\n30,40\n"), None, None).unwrap();
+        let c = current_from_curve(&m.curves[0]).unwrap();
+        assert_eq!(c.detector, detector, "{title}");
+    }
     let low = read_current("f (MHz),CM (dBµA)\n1,60\n2,40\n", None, None).unwrap();
-    let e = current_from_curve(&low.curves[0], CurrentDetector::Peak).unwrap_err();
+    let e = current_from_curve(&low.curves[0]).unwrap_err();
     assert!(e.contains("30 MHz"), "{e}");
 }
 
