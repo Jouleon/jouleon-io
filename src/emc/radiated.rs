@@ -81,7 +81,8 @@ pub enum SourceShape {
 #[serde(tag = "from", rename_all = "snake_case")]
 pub enum CircuitCurrent {
     /// The common-mode current of the supply cable, which lies between the artificial network and the
-    /// converter with the length and the height of the [`Cable`]. Its far end is the network, so
+    /// converter with the length and the height of the [`Cable`] and its vertical pieces
+    /// ([`Cable::way`]). Its far end is the network, so
     /// [`FarEnd::Low`].
     SupplyCable,
     /// The current of a part, for a loop: e.g. that of the capacitor in the commutation loop.
@@ -308,6 +309,14 @@ pub enum RadiatedNote {
         /// Names of the sources.
         sources: Vec<String>,
     },
+    /// The current of this supply cable is calculated with line theory, but the cable runs high above the
+    /// plane: the radiation, which damps its resonances, is missing.
+    HighCable {
+        /// Name of the source.
+        source: String,
+        /// Largest height in m.
+        height: f64,
+    },
     /// The calculated currents still change from period to period.
     NotSettled {
         /// Largest change in dB.
@@ -388,9 +397,16 @@ impl std::fmt::Display for RadiatedNote {
             Self::FromCircuit { sources } => write!(
                 f,
                 "{}: the current comes from the schematic. Above 30 MHz it depends on parasitics that \
-                 nobody knows exactly, and the cable has no losses and no protective conductor: 20 dB of \
-                 difference to a measurement are possible. Check it with a current probe on the first sample",
+                 nobody knows exactly. The artificial network is ideal, the cable has no losses and no \
+                 protective conductor, and the housing and every coupling that is not drawn are missing. \
+                 Parts and tracks have to be short against 1 m, the wavelength at 300 MHz. 20 dB of difference \
+                 to a measurement are possible. Check it with a current probe on the first sample",
                 sources.join(", ")
+            ),
+            Self::HighCable { source, height } => write!(
+                f,
+                "{source}: {height} m above the plane the cable loses power by radiation, which is not \
+                 calculated. The peaks of the current at its resonances are too high there, by 10 dB and more"
             ),
             Self::NotSettled { change } => write!(
                 f,
@@ -555,6 +571,9 @@ pub fn analyse_radiated(settings: &RadiatedSettings) -> Result<RadiatedAnalysis,
     estimate(settings, &Vec::new())
 }
 
+/// Height in m up to which a cable hardly radiates power: a tenth of the wavelength at 300 MHz.
+const LOW_CABLE: f64 = 0.1;
+
 /// [`analyse_radiated`] with currents from `schematic` ([`CircuitCurrent`]): the circuit of the EMC analysis
 /// ([`emission_circuit`]) with the real edges of `emc`, up to 300 MHz
 /// ([`jouleon_core::emc::source_currents`]). The supply cable lies between the artificial network and the
@@ -562,7 +581,7 @@ pub fn analyse_radiated(settings: &RadiatedSettings) -> Result<RadiatedAnalysis,
 /// [`super::EmissionEdges::r_th`].
 ///
 /// A calculation takes ten times as long as the disturbance voltage, and once for every height of the
-/// supply cable above the ground. `observer` gets the progress and may stop it.
+/// supply cable above the ground; a cable whose route is not known counts as horizontal. `observer` gets the progress and may stop it.
 ///
 /// Errors: [`CircuitRunError::Settings`] for invalid settings, a missing artificial network or real edges;
 /// [`CircuitRunError::Solver`] with those of the calculation.
@@ -609,20 +628,23 @@ pub fn analyse_radiated_circuit(
     };
     let names: Vec<String> = elements.iter().map(|(_, name)| name.clone()).collect();
     let mut change = 0.0f64;
-    // One calculation per height of the cable.
-    let mut done: Vec<(Option<f64>, Vec<Option<CalculatedCurrent>>)> = Vec::new();
+    // One calculation per place of the cable.
+    let mut done: Vec<(Option<CableGeometry>, Vec<Option<CalculatedCurrent>>)> = Vec::new();
     let mut calculated = Calculated::new();
     for setup in &radiated.setups {
-        let height = cable.map(|(_, c)| c.height.unwrap_or(setup.default_height()));
-        if let Some((_, known)) = done.iter().find(|d| d.0 == height) {
+        // The way of the current with the vertical pieces, as in the estimate of the field.
+        let geometry = cable.map(|(_, c)| {
+            CableGeometry::new(c.way(setup), c.height.unwrap_or(setup.default_height()))
+        });
+        if let Some((_, known)) = done.iter().find(|d| d.0 == geometry) {
             calculated.push(known.clone());
             continue;
         }
-        let line = cable.zip(height).zip(wires.clone());
-        let line = line.map(|(((_, c), height), sources)| SupplyCable {
+        let line = geometry.zip(wires.clone());
+        let line = line.map(|(geometry, sources)| SupplyCable {
             sources,
             reference: e.ports.reference,
-            geometry: CableGeometry::new(c.length, height),
+            geometry,
         });
         let r = source_currents(&e.circuit, line.as_ref(), &names, &opts, observer)
             .map_err(CircuitRunError::Solver)?;
@@ -640,7 +662,7 @@ pub fn analyse_radiated_circuit(
         for ((k, _), readings) in elements.iter().zip(r.elements) {
             put(*k, readings);
         }
-        done.push((height, all.clone()));
+        done.push((geometry, all.clone()));
         calculated.push(all);
     }
     let mut out = estimate(&radiated, &calculated).map_err(invalid)?;
@@ -648,6 +670,14 @@ pub fn analyse_radiated_circuit(
     out.notes.push(RadiatedNote::FromCircuit {
         sources: from_circuit.map(|s| s.name.clone()).collect(),
     });
+    let highest = done.iter().filter_map(|d| Some(d.0?.height));
+    let height = highest.fold(0.0, f64::max);
+    if let Some((k, _)) = cable.filter(|_| height > LOW_CABLE) {
+        out.notes.push(RadiatedNote::HighCable {
+            source: radiated.sources[k].name.clone(),
+            height,
+        });
+    }
     if change > SETTLED {
         out.notes.push(RadiatedNote::NotSettled { change });
     }

@@ -28,6 +28,10 @@ fn from_schematic() -> Project {
     let sources = &mut emc(&mut p).radiated.as_mut().unwrap().sources;
     sources[0].current = None;
     sources[0].circuit = Some(CircuitCurrent::SupplyCable);
+    // With the pieces of 50 mm down to the plane at both ends the way is 0.5 m, as in the netlist below.
+    if let SourceShape::Cable(c) = &mut sources[0].shape {
+        c.length = 0.4;
+    }
     sources[1].circuit = Some(CircuitCurrent::Element {
         element: "C2".into(),
     });
@@ -38,7 +42,7 @@ fn run(p: &Project) -> Result<RadiatedAnalysis, CircuitRunError> {
     analyse_project_radiated(p, None, &mut |_| Control::Continue)
 }
 
-/// Peak readings of `tests/ngspice/cable_current.py` of `jouleon-core` for a cable of 0.5 m, 50 mm above
+/// Peak readings of `tests/ngspice/cable_current.py` of `jouleon-core` for a way of 0.5 m, 50 mm above
 /// the plane: tuned frequency in Hz, common-mode current and current of C2 in dBµA.
 #[rustfmt::skip]
 const NGSPICE: [(f64, f64, f64); 13] = [
@@ -90,6 +94,7 @@ fn currents_of_the_drawn_half_bridge_match_ngspice() {
     assert!(has(
         &|n| matches!(n, RadiatedNote::FromCircuit { sources } if sources.len() == 2)
     ));
+    assert!(!has(&|n| matches!(n, RadiatedNote::HighCable { .. })));
     assert!(!has(&|n| matches!(n, RadiatedNote::FarEndUnknown { .. })));
     assert!(!has(&|n| matches!(n, RadiatedNote::NotSettled { .. })));
     let parts = |n: &EmissionNote| matches!(n, EmissionNote::NoSeriesInductance { parts } if parts.len() == 2);
@@ -187,8 +192,9 @@ fn what_does_not_fit_is_an_error() {
     assert!(e.contains("artificial network"), "{e}");
 }
 
-/// On a test site the cable is 0.8 m above the floor: 409 Ω instead of 243 Ω against it, so the current is
-/// another one, and the bench keeps its own.
+/// On a test site the cable is 0.8 m above the floor and goes down to it at the far end: a way of 1.2 m
+/// instead of 0.5 m and 409 Ω instead of 243 Ω against it. So the current is another one, and the bench
+/// keeps its own. The higher cable has a note.
 #[test]
 fn the_height_of_the_cable_counts_per_setup() {
     let mut p = from_schematic();
@@ -201,4 +207,7 @@ fn the_height_of_the_cable_counts_per_setup() {
     let current = |k: usize| a.setups[k].sources[0].calculated.as_ref().unwrap();
     assert_ne!(current(0), current(1));
     assert_eq!(current(1), current(2));
+    let high =
+        |n: &&RadiatedNote| matches!(n, RadiatedNote::HighCable { height, .. } if *height == 0.8);
+    assert_eq!(a.notes.iter().filter(high).count(), 1);
 }
