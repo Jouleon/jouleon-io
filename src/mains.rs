@@ -15,7 +15,7 @@ use jouleon_core::{Error, Result};
 use jouleon_library::HarmonicLimit;
 use serde::{Deserialize, Serialize};
 
-/// Change of the current from period to period above which [`MainsNote::NotSettled`] is given (1).
+/// Change of the current between the evaluated periods above which [`MainsNote::NotSettled`] is given (1).
 const SETTLED: f64 = 0.01;
 
 /// Voltage distortion THD_F above which [`MainsNote::DistortedSupply`] is given (1).
@@ -76,9 +76,10 @@ pub enum MainsNote {
         /// Its short-circuit ratio.
         r_sce: f64,
     },
-    /// The current still changes from period to period.
+    /// The current is not the same in the evaluated periods, e.g. the range holds the start of the run.
     NotSettled {
-        /// Change of its RMS value over the last two periods (1).
+        /// Largest change of its RMS value from the first or the last but one of these periods to the
+        /// last one, relative to the last one (1).
         change: f64,
     },
     /// The voltage is distorted, and its harmonics draw a part of the harmonic currents.
@@ -104,7 +105,8 @@ impl std::fmt::Display for MainsNote {
             ),
             Self::NotSettled { change } => write!(
                 f,
-                "the current still changes by {:.1} % from period to period: calculate more periods",
+                "the current has not settled: its RMS value changes by {:.1} % within the evaluated \
+                 range, take a later range or calculate more periods",
                 change * 100.0
             ),
             Self::DistortedSupply { thd } => write!(
@@ -158,7 +160,7 @@ pub fn analyse_mains(
     let mut change = 0.0f64;
     for p in phases {
         let current = spectrum(p.i, Some(f_1))?;
-        change = change.max(last_change(t, p.i, &current)?);
+        change = change.max(change_within(t, p.i, &current)?);
         results.push(MainsPhaseResult {
             voltage: spectrum(p.v, Some(f_1))?,
             power: power_figures(t, p.v, p.i, range, Some(f_1))?,
@@ -181,7 +183,7 @@ pub fn analyse_mains(
             let operation = MainsOperation {
                 i_1: p.power.i_1,
                 p: total.p.abs(),
-                power_factor: p.power.power_factor,
+                i_rms: p.power.i_rms,
                 r_sce: settings.r_sce,
             };
             p.comparison = Some(limit.table.compare(&p.current.harmonics, &operation)?);
@@ -207,8 +209,9 @@ pub fn analyse_mains(
     })
 }
 
-/// Relative change of the RMS value of `i` over the last two of the evaluated periods; 0 for one period.
-fn last_change(t: &[f64], i: &[f64], s: &SignalSpectrum) -> Result<f64> {
+/// Largest relative change of the RMS value of `i` from the first and from the last but one of the evaluated
+/// periods to the last one; 0 for one period.
+fn change_within(t: &[f64], i: &[f64], s: &SignalSpectrum) -> Result<f64> {
     if s.periods < 2 || s.rms <= 0.0 {
         return Ok(0.0);
     }
@@ -219,7 +222,9 @@ fn last_change(t: &[f64], i: &[f64], s: &SignalSpectrum) -> Result<f64> {
         let from = (end - (k + 1.0 + 1e-9) * period).max(t[0]);
         Ok(signal_spectrum(t, i, [from, end - k * period], Some(s.f_1), 1)?.rms)
     };
-    Ok((rms(0.0)? / rms(1.0)?.max(f64::MIN_POSITIVE) - 1.0).abs())
+    let last = rms(0.0)?.max(f64::MIN_POSITIVE);
+    let change = |k: f64| Ok::<f64, Error>((rms(k)? / last - 1.0).abs());
+    Ok(change(1.0)?.max(change(s.periods as f64 - 1.0)?))
 }
 
 /// Fundamental frequency in Hz of the slow signals of `c`: the lowest one of its sine sources and of the

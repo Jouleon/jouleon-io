@@ -207,5 +207,23 @@ fn notes_and_errors() {
             MainsNote::DistortedSupply { .. }
         ]
     ));
+    // An inrush in the first period only, and the same run without it.
+    let start = t[0] + 0.02;
+    let inrush: Vec<f64> = t
+        .iter()
+        .zip(&v)
+        .map(|(t, v)| if *t < start { 5.0 * v } else { *v })
+        .collect();
+    let mut s = settings(None);
+    s.range = [t[0], t[t.len() - 1]];
+    let notes = |i: &[f64]| {
+        analyse_mains(t, &[MainsPhase { v: &v, i }], &s)
+            .unwrap()
+            .notes
+    };
+    assert!(
+        matches!(notes(&inrush)[..], [MainsNote::NotSettled { change }] if (change - 4.0).abs() < 0.01)
+    );
+    assert_eq!(notes(&v), []);
     assert!(run.signal("V(nothing)").is_err());
 }
