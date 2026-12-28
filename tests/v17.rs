@@ -336,6 +336,8 @@ fn the_assistant_brings_the_half_bridge_below_the_limit() {
     assert_eq!(r.values.stages, 2);
     // C3 and C4 of the converter take 4.7 nF per line of the 47 nF.
     assert!((r.c_y_drawn - 4.7e-9).abs() < 1e-15 && r.c_y_max == 47e-9);
+    // The capacitance of the switching node to the heat sink is not at a line.
+    assert_eq!(r.c_y_elsewhere, ["Q2"]);
     assert!(2.0 * r.values.c_y <= 47e-9 - 4.7e-9);
     assert!(r.response.stability_margin.unwrap() >= 6.0);
     // The converter draws the same power within 1 %, and its transistors have the same losses.

@@ -491,7 +491,8 @@ impl EmissionAnalysis {
 
     /// Power in W that the supply has to give: that of the calculation and the losses of the
     /// passive parts that the circuit does not contain ([`PassiveLoss::in_circuit`]). `None`
-    /// without a DC supply that delivers power.
+    /// without a DC supply that delivers power. The loss in the parallel resistance of an inductor
+    /// (`Parasitics::r_par`) and its core loss both count, although they partly stand for the same.
     pub fn input_power(&self) -> Option<f64> {
         let outside = |p: &PassiveLoss| p.total() - p.in_circuit;
         let outside: f64 = self.passives.iter().map(outside).sum();
@@ -709,7 +710,7 @@ pub fn emission_circuit(schematic: &Schematic) -> Result<EmissionCircuit, Circui
             add(&mut c, "c_par", pin(k, 0)?, pin(k, 1)?, kind)?;
         }
         if let Some(farad) = p.c_case {
-            let cooled = pin(k, usize::from(s.kind() == SymbolKind::Diode))?;
+            let cooled = pin(k, cooled_pin(s.kind()))?;
             if cooled != ports.reference {
                 let kind = ElementKind::Capacitor { c: farad, v0: 0.0 };
                 add(&mut c, "c_case", cooled, ports.reference, kind)?;
@@ -835,6 +836,12 @@ fn without(
         .filter(|s| kinds.contains(&s.kind()) && !given(s))
         .map(|s| s.name.clone())
         .collect()
+}
+
+/// Index of the pin that is on the cooled side of a semiconductor: the cathode, else the first one
+/// (drain, collector).
+fn cooled_pin(kind: SymbolKind) -> usize {
+    usize::from(kind == SymbolKind::Diode)
 }
 
 /// Notes on the permeability curves of the chokes of `schematic` that `belongs` selects.

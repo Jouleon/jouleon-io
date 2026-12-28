@@ -47,7 +47,7 @@ pub enum YLimit {
         f: f64,
     },
     /// Largest capacitance from one line to the reference in F (finite, > 0), all stages together and
-    /// with the capacitors that are already drawn.
+    /// with the capacitors that are already drawn at the lines.
     Capacitance(f64),
 }
 
@@ -202,8 +202,12 @@ pub struct FilterProposal {
     /// Largest capacitance from one line to the reference in F, by the leakage current or as given.
     pub c_y_max: f64,
     /// Part of it in F that the capacitors of the circuit without the filter already take: the sum
-    /// at the line with more of them.
+    /// at the line with more of them. Shunts up to 1 Ω continue a line.
     pub c_y_drawn: f64,
+    /// Parts with a capacitance to the reference that `c_y_drawn` does not count because they are not
+    /// at a line, e.g. at a midpoint, behind a switch or from a semiconductor to the heat sink. They
+    /// can add to the leakage current: the user has to check that.
+    pub c_y_elsewhere: Vec<String>,
     /// Values of each stage of the drawn filter.
     pub values: FilterValues,
     /// Capacitance between the lines on the converter side in F, placed because nothing else gives
@@ -400,53 +404,115 @@ fn links(
     Ok(out)
 }
 
-/// Capacitance in F from one line of the converter to the reference that is already drawn, at the
-/// line with more of it: capacitors between the reference and a net that inductors, chokes or
-/// nothing connect to an output of the artificial network.
-fn drawn_c_y(schematic: &Schematic) -> Result<f64, CircuitRunError> {
+/// Largest resistance in Ω that counts as part of a line (choice): shunts and contacts, not a load.
+const LINE_R: f64 = 1.0;
+
+/// Largest resistance in Ω in series with a capacitor to the reference that still counts as a
+/// connection (choice): at 50 Hz, 100 nF have 32 kΩ.
+const REFERENCE_R: f64 = 1e3;
+
+/// All nodes that `pairs` connects to `from`, with `from`, but none of `stop`.
+fn connected<N: PartialEq + Copy>(from: N, stop: &[N], pairs: &[(N, N)]) -> Vec<N> {
+    let mut out = vec![from];
+    let mut at = 0;
+    while let Some(&node) = out.get(at) {
+        for &(a, b) in pairs {
+            for (a, b) in [(a, b), (b, a)] {
+                if a == node && !stop.contains(&b) && !out.contains(&b) {
+                    out.push(b);
+                }
+            }
+        }
+        at += 1;
+    }
+    out
+}
+
+/// Capacitance to the reference that is already drawn.
+struct DrawnY {
+    /// Sum in F at the line with more of it: capacitors between a net that belongs to the line and
+    /// one that belongs to the reference. Inductors, chokes and resistors up to [`LINE_R`] continue
+    /// a line, resistors up to [`REFERENCE_R`] the reference.
+    per_line: f64,
+    /// Parts with a capacitance to the reference elsewhere in the part of the circuit that no
+    /// transformer separates from the lines, e.g. at a midpoint or behind a switch.
+    elsewhere: Vec<String>,
+}
+
+fn drawn_c_y(schematic: &Schematic) -> Result<DrawnY, CircuitRunError> {
     let (lisn, _) = network(schematic)?;
     let n = schematic.to_circuit().map_err(CircuitRunError::Schematic)?;
     let nodes = &n.symbol_nodes;
-    let reference = nodes[lisn][4];
     let symbols = || schematic.symbols.iter().enumerate();
-    let mut largest = 0.0f64;
-    for line in [nodes[lisn][2], nodes[lisn][3]] {
-        if line == reference {
-            continue;
-        }
-        let mut reached = vec![line];
-        let mut at = 0;
-        while let Some(&node) = reached.get(at) {
-            for (k, s) in symbols() {
-                let pairs: &[(usize, usize)] = match s.data {
-                    SymbolData::Inductor { .. } => &[(0, 1)],
-                    SymbolData::CmChoke(_) => &[(0, 1), (2, 3)],
-                    _ => &[],
-                };
-                for &(a, b) in pairs {
-                    for (from, to) in [(a, b), (b, a)] {
-                        let to = nodes[k][to];
-                        if nodes[k][from] == node && to != reference && !reached.contains(&to) {
-                            reached.push(to);
-                        }
-                    }
+    let (mut line, mut earth, mut any) = (Vec::new(), Vec::new(), Vec::new());
+    for (k, s) in symbols() {
+        let pins = &nodes[k];
+        match s.data {
+            SymbolData::Inductor { .. } => line.push((pins[0], pins[1])),
+            SymbolData::CmChoke(_) => line.extend([(pins[0], pins[1]), (pins[2], pins[3])]),
+            SymbolData::Resistor { r } => {
+                if r <= LINE_R {
+                    line.push((pins[0], pins[1]));
+                }
+                if r <= REFERENCE_R {
+                    earth.push((pins[0], pins[1]));
                 }
             }
-            at += 1;
+            _ => {}
         }
-        let sum: f64 = symbols()
-            .filter_map(|(k, s)| match s.data {
-                SymbolData::Capacitor { c, .. } => Some((c, nodes[k][0], nodes[k][1])),
-                _ => None,
-            })
-            .filter(|(_, a, b)| {
-                (*a == reference && reached.contains(b)) || (*b == reference && reached.contains(a))
-            })
-            .map(|(c, ..)| c)
-            .sum();
-        largest = largest.max(sum);
+        match s.data {
+            // The supply side of the network is not part of the converter.
+            SymbolData::Lisn(_) => {}
+            SymbolData::Transformer { .. } | SymbolData::CmChoke(_) => {
+                any.extend(pins.chunks_exact(2).map(|w| (w[0], w[1])));
+            }
+            _ if s.kind().is_element() => any.extend(pins.windows(2).map(|w| (w[0], w[1]))),
+            _ => {}
+        }
     }
-    Ok(largest)
+    let reference = nodes[lisn][4];
+    let outputs = [nodes[lisn][2], nodes[lisn][3]].into_iter();
+    let outputs: Vec<_> = outputs.filter(|l| *l != reference).collect();
+    let lines = (outputs.iter()).map(|l| connected(*l, &[reference], &line));
+    let lines: Vec<_> = lines.collect();
+    let earth = connected(reference, &lines.concat(), &earth);
+    let converter = (outputs.iter()).map(|l| connected(*l, &earth, &any));
+    let converter = converter.collect::<Vec<_>>().concat();
+
+    let mut sums = vec![0.0f64; lines.len()];
+    let mut elsewhere = Vec::new();
+    for (k, s) in symbols() {
+        let (c, end) = match s.data {
+            SymbolData::Capacitor { c, .. } => {
+                let (a, b) = (nodes[k][0], nodes[k][1]);
+                match (earth.contains(&a), earth.contains(&b)) {
+                    (true, false) => (c, b),
+                    (false, true) => (c, a),
+                    _ => continue,
+                }
+            }
+            _ => match s.parasitics.c_case {
+                Some(c) => (c, nodes[k][super::cooled_pin(s.kind())]),
+                None => continue,
+            },
+        };
+        let mut counted = false;
+        for (sum, line) in sums.iter_mut().zip(&lines) {
+            if line.contains(&end) {
+                *sum += c;
+                counted = true;
+            }
+        }
+        // A capacitance to a node that is not in `converter` lies behind a transformer, or the node
+        // belongs to the reference.
+        if !counted && converter.contains(&end) {
+            elsewhere.push(s.name.clone());
+        }
+    }
+    Ok(DrawnY {
+        per_line: sums.into_iter().fold(0.0, f64::max),
+        elsewhere,
+    })
 }
 
 /// Capacitance in F of the parts `names` of `s`.
@@ -499,7 +565,10 @@ pub fn propose_filter(
             "c_y_max = {c_y_max} F must be finite and > 0"
         )));
     }
-    let c_y_drawn = drawn_c_y(schematic)?;
+    let DrawnY {
+        per_line: c_y_drawn,
+        elsewhere: c_y_elsewhere,
+    } = drawn_c_y(schematic)?;
     let c_y_free = c_y_max - c_y_drawn;
     if c_y_free <= 0.0 {
         return Err(settings(format!(
@@ -600,6 +669,7 @@ pub fn propose_filter(
                 needed: needed_before.clone(),
                 c_y_max,
                 c_y_drawn,
+                c_y_elsewhere: c_y_elsewhere.clone(),
                 values,
                 c_converter,
                 damping,
@@ -641,4 +711,106 @@ pub fn propose_project_filter(
 ) -> Result<FilterProposal, CircuitRunError> {
     let (schematic, emc) = super::own_circuit(project, emc)?;
     propose_filter(schematic, &emc, &context_of(project), x, observer)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{json, Value};
+
+    use super::*;
+
+    /// Artificial network with the outputs `p` and `n`, and `parts` as (name, kind, parameters, nets
+    /// of the pins); "0" is the reference.
+    fn drawn(parts: &[(&str, &str, Value, &[&str])]) -> Schematic {
+        let v = json!({ "waveform": { "Dc": { "value": 400.0 } } });
+        let lisn = json!({ "l": 5e-6, "c_supply": 1e-6, "c_couple": 1e-7, "r_measure": 50.0,
+                           "r_bleed": 1e6 });
+        let mut all: Vec<(&str, &str, Value, &[&str])> = vec![
+            ("V1", "voltage_source", v, &["s1", "s2"]),
+            ("LISN1", "lisn", lisn, &["s1", "s2", "p", "n", "0"]),
+        ];
+        all.extend(parts.iter().cloned());
+        let mut s = Schematic::default();
+        for (k, (name, kind, params, nets)) in all.iter().enumerate() {
+            let symbol = json!({ "name": name, "kind": kind, "params": params,
+                                 "position": { "x": 20 * k, "y": 0 } });
+            let symbol: crate::schematic::Symbol = serde_json::from_value(symbol).unwrap();
+            for (p, net) in symbol.pins().iter().zip(*nets) {
+                let position = json!({ "x": p.x, "y": p.y });
+                let label = match *net {
+                    "0" => json!({ "name": "", "kind": "ground", "position": position }),
+                    net => json!({ "name": "", "kind": "net_label", "params": { "net": net },
+                                   "position": position }),
+                };
+                s.symbols.push(serde_json::from_value(label).unwrap());
+            }
+            s.symbols.push(symbol);
+        }
+        s
+    }
+
+    fn c(c: f64) -> Value {
+        json!({ "c": c, "v0": 0.0 })
+    }
+
+    fn r(r: f64) -> Value {
+        json!({ "r": r })
+    }
+
+    fn check(parts: &[(&str, &str, Value, &[&str])], per_line: f64, elsewhere: &[&str]) {
+        let y = drawn_c_y(&drawn(parts)).unwrap();
+        assert!((y.per_line - per_line).abs() < 1e-15, "{}", y.per_line);
+        assert_eq!(y.elsewhere, elsewhere);
+    }
+
+    /// Sums by hand.
+    #[test]
+    fn drawn_capacitors_to_the_reference() {
+        // The line with more of it counts; a capacitor between the lines does not.
+        check(
+            &[
+                ("C1", "capacitor", c(1e-6), &["p", "n"]),
+                ("C2", "capacitor", c(2e-9), &["p", "0"]),
+                ("C3", "capacitor", c(1e-9), &["0", "n"]),
+                ("C4", "capacitor", c(3e-9), &["n", "0"]),
+            ],
+            4e-9,
+            &[],
+        );
+        // Behind an inductor and a shunt, and with a resistor to the reference; the load does not
+        // join the lines.
+        let l = json!({ "l": 1e-5, "i0": 0.0 });
+        check(
+            &[
+                ("L1", "inductor", l, &["p", "a"]),
+                ("R1", "resistor", r(0.01), &["a", "b"]),
+                ("R2", "resistor", r(10.0), &["b", "n"]),
+                ("R3", "resistor", r(10.0), &["pe", "0"]),
+                ("C2", "capacitor", c(2e-9), &["b", "pe"]),
+                ("C3", "capacitor", c(3e-9), &["n", "0"]),
+            ],
+            3e-9,
+            &[],
+        );
+    }
+
+    /// A midpoint and a net behind a switch are named, the secondary side of a transformer is not.
+    #[test]
+    fn capacitance_to_the_reference_elsewhere_is_named() {
+        let gate = json!({ "f_sw": 1e5, "duty": 0.5, "phase": 0.0, "t_dead": 0.0, "complementary": false });
+        let s = json!({ "r_on": 0.01, "r_off": 1e7, "gate": gate });
+        let w = |n: f64| json!({ "turns": n, "l_leak": 1e-6 });
+        let t = json!({ "l_m": 1e-3, "windings": [w(2.0), w(1.0)] });
+        let mut parts = vec![
+            ("C1", "capacitor", c(1e-6), &["p", "m"][..]),
+            ("C2", "capacitor", c(1e-6), &["m", "n"]),
+            ("C3", "capacitor", c(4e-9), &["m", "0"]),
+            ("S1", "switch", s, &["p", "x"]),
+            ("C4", "capacitor", c(5e-9), &["x", "0"]),
+        ];
+        check(&parts, 0.0, &["C3", "C4"]);
+        parts.push(("T1", "transformer", t, &["x", "n", "y", "0"]));
+        parts.push(("C5", "capacitor", c(1e-6), &["y", "0"]));
+        check(&parts, 0.0, &["C3", "C4"]);
+    }
 }
