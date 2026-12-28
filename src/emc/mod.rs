@@ -20,7 +20,7 @@ mod measurement;
 mod radiated;
 mod tradeoff;
 
-use jouleon_core::circuit::detailed::{GateDrive, WindowIgbt};
+use jouleon_core::circuit::detailed::{GateDrive, WindowDevice, WindowIgbt};
 use jouleon_core::circuit::{Circuit, Control, Element, ElementKind, Progress, Waveform};
 use jouleon_core::emc::{
     conducted_emission_with, DetectorKind, Disturbance, EdgeModel, EmissionDetail, EmissionExtras,
@@ -41,7 +41,8 @@ pub use measurement::{
     Measurement,
 };
 pub use radiated::{
-    analyse_radiated, current_from_curve, AllowedResult, CurrentCurve, CurrentDetector,
+    analyse_project_radiated, analyse_radiated, analyse_radiated_circuit, current_from_curve,
+    AllowedResult, CalculatedCurrent, CircuitCurrent, CurrentCurve, CurrentDetector,
     RadiatedAnalysis, RadiatedLimitResult, RadiatedNote, RadiatedSettings, RadiatedSource,
     SetupResult, SourceResult, SourceShape, MAX_CURRENT_POINTS, MAX_SETUPS, MAX_SOURCES,
 };
@@ -1156,16 +1157,8 @@ fn with_real_edges(
     observer: &mut dyn FnMut(Progress) -> Control,
 ) -> Result<(EmissionDetail, Vec<f64>, f64), CircuitRunError> {
     let solver = CircuitRunError::Solver;
-    let mut devices = window_devices(
-        &e.circuit,
-        x.t_j,
-        x.l_stray,
-        &x.drive,
-        x.device.as_ref(),
-        &x.devices,
-    )
-    .map_err(solver)?;
-    extras.igbts = window_igbts(&e.circuit, x)?;
+    let mut devices;
+    (devices, extras.igbts) = edge_models(e, x)?;
     let mut round = 0;
     loop {
         opts.edges = EdgeModel::Real(Box::new(RealEdges {
@@ -1206,6 +1199,23 @@ fn with_real_edges(
             )));
         }
     }
+}
+
+/// Real models of all devices of `e` at the junction temperature [`EmissionEdges::t_j`].
+fn edge_models(
+    e: &EmissionCircuit,
+    x: &EmissionEdges,
+) -> Result<(Vec<WindowDevice>, Vec<WindowIgbt>), CircuitRunError> {
+    let devices = window_devices(
+        &e.circuit,
+        x.t_j,
+        x.l_stray,
+        &x.drive,
+        x.device.as_ref(),
+        &x.devices,
+    )
+    .map_err(CircuitRunError::Solver)?;
+    Ok((devices, window_igbts(&e.circuit, x)?))
 }
 
 /// Real models of the IGBTs of `c`.
