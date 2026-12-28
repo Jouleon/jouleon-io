@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::controller::{CircuitController, ControllerError, ControllerTrace, ScriptController};
 use crate::emc::EmcSettings;
+use crate::passive_loss::PassivePart;
 use crate::schematic::{Schematic, SchematicError, SchematicNetlist};
 
 /// Which analysis runs the schematic of an own-circuit study.
@@ -60,6 +61,10 @@ pub struct CircuitAnalysis {
     /// `None`: the defaults of [`EmcSettings`]. The other analyses do not use them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emc: Option<EmcSettings>,
+    /// Data for the losses of passive parts (since format version 17, [`PassivePart`]); one entry
+    /// per symbol at most. Empty: only the chokes are evaluated.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passives: Vec<PassivePart>,
 }
 
 impl Default for CircuitAnalysis {
@@ -74,6 +79,7 @@ impl Default for CircuitAnalysis {
             dc_start: false,
             controller: None,
             emc: None,
+            passives: Vec::new(),
         }
     }
 }
@@ -94,6 +100,12 @@ impl CircuitAnalysis {
         }
         if let Some(e) = &self.emc {
             e.validate()?;
+        }
+        for (k, p) in self.passives.iter().enumerate() {
+            p.validate()?;
+            if self.passives[..k].iter().any(|q| q.symbol == p.symbol) {
+                return Err(format!("passives: \"{}\" has two entries", p.symbol));
+            }
         }
         Ok(())
     }
@@ -392,6 +404,9 @@ fn element_power(
                         && (e.name == y.name
                             || e.name.strip_prefix(y.name.as_str()).is_some_and(|r| {
                                 r == ".body"
+                                        // Winding 2 of a common-mode choke.
+                                        || (r == ".2"
+                                            && y.kind() == crate::schematic::SymbolKind::CmChoke)
                                         || r == ".diode"
                                         // Elements of a single-pole amplifier.
                                         || (y.kind() == crate::schematic::SymbolKind::OpAmp

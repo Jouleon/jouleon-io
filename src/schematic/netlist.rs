@@ -75,6 +75,23 @@ fn kind_name(d: &SymbolData) -> &'static str {
     }
 }
 
+/// Ranges of a choke that its elements do not check.
+fn check_choke(d: &super::ChokeData) -> jouleon_core::Result<()> {
+    d.choke(0.0).validate()?;
+    match d.core {
+        // Checks turns and cross-section; the flux density without a current is 0.
+        Some(k)
+            if d.choke(0.0).flux_density([0.0; 2], k.turns, k.a_e).is_err()
+                || !(k.b_sat.is_finite() && k.b_sat > 0.0) =>
+        {
+            Err(jouleon_core::Error::InvalidParameter(format!(
+                "core: needs turns >= 1, a_e > 0 m² and b_sat > 0 T, got {k:?}"
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
 pub(super) fn analyse(s: &Schematic) -> Analysis {
     let mut diags = Vec::new();
     let n_w = s.wires.len();
@@ -490,7 +507,13 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
                 }
             }
             // Parameters: the core check of these elements alone.
-            if let Err(e) = built.and_then(|()| one.validate()) {
+            let checked = built
+                .and_then(|()| one.validate())
+                .and_then(|()| match &y.data {
+                    SymbolData::CmChoke(d) => check_choke(d),
+                    _ => Ok(()),
+                });
+            if let Err(e) = checked {
                 let m = match e {
                     jouleon_core::Error::InvalidParameter(p) => p,
                     e => e.to_string(),
@@ -509,7 +532,9 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
             ("esr", y.parasitics.esr),
             ("esl", y.parasitics.esl),
             ("c_par", y.parasitics.c_par),
+            ("r_par", y.parasitics.r_par),
             ("c_case", y.parasitics.c_case),
+            ("c_winding", y.parasitics.c_winding),
         ] {
             let Some(v) = value else { continue };
             let problem = if !super::parasitic_parameters(y.kind()).contains(&key) {
@@ -573,7 +598,7 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
                     k,
                     None,
                     match &y.data {
-                        SymbolData::Transformer { .. } => format!(
+                        SymbolData::Transformer { .. } | SymbolData::CmChoke(_) => format!(
                             "{label}: pins {} and {} are on the same net (winding {} is \
                              shorted)",
                             pin_names[p].name,
@@ -628,7 +653,12 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
             for (w, &(p, q)) in pairs.iter().enumerate() {
                 if let (Some(a), Some(b)) = (pin_node[k][p], pin_node[k][q]) {
                     edges.push((k, a.0, b.0));
-                    if w > 0 && matches!(y.data, SymbolData::Transformer { .. }) {
+                    if w > 0
+                        && matches!(
+                            y.data,
+                            SymbolData::Transformer { .. } | SymbolData::CmChoke(_)
+                        )
+                    {
                         if let Some(a1) = pin_node[k][0] {
                             links.push((a1.0, a.0));
                         }

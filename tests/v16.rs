@@ -9,7 +9,7 @@ use jouleon_core::circuit::{Control, ElementKind};
 use jouleon_core::emc::{ArtificialNetwork, Trace};
 use jouleon_io::emc::{
     analyse_emission, analyse_project_emission, emission_circuit, emission_netlist, insert_network,
-    Detector, EmcSettings, EmissionAnalysis, EmissionNote,
+    Detector, EmcSettings, EmissionAnalysis, EmissionContext, EmissionNote,
 };
 use jouleon_io::schematic::{
     parasitic_parameter, set_parasitic_parameter, Parasitics, Schematic, Severity, SymbolData,
@@ -119,16 +119,19 @@ fn the_drawn_half_bridge_matches_ngspice() {
 }
 
 #[test]
-fn a_stored_v16_file_is_lossless_and_canonical() {
+fn a_stored_v16_file_opens_and_is_written_as_the_current_version() {
+    let current = HALF_BRIDGE.replacen("\"format_version\": 16,", "\"format_version\": 17,", 1);
+    assert_ne!(current, HALF_BRIDGE);
     let d = ProjectDocument::from_json(HALF_BRIDGE).unwrap();
-    assert_eq!(d.to_json().unwrap(), HALF_BRIDGE);
+    assert_eq!(d.to_json().unwrap(), current);
+    assert_eq!(d, ProjectDocument::from_json(&current).unwrap());
 }
 
 /// A buck with an inductor as version 15 stored it (an example of release 3.11).
 #[test]
-fn a_stored_v15_file_opens_and_is_written_as_version_16() {
+fn a_stored_v15_file_opens_and_is_written_as_the_current_version() {
     let old = include_str!("data/v15_buck_inductor.jouleon");
-    let current = old.replacen("\"format_version\": 15,", "\"format_version\": 16,", 1);
+    let current = old.replacen("\"format_version\": 15,", "\"format_version\": 17,", 1);
     assert_ne!(current, old);
     let doc = ProjectDocument::from_json(old).unwrap();
     assert_eq!(doc.to_json().unwrap(), current);
@@ -156,7 +159,13 @@ fn a_grounded_supply_is_allowed() {
         s
     };
     let grounded = join(s, 1, 4);
-    let r = analyse_emission(&grounded, &ideal(), &mut |_| Control::Continue).unwrap();
+    let r = analyse_emission(
+        &grounded,
+        &ideal(),
+        &EmissionContext::default(),
+        &mut |_| Control::Continue,
+    )
+    .unwrap();
     assert!(r.disturbance.line_1.iter().all(|x| x.is_finite()));
     assert!(join(s, 3, 4).to_circuit().is_err());
     assert!(join(s, 1, 3).to_circuit().is_err());

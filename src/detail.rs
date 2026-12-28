@@ -197,7 +197,7 @@ pub fn detail_window(
             s.t_edge
         )));
     }
-    let devices = window_devices(c, s.t_j, s.l_stray, &s.drive, &s.device, &s.devices)?;
+    let devices = window_devices(c, s.t_j, s.l_stray, &s.drive, Some(&s.device), &s.devices)?;
     Ok(DetailWindow {
         t_start: (s.t_edge - s.t_before).max(first),
         // Every turn-on comes later by t_dead.
@@ -209,7 +209,8 @@ pub fn detail_window(
 
 /// Real device models of all switches and diodes of `c` for a detail window: MOSFETs with the
 /// datasheet values of `own`, or `device` where it does not name them, at the junction temperature
-/// `t_j` (°C), with `l_stray` (H) in the drain lead; drawn diodes as in [`detail_window`].
+/// `t_j` (°C), with `l_stray` (H) in the drain lead; drawn diodes as in [`detail_window`]. IGBTs and
+/// their diodes `<name>.diode` are left out.
 ///
 /// Errors ([`Error::InvalidParameter`]): a value out of range, a device for a switch that does not
 /// exist, invalid datasheet values.
@@ -218,7 +219,7 @@ pub(crate) fn window_devices(
     t_j: f64,
     l_stray: f64,
     drive: &GateDrive,
-    device: &DetailedMosfet,
+    device: Option<&DetailedMosfet>,
     own: &[DeviceChoice],
 ) -> Result<Vec<WindowDevice>> {
     if !(l_stray.is_finite() && l_stray >= 0.0) {
@@ -254,7 +255,9 @@ pub(crate) fn window_devices(
                 let d = own
                     .iter()
                     .find(|d| d.element == e.name)
-                    .map_or(device, |d| &d.device);
+                    .map(|d| &d.device)
+                    .or(device)
+                    .ok_or_else(|| bad(format!("no datasheet values for the MOSFET {}", e.name)))?;
                 WindowDeviceKind::Mosfet {
                     body: body_of(&e.name),
                     model: Box::new(d.model()?),
@@ -266,7 +269,14 @@ pub(crate) fn window_devices(
                 }
             }
             ElementKind::Diode { r_on, v_f0, .. } => {
-                if e.name.strip_suffix(".body").is_some_and(is_switch) {
+                let is_igbt = |name: &str| {
+                    c.elements
+                        .iter()
+                        .any(|x| x.name == name && matches!(x.kind, ElementKind::Igbt { .. }))
+                };
+                if e.name.strip_suffix(".body").is_some_and(is_switch)
+                    || e.name.strip_suffix(".diode").is_some_and(is_igbt)
+                {
                     continue;
                 }
                 WindowDeviceKind::Diode(DiodeModel {

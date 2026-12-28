@@ -29,8 +29,8 @@ pub use value::{hand_value_unit, parse_hand_value, parse_turns};
 
 use crate::recognise::SymbolParameter;
 use crate::schematic::{
-    pin_offsets, transform, transformer_pin_offsets, GridPoint, PinDef, Rotation, Schematic,
-    SymbolData, SymbolKind, SymbolWinding,
+    pin_offsets, transform, transformer_pin_offsets, ChokeData, GridPoint, PinDef, Rotation,
+    Schematic, SymbolData, SymbolKind, SymbolWinding,
 };
 
 /// Most parts a draft may hold.
@@ -820,6 +820,13 @@ fn default_data(kind: SymbolKind, windings: usize) -> Option<SymbolData> {
         SymbolKind::Vccs => SymbolData::Vccs { gm: 1e-3 },
         SymbolKind::OpAmp => SymbolData::OpAmp { model: None },
         SymbolKind::Lisn => SymbolData::Lisn(ArtificialNetwork::LINE_50_UH),
+        SymbolKind::CmChoke => SymbolData::CmChoke(ChokeData {
+            l_m: 1e-3,
+            l_leak: 5e-6,
+            r: 0.01,
+            permeability: Vec::new(),
+            core: None,
+        }),
         SymbolKind::Ground => SymbolData::Ground,
         SymbolKind::NetLabel => SymbolData::NetLabel { net: String::new() },
         SymbolKind::Probe => SymbolData::Probe,

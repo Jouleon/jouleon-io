@@ -79,7 +79,7 @@ use jouleon_core::circuit::{
     Circuit, Element, ElementKind, NodeId, OpAmpModel, Pwm, TransformerCore, TransformerWinding,
     Waveform,
 };
-use jouleon_core::emc::{ArtificialNetwork, NetworkPort};
+use jouleon_core::emc::{ArtificialNetwork, CommonModeChoke, NetworkPort, PermeabilityPoint};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -149,6 +149,52 @@ pub struct SymbolWinding {
     /// Initial winding current (A, from the dotted pin `a_k` into the winding; default 0).
     #[serde(default)]
     pub i0: f64,
+}
+
+/// Values of a common-mode choke ([`SymbolData::CmChoke`]), see
+/// [`jouleon_core::emc::CommonModeChoke`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChokeData {
+    /// Magnetizing inductance L_m at low frequency in H (finite, > 0), referred to one winding.
+    /// The common-mode inductance of a datasheet (one winding, the other one open) is
+    /// L_m + `l_leak`.
+    pub l_m: f64,
+    /// Leakage inductance of each winding in H (finite, > 0): half the inductance of both windings
+    /// in series opposition.
+    pub l_leak: f64,
+    /// Resistance of each winding in Ω (finite, ≥ 0).
+    pub r: f64,
+    /// Permeability of the core over the frequency; its first µ' belongs to `l_m`. Empty: constant
+    /// and without loss.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permeability: Vec<PermeabilityPoint>,
+    /// Core for the flux density; `None`: not calculated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core: Option<ChokeCore>,
+}
+
+impl ChokeData {
+    /// The choke of `jouleon-core` with the winding capacitance `c_par` in F.
+    pub fn choke(&self, c_par: f64) -> CommonModeChoke {
+        CommonModeChoke {
+            l_m: self.l_m,
+            l_leak: self.l_leak,
+            r: self.r,
+            c_par,
+            permeability: self.permeability.clone(),
+        }
+    }
+}
+
+/// Core of a common-mode choke.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ChokeCore {
+    /// Turns of each winding (≥ 1).
+    pub turns: u32,
+    /// Effective cross-section in m² (finite, > 0).
+    pub a_e: f64,
+    /// Saturation flux density in T (finite, > 0) at the operating temperature of the core.
+    pub b_sat: f64,
 }
 
 /// Kind and SI parameters of a symbol. Serialised as `"kind": "<snake_case>"` plus
@@ -316,6 +362,17 @@ pub enum SymbolData {
     ///   "position": { "x": 0, "y": 0 } }
     /// ```
     Lisn(ArtificialNetwork),
+    /// Common-mode choke, pins `a1`, `b1` (line 1), `a2`, `b2` (line 2), dots at `a1` and `a2`
+    /// (since project format version 17). Becomes a transformer 1:1 with the elements `name`
+    /// (line 1) and `"{name}.2"` (line 2) and a constant inductance; the permeability over the
+    /// frequency and the winding capacitance act in the EMC analysis only.
+    ///
+    /// ```json
+    /// { "name": "LCM1", "kind": "cm_choke",
+    ///   "params": { "l_m": 1e-3, "l_leak": 5e-6, "r": 0.01 },
+    ///   "position": { "x": 0, "y": 0 } }
+    /// ```
+    CmChoke(ChokeData),
     /// Ground (node 0).
     Ground,
     /// Net label naming the net under its pin.
@@ -345,6 +402,7 @@ impl SymbolData {
             SymbolData::Vccs { .. } => SymbolKind::Vccs,
             SymbolData::OpAmp { .. } => SymbolKind::OpAmp,
             SymbolData::Lisn(_) => SymbolKind::Lisn,
+            SymbolData::CmChoke(_) => SymbolKind::CmChoke,
             SymbolData::Ground => SymbolKind::Ground,
             SymbolData::NetLabel { .. } => SymbolKind::NetLabel,
             SymbolData::Probe => SymbolKind::Probe,
@@ -419,6 +477,19 @@ impl SymbolData {
                     .collect();
                 let mut c = Circuit::new();
                 c.transformer(name, *l_m, &ws, core.clone());
+                c.elements
+            }
+            SymbolData::CmChoke(d) => {
+                let winding = |a, b| TransformerWinding {
+                    a: node(a),
+                    b: node(b),
+                    turns: 1.0,
+                    r: d.r,
+                    l_leak: d.l_leak,
+                    i0: 0.0,
+                };
+                let mut c = Circuit::new();
+                c.transformer(name, d.l_m, &[winding(0, 1), winding(2, 3)], None);
                 c.elements
             }
             SymbolData::Vcvs { gain } => vec![Element {
@@ -542,6 +613,7 @@ impl SymbolData {
                 v
             }
             SymbolData::Transformer { .. }
+            | SymbolData::CmChoke(_)
             | SymbolData::Vcvs { .. }
             | SymbolData::Vccs { .. }
             | SymbolData::OpAmp { .. } => self.elements_at(name, &[a, b]),
@@ -570,9 +642,20 @@ pub struct Parasitics {
     /// switching edges only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub esl: Option<f64>,
-    /// Inductor: capacitance of the winding in parallel, in F (finite, > 0).
+    /// Inductor: capacitance of the winding in parallel, in F (finite, > 0); common-mode choke: that
+    /// of each winding (since project format version 17).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub c_par: Option<f64>,
+    /// Inductor: resistance in parallel with the winding in Ω (finite, > 0), since project format
+    /// version 17. It stands for the losses of core and winding at high frequencies, which damp the
+    /// resonance with `c_par`; it is the impedance at that resonance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r_par: Option<f64>,
+    /// Transformer: capacitance between winding 1 and every other winding in F (finite, > 0), since
+    /// project format version 17. Half of it acts between the dotted ends, half between the other
+    /// ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub c_winding: Option<f64>,
     /// Switch, diode, MOSFET, IGBT: capacitance in F (finite, > 0) from the cooled terminal to
     /// the heat sink, which is taken as connected to the reference of the artificial network.
     /// The cooled terminal is `a` of a switch, the cathode, the drain or the collector.

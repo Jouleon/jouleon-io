@@ -181,6 +181,7 @@ impl Project {
                     dc_start: false,
                     controller: None,
                     emc: None,
+                    passives: Vec::new(),
                 },
                 schematic: l.schematic,
                 junction_temperature: None,

@@ -1,6 +1,6 @@
 # `.jouleon` project file schema
 
-The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, version 12 the v2.10.0 transformer and lifetime keys, version 13 the multi-parameter sweep, version 14 the controller script of an own circuit, version 15 the inductor of every topology with a filter inductor and the ESR of the output capacitor, and version 16 the EMC analysis, below), every field with units and the compatibility promise:
+The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, version 12 the v2.10.0 transformer and lifetime keys, version 13 the multi-parameter sweep, version 14 the controller script of an own circuit, version 15 the inductor of every topology with a filter inductor and the ESR of the output capacitor, version 16 the EMC analysis, and version 17 the common-mode choke, the losses of passive parts and the EMC filter, below), every field with units and the compatibility promise:
 [`docs/project-format.md`](https://github.com/jouleon/jouleon/blob/main/docs/project-format.md). This file is the development
 history of each version.
 
@@ -23,7 +23,45 @@ Rules for every version:
   `jouleon-library`; since version 7 a project may embed further component records (with
   their provenance) in `components`.
 
-## Version 16 (current)
+## Version 17 (current)
+
+Version 17 is version 16 plus the inputs of the EMC filter design, all optional. A file of version 1 to
+16 that has one of them is `IoError::Invalid` ("… added in version 17; set format_version to 17 to keep
+it"). Migration of a version-16 file: nothing but the version.
+
+```jsonc
+// Schematic: a new symbol kind with the pins a1, b1 (line 1), a2, b2 (line 2); the dots are at a1, a2
+{ "name": "L1", "kind": "cm_choke",
+  "params": { "l_m": 1.99e-3, "l_leak": 1e-5, "r": 0.005,      // H, H per winding, Ω per winding
+              "permeability": [ { "f": 1e4, "mu_re": 5000, "mu_im": 50 }, … ],   // optional: Hz, 1, 1
+              "core": { "turns": 10, "a_e": 5e-5, "b_sat": 0.38 } },             // optional: 1, m², T
+  "position": { "x": 0, "y": 0 } }
+// and two more parasitics, which act in the EMC analysis only
+//   inductor: "r_par" (Ω, parallel loss resistance), cm_choke: "c_par" (F, each winding),
+//   transformer: "c_winding" (F, winding 1 to every other winding)
+"analysis": {
+  …,
+  "passives": [                         // losses of passive parts, one entry per symbol
+    { "symbol": "L1", "type": "choke", "r_th": 10,              // K/W to the ambient
+      "winding": { "r_dc_20": 0.005, … } },                     // optional, as in study.inductor
+    { "symbol": "L2", "type": "inductor", "v_e": 5e-6, "a_e": 1e-4, "turns": 10, "core": { … },
+      "winding": { … }, "thermal": { "r_th": 5 } },             // as study.inductor
+    { "symbol": "C1", "type": "capacitor", "esr": 0.01, "r_th": 30 } ],          // Ω, K/W
+  "emc": {
+    …,
+    "edges": { …,                       // "device" may now be absent (a circuit with IGBTs only)
+      "igbt": { … }, "igbts": [ { "element": "Q1", "device": { … } } ],   // DetailedIgbt records
+      "r_th": 1.5 },                    // K/W, junction to ambient: t_j follows from the losses
+    "filter": {
+      "converter": ["line_1", "line_2"],        // nets on the converter side
+      "parts": [],                              // names; empty: all parts between LISN and converter
+      "terminations": { "source_cm": { "r": 50, "l": 0, "c": null }, … },        // default 50 Ω
+      "supply": { … } }                         // impedance of the supply, default 0 Ω
+  }
+}
+```
+
+## Version 16
 
 Version 16 is version 15 plus the inputs of the EMC analysis (conducted emission,
 [`src/emc/`](src/emc/mod.rs)), all optional. A file of version 1 to 15 that has one of them is

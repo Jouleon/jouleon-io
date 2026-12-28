@@ -4,6 +4,41 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [7.0.0] - 2026-12-28
+
+### Added
+
+- EMC filters, module `emc`: `analyse_filter` gives insertion loss and output impedance of the drawn
+  filter with its parasitics (jouleon/jouleon#442). `propose_filter` designs a filter for the limits,
+  draws it into the schematic and calculates the disturbance voltage again with the same edges
+  (jouleon/jouleon#444). `trade_off` compares disturbance and losses over gate resistance and
+  switching frequency and marks the Pareto front (jouleon/jouleon#446).
+- Schematic symbol `SymbolKind::CmChoke`: common-mode choke with a permeability curve and flux density
+  (jouleon/jouleon#443).
+- `CircuitAnalysis::passives`: losses and temperature of inductors, common-mode chokes and capacitors of
+  an own circuit, in `CircuitProjectRun::passives` and `EmissionAnalysis::passives`
+  (jouleon/jouleon#445).
+- EMC analysis with real edges for IGBTs and transformers, capacitance between the windings
+  (`Parasitics::c_winding`), junction temperatures from the calculated losses (jouleon/jouleon#447).
+- `Parasitics::r_par`: parallel loss resistance of an inductor.
+- `EmissionNote` for a permeability curve that ends below 30 MHz or that the calculation follows
+  only roughly, for chokes without core data and for a core near its saturation.
+- `EmissionAnalysis::total_loss`, `input_power` and `loss_share`.
+
+### Changed
+
+- **Breaking:** project file format 17. Files of version 1 to 16 open as before.
+- **Breaking:** new enum variants `SymbolKind::CmChoke` and `SymbolData::CmChoke`, new fields in
+  `Parasitics`, `CircuitAnalysis`, `CircuitProjectRun`, `EmcSettings`, `EmissionEdges` and
+  `EmissionAnalysis`; `EmissionEdges::device` is optional; `analyse_emission` takes an
+  `EmissionContext`.
+- Pin jouleon-core 3.9.0, jouleon-library 3.6.0 and jouleon-fem2d 3.0.10.
+
+### Fixed
+
+- Losses of passive parts of a circuit whose simulation starts after 0 s: the period of the currents
+  never begins before the first time.
+
 ## [6.0.0] - 2026-12-27
 
 ### Added
