@@ -184,6 +184,13 @@ impl RadiatedSettings {
                                 .into(),
                         );
                     }
+                    // Two insulated wires need some room above the plane.
+                    let least = 2.0 * CableGeometry::SPACING;
+                    if c.height.is_some_and(|h| h < least) {
+                        return bad(format!(
+                            "the supply cable of the schematic needs a height of at least {least} m"
+                        ));
+                    }
                     let supply =
                         |o: &RadiatedSource| o.circuit == Some(CircuitCurrent::SupplyCable);
                     if self.sources[..k].iter().any(supply) {
@@ -571,9 +578,6 @@ pub fn analyse_radiated(settings: &RadiatedSettings) -> Result<RadiatedAnalysis,
     estimate(settings, &Vec::new())
 }
 
-/// Height in m up to which a cable hardly radiates power: a tenth of the wavelength at 300 MHz.
-const LOW_CABLE: f64 = 0.1;
-
 /// [`analyse_radiated`] with currents from `schematic` ([`CircuitCurrent`]): the circuit of the EMC analysis
 /// ([`emission_circuit`]) with the real edges of `emc`, up to 300 MHz
 /// ([`jouleon_core::emc::source_currents`]). The supply cable lies between the artificial network and the
@@ -581,7 +585,8 @@ const LOW_CABLE: f64 = 0.1;
 /// [`super::EmissionEdges::r_th`].
 ///
 /// A calculation takes ten times as long as the disturbance voltage, and once for every height of the
-/// supply cable above the ground; a cable whose route is not known counts as horizontal. `observer` gets the progress and may stop it.
+/// supply cable above the ground. The line model is that of a horizontal cable for every
+/// [`jouleon_core::emc::radiated::Route`]. `observer` gets the progress and may stop it.
 ///
 /// Errors: [`CircuitRunError::Settings`] for invalid settings, a missing artificial network or real edges;
 /// [`CircuitRunError::Solver`] with those of the calculation.
@@ -672,7 +677,7 @@ pub fn analyse_radiated_circuit(
     });
     let highest = done.iter().filter_map(|d| Some(d.0?.height));
     let height = highest.fold(0.0, f64::max);
-    if let Some((k, _)) = cable.filter(|_| height > LOW_CABLE) {
+    if let Some((k, _)) = cable.filter(|_| height > CableGeometry::LOW_HEIGHT) {
         out.notes.push(RadiatedNote::HighCable {
             source: radiated.sources[k].name.clone(),
             height,
@@ -714,9 +719,11 @@ pub fn analyse_project_radiated(
     }
     let (schematic, emc) = own_circuit(project, emc)?;
     let mut r = analyse_radiated_circuit(schematic, &emc, observer)?;
+    let sources = r.setups.iter().flat_map(|s| &s.sources);
+    let calculated = sources.into_iter().any(|s| s.calculated.is_some());
     if let crate::Study::Circuit { analysis, .. } = &project.study {
         let controlled = analysis.controller.as_ref().is_some_and(|c| c.enabled);
-        if controlled && !r.circuit_notes.is_empty() {
+        if controlled && calculated {
             r.circuit_notes.push(EmissionNote::ControllerIgnored);
         }
     }

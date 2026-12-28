@@ -10,7 +10,10 @@ use jouleon_io::emc::{
     analyse_project_radiated, analyse_radiated, CircuitCurrent, CurrentCurve, CurrentDetector,
     Detector, EmcSettings, EmissionNote, RadiatedAnalysis, RadiatedNote, SourceShape,
 };
-use jouleon_io::{CircuitRunError, IoError, Project, Study, FORMAT_VERSION};
+use jouleon_io::schematic::set_parasitic_parameter;
+use jouleon_io::{
+    new_controller, CircuitRunError, ControllerTemplate, IoError, Project, Study, FORMAT_VERSION,
+};
 use serde_json::Value;
 
 const V18: &str = include_str!("data/v18_radiated.jouleon");
@@ -156,6 +159,12 @@ fn what_does_not_fit_is_an_error() {
         }
     });
     assert!(e.contains("far end"), "{e}");
+    let e = of_source(0, &|s| {
+        if let SourceShape::Cable(c) = &mut s.shape {
+            c.height = Some(5e-3);
+        }
+    });
+    assert!(e.contains("height of at least 0.0068 m"), "{e}");
     let e = of_source(1, &|s| s.circuit = Some(CircuitCurrent::SupplyCable));
     assert!(e.contains("belongs to a cable"), "{e}");
     let e = of_source(0, &|s| {
@@ -190,6 +199,34 @@ fn what_does_not_fit_is_an_error() {
     }
     let e = run(&p).unwrap_err().to_string();
     assert!(e.contains("artificial network"), "{e}");
+}
+
+/// A controller is not calculated, and the result says so even if nothing else is missing in the circuit.
+#[test]
+fn an_enabled_controller_is_named() {
+    let mut p = from_schematic();
+    emc(&mut p).settle_periods = 1;
+    let Study::Circuit {
+        schematic,
+        analysis,
+        ..
+    } = &mut p.study
+    else {
+        unreachable!()
+    };
+    // Nothing else is missing.
+    for s in &mut schematic.symbols {
+        if ["C3", "C4"].contains(&s.name.as_str()) {
+            set_parasitic_parameter(s, "esl", 1e-9).unwrap();
+        }
+    }
+    let radiated = analysis.emc.as_mut().unwrap().radiated.as_mut().unwrap();
+    radiated.sources.truncate(1);
+    let mut c = new_controller(schematic, ControllerTemplate::Pi);
+    c.enabled = true;
+    analysis.controller = Some(c);
+    let a = run(&p).unwrap();
+    assert_eq!(a.circuit_notes, [EmissionNote::ControllerIgnored]);
 }
 
 /// On a test site the cable is 0.8 m above the floor and goes down to it at the far end: a way of 1.2 m
