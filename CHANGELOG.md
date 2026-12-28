@@ -4,6 +4,25 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [8.0.0] - 2026-12-28
+
+### Added
+
+- EMC analysis of circuits that repeat with 10 Hz to 20 kHz, such as sine PWM and mains rectifiers:
+  `EmissionAnalysis::receiver` holds the readings of a calculated receiver, `EmissionAnalysis::reading`
+  the levels of one detector. Limits are compared with their own detector (jouleon/jouleon#448).
+- `insert_network` takes sine sources (jouleon/jouleon#448).
+- Module `mains`: harmonics, power and power factor of one to three phases of a run, next to the limits
+  of IEC 61000-3-2 and IEC 61000-3-12 (jouleon/jouleon#449, #419, #420).
+- `CircuitRun::signal`: a computed signal of a run.
+
+### Changed
+
+- **Breaking:** `EmissionNote::NeighbourLines` is gone, because the receiver now takes the neighbouring
+  lines into account. `EmissionAnalysis` has a new field. Both types are now `#[non_exhaustive]`.
+- The project file format stays 17.
+- Pin jouleon-core 3.10.0, jouleon-library 3.7.0 and jouleon-fem2d 3.1.0.
+
 ## [7.0.0] - 2026-12-28
 
 ### Added

@@ -72,6 +72,7 @@ mod evaluate;
 mod inductor;
 mod isolated;
 mod magnetics;
+pub mod mains;
 mod mission;
 mod optimizer;
 pub mod parallel;
