@@ -23,6 +23,11 @@ Owner role: `library-io` · Full instructions: [docs/agents/implementation/libra
   artificial network) and calls `jouleon_core::emc`; parasitics never reach a loss calculation.
   What a result lacks is an `EmissionNote`; no text may say that a limit is met. Check against
   ngspice: `tests/v16.rs`.
+- Low repetition frequencies (sine PWM, AC mains, jouleon/jouleon#448): below 20 kHz
+  `EmissionAnalysis::receiver` holds the readings of a calculated CISPR 16 receiver; compare a limit
+  with `EmissionAnalysis::reading`, never with `disturbance`. `tests/receiver.rs`.
+- Mains current (`src/mains.rs`, jouleon/jouleon#449): harmonics, power factor and the limits of
+  IEC 61000-3-2/-3-12 for signals of a run. No text may say that a limit is met. `tests/mains.rs`.
 - EMC filters (`src/emc/filter.rs`, `assistant.rs`, `trade_off.rs`, `src/passive_loss.rs`,
   jouleon/jouleon#442 to #446): `tests/v17.rs`. The circuit of the EMC analysis contains losses that
   the loss calculation adds outside (`PassiveLoss::in_circuit`); count them once.

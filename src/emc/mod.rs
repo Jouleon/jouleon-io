@@ -20,8 +20,8 @@ mod tradeoff;
 use jouleon_core::circuit::detailed::{GateDrive, WindowIgbt};
 use jouleon_core::circuit::{Circuit, Control, Element, ElementKind, Progress, Waveform};
 use jouleon_core::emc::{
-    conducted_emission_with, Disturbance, EdgeModel, EmissionDetail, EmissionExtras,
-    EmissionOptions, Margin, MeasuringPorts, RealEdges, StrayInductance,
+    conducted_emission_with, DetectorKind, Disturbance, EdgeModel, EmissionDetail, EmissionExtras,
+    EmissionOptions, Margin, MeasuringPorts, RealEdges, ReceiverSpectrum, StrayInductance, F_0_MIN,
 };
 use jouleon_core::losses::periodic_current_spectrum;
 use jouleon_library::{find_emission_limit, DetailedIgbt, DetailedMosfet, EmissionLimit};
@@ -49,9 +49,6 @@ use crate::schematic::{lisn_line, write_spice, Schematic, Symbol, SymbolData, Sy
 /// Number of spectral lines with the smallest margins in a [`LimitResult`].
 pub const WORST_LINES: usize = 10;
 
-/// Fundamental frequency in Hz below which [`EmissionNote::NeighbourLines`] is given.
-const F_NEIGHBOUR: f64 = 20e3;
-
 /// Relative deviation of the network of a choke from its permeability curve above which
 /// [`EmissionNote::PermeabilityFit`] is given (choice: 1 dB).
 const FIT_ERROR: f64 = 0.1;
@@ -61,6 +58,11 @@ const SETTLED: f64 = 0.5;
 
 /// Relative tolerance of the integration with real edges.
 const REAL_REL_TOL: f64 = 1e-4;
+
+/// The same for a period of many switching cycles, e.g. sine PWM. Against 1e-4 the levels of a half
+/// bridge of 20 kHz over 1 ms change by 0.005 dB (median) and 0.3 dB (worst, at a dip) and the run takes
+/// 0.4 times as long; a period of 20 ms still takes minutes.
+const REAL_REL_TOL_LONG: f64 = 1e-3;
 
 /// Change of the junction temperatures in K at which their search ends.
 const T_J_TOL: f64 = 0.5;
@@ -214,6 +216,15 @@ pub enum Detector {
     Average,
 }
 
+impl From<Detector> for DetectorKind {
+    fn from(d: Detector) -> Self {
+        match d {
+            Detector::QuasiPeak => Self::QuasiPeak,
+            Detector::Average => Self::Average,
+        }
+    }
+}
+
 /// Comparison with one limit line.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LimitResult {
@@ -223,7 +234,7 @@ pub struct LimitResult {
     pub name: String,
     /// Detector of the line.
     pub detector: Detector,
-    /// The spectral lines with the smallest margins, at most [`WORST_LINES`], ascending. Empty if
+    /// The spectral lines, or tuned frequencies of the receiver, with the smallest margins, at most [`WORST_LINES`], ascending. Empty if
     /// the limit covers no line of the spectrum.
     pub worst: Vec<Margin>,
 }
@@ -231,6 +242,7 @@ pub struct LimitResult {
 /// What to know about a result: what is missing in it and where it is weak.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum EmissionNote {
     /// Ideal switches: no edge duration, no ringing, no ESL. From some MHz on the levels can be far
     /// too high or far too low.
@@ -313,12 +325,6 @@ pub enum EmissionNote {
     IdealDiodes {
         /// Names of the parts.
         parts: Vec<String>,
-    },
-    /// Neighbouring spectral lines are close to the bandwidth of a receiver (9 kHz): its reading
-    /// may be about 1 dB higher for lines of equal level, more next to a stronger line.
-    NeighbourLines {
-        /// Fundamental frequency in Hz.
-        f_0: f64,
     },
     /// This limit is measured with another artificial network than the one in the schematic.
     OtherNetwork {
@@ -420,11 +426,6 @@ impl std::fmt::Display for EmissionNote {
                 "{}: a drawn diode has no capacitance and no reverse recovery",
                 parts.join(", ")
             ),
-            Self::NeighbourLines { f_0 } => write!(
-                f,
-                "the spectral lines are only {f_0:.0} Hz apart, close to the receiver bandwidth of \
-                 9 kHz: a receiver may read about 1 dB more, next to a stronger line even more"
-            ),
             Self::OtherNetwork { limit, l } => write!(
                 f,
                 "{limit} is for an artificial network of {:.0} µH; the schematic has another one",
@@ -445,9 +446,16 @@ impl std::fmt::Display for EmissionNote {
 
 /// Result of [`analyse_emission`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct EmissionAnalysis {
-    /// Spectra of the disturbance voltage: line 1, line 2, common mode, differential mode.
+    /// Spectra of the disturbance voltage: line 1, line 2, common mode, differential mode. Below 9 kHz
+    /// repetition frequency ([`F_0_MIN`]) these are the peak readings of [`Self::receiver`].
     pub disturbance: Disturbance,
+    /// Readings of a CISPR 16 receiver with the peak, quasi-peak and average detector, if the lines are
+    /// so close that the detectors differ (repetition frequency below 20 kHz, e.g. sine PWM or a
+    /// converter at the AC mains). `None`: every detector reads [`Self::disturbance`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receiver: Option<ReceiverSpectrum>,
     /// Limits that were compared, with both detectors in one record.
     pub limits: Vec<EmissionLimit>,
     /// Smallest margins, one entry per limit line.
@@ -472,6 +480,14 @@ pub struct EmissionAnalysis {
 }
 
 impl EmissionAnalysis {
+    /// What a receiver with this detector reads: the levels that a limit for it is compared with.
+    pub fn reading(&self, detector: Detector) -> Disturbance {
+        match &self.receiver {
+            Some(r) => r.disturbance(detector.into()),
+            None => self.disturbance.clone(),
+        }
+    }
+
     /// The smallest margin of all limits in dB; `None` if no limit covers a line of the spectrum.
     pub fn smallest_margin(&self) -> Option<f64> {
         let worst = |m: &LimitResult| m.worst.first().map(|w| w.margin);
@@ -765,24 +781,6 @@ pub fn emission_netlist(schematic: &Schematic) -> Result<String, CircuitRunError
     write_spice(&c, &schematic.title, None).map_err(CircuitRunError::Schematic)
 }
 
-/// Frequency in Hz with which all gates and sources of `c` repeat, for the EMC analysis.
-fn fundamental(c: &Circuit) -> Result<f64, CircuitRunError> {
-    if let Some(e) = c
-        .elements
-        .iter()
-        .find(|e| e.gate().is_some_and(|g| g.sine.is_some()))
-    {
-        return Err(CircuitRunError::Solver(jouleon_core::Error::Unsupported(
-            format!(
-                "{}: the EMC analysis of a gate with sine PWM; its spectrum needs a model of the \
-                 measuring receiver",
-                e.name
-            ),
-        )));
-    }
-    common_frequency(c)
-}
-
 /// Frequency in Hz with which all gates and sources of `c` repeat: their greatest common divisor.
 pub(crate) fn common_frequency(c: &Circuit) -> Result<f64, CircuitRunError> {
     let mut all: Vec<f64> = Vec::new();
@@ -885,7 +883,6 @@ fn choke_notes(
 fn notes(
     schematic: &Schematic,
     edges: Option<&EmissionEdges>,
-    f_0: f64,
 ) -> Result<Vec<EmissionNote>, CircuitRunError> {
     let mut out = Vec::new();
     if edges.is_none() {
@@ -955,9 +952,6 @@ fn notes(
             }
         }
     }
-    if f_0 < F_NEIGHBOUR {
-        out.push(EmissionNote::NeighbourLines { f_0 });
-    }
     Ok(out)
 }
 
@@ -965,13 +959,16 @@ fn notes(
 /// with their limits. `observer` gets the progress and may stop the calculation.
 ///
 /// The circuit is the drawn one with the parasitics ([`emission_circuit`]); library parts of a
-/// project keep the drawn on-state values. The period follows from the gates and sources.
+/// project keep the drawn on-state values. The period follows from the gates and sources: with sine PWM
+/// or at the AC mains it is a period of the output or the mains, or several ones, and a calculated
+/// receiver reads the levels ([`EmissionAnalysis::receiver`]). With real edges such a run takes minutes.
 /// With [`EmissionEdges::r_th`] the calculation repeats until the junction temperatures fit the
 /// losses.
 ///
 /// Errors: those of [`emission_circuit`]; [`CircuitRunError::Settings`] for invalid settings, an
 /// unknown limit, or a circuit without a period; [`CircuitRunError::Solver`] with the errors of
-/// [`jouleon_core::emc::conducted_emission`], e.g. a spectrum that needs a receiver model.
+/// [`jouleon_core::emc::conducted_emission`], e.g. for a circuit that repeats less than 10 times per
+/// second.
 pub fn analyse_emission(
     schematic: &Schematic,
     emc: &EmcSettings,
@@ -981,8 +978,8 @@ pub fn analyse_emission(
     emc.validate().map_err(settings)?;
     let limits = emc.all_limits().map_err(settings)?;
     let e = emission_circuit(schematic)?;
-    let f_0 = fundamental(&e.circuit)?;
-    let mut notes = notes(schematic, emc.edges.as_ref(), f_0)?;
+    let f_0 = common_frequency(&e.circuit)?;
+    let mut notes = notes(schematic, emc.edges.as_ref())?;
     let an = network(schematic)?.1;
     if let SymbolData::Lisn(an) = &an.data {
         notes.extend(limits.iter().filter_map(|x| {
@@ -1029,6 +1026,8 @@ pub fn analyse_emission(
         let s = periodic_current_spectrum(&run.times, &i.i, 1).ok()?;
         Some(SupplyPower { v, p: v * s.i_dc })
     });
+    let switching = e.circuit.elements.iter().filter_map(Element::gate);
+    let switching = switching.map(|g| g.f_sw);
     let currents = PeriodCurrents {
         currents: detail
             .currents
@@ -1036,7 +1035,7 @@ pub fn analyse_emission(
             .map(|c| (c.element, c.i))
             .collect(),
         t: run.times,
-        f_sw: f_0,
+        f_sw: switching.fold(f_0, f64::max),
     };
     let mut passives = passive_losses(schematic, context.passives, context.t_ambient, &currents)?;
     add_parasitic_losses(schematic, context.passives, &mut passives);
@@ -1055,18 +1054,20 @@ pub fn analyse_emission(
             change: run.repeat_change,
         });
     }
-    let margins = compare(&run.disturbance, &limits)?;
-    Ok(EmissionAnalysis {
+    let mut out = EmissionAnalysis {
         disturbance: run.disturbance,
+        receiver: detail.receiver,
         limits,
-        margins,
+        margins: Vec::new(),
         notes,
         repeat_change: run.repeat_change,
         steps: run.steps,
         devices,
         passives,
         supply,
-    })
+    };
+    out.margins = compare(&out)?;
+    Ok(out)
 }
 
 /// Adds to [`PassiveLoss::in_circuit`] what only the circuit of the EMC analysis contains: the core
@@ -1153,7 +1154,11 @@ fn with_real_edges(
             devices: devices.clone(),
             t_dead: x.t_dead,
             stray: e.stray.clone(),
-            rel_tol: REAL_REL_TOL,
+            rel_tol: if opts.period * F_0_MIN > 1.0 {
+                REAL_REL_TOL_LONG
+            } else {
+                REAL_REL_TOL
+            },
         }));
         let d = conducted_emission_with(&e.circuit, e.ports, &opts, extras, observer)
             .map_err(solver)?;
@@ -1230,16 +1235,17 @@ fn window_igbts(c: &Circuit, x: &EmissionEdges) -> Result<Vec<WindowIgbt>, Circu
         .collect()
 }
 
-/// The smallest margins of `d` to every line of `limits`.
-fn compare(d: &Disturbance, limits: &[EmissionLimit]) -> Result<Vec<LimitResult>, CircuitRunError> {
+/// The smallest margins of the readings of `r` to every line of its limits.
+fn compare(r: &EmissionAnalysis) -> Result<Vec<LimitResult>, CircuitRunError> {
     let mut margins = Vec::new();
-    for l in limits {
-        for (detector, line) in [
-            (Detector::QuasiPeak, &l.quasi_peak),
-            (Detector::Average, &l.average),
+    let readings = [Detector::QuasiPeak, Detector::Average].map(|d| r.reading(d));
+    for l in &r.limits {
+        for (detector, line, reading) in [
+            (Detector::QuasiPeak, &l.quasi_peak, &readings[0]),
+            (Detector::Average, &l.average, &readings[1]),
         ] {
             let Some(line) = line else { continue };
-            let mut worst = d.margins(line).map_err(CircuitRunError::Solver)?;
+            let mut worst = reading.margins(line).map_err(CircuitRunError::Solver)?;
             worst.truncate(WORST_LINES);
             margins.push(LimitResult {
                 limit: l.id.clone(),
@@ -1346,14 +1352,14 @@ mod tests {
             (&[100e3, 150e3], 50e3),
             (&[1.0 / 3e-6, 1.0 / 9e-6], 1.0 / 9e-6),
         ] {
-            let got = fundamental(&gates(f)).unwrap();
+            let got = common_frequency(&gates(f)).unwrap();
             assert!((got / want - 1.0).abs() < 1e-9, "{f:?}: {got}");
         }
-        assert!(fundamental(&gates(&[])).is_err());
+        assert!(common_frequency(&gates(&[])).is_err());
         let mut c = gates(&[100e3]);
         let a = c.node("a").unwrap();
         c.voltage_source("V", a, NodeId::GROUND, Waveform::Dc { value: 1.0 });
-        assert!((fundamental(&c).unwrap() - 100e3).abs() < 1e-6);
+        assert!((common_frequency(&c).unwrap() - 100e3).abs() < 1e-6);
         c.current_source(
             "I",
             a,
@@ -1364,6 +1370,6 @@ mod tests {
                 t0: 0.0,
             },
         );
-        assert!(fundamental(&c).is_err());
+        assert!(common_frequency(&c).is_err());
     }
 }

@@ -10,6 +10,7 @@
 use std::cell::RefCell;
 
 use jouleon_core::circuit::electro_thermal::SimulationOutput;
+use jouleon_core::circuit::signal_expr::{evaluate, SignalRef};
 use jouleon_core::circuit::{
     periodic_steady_state_observed, Circuit, Control, PeriodicMode, PeriodicOptions, Progress,
     SwitchingOptions, SwitchingResult,
@@ -381,6 +382,28 @@ impl CircuitRun {
             residual: extra.residual,
             controller: extra.controller,
         })
+    }
+
+    /// The signal of the expression `expr` at the times of the waveforms, and its unit. Names are
+    /// `V(<node>)` for the voltage of a node against ground and `I(<element>)` for the current of an
+    /// element from its first to its second node, e.g. `V(a) - V(b)`
+    /// ([`jouleon_core::circuit::signal_expr`]).
+    ///
+    /// Errors: [`jouleon_core::Error::InvalidParameter`] for a wrong expression or an unknown name.
+    pub fn signal(&self, expr: &str) -> jouleon_core::Result<(Vec<f64>, String)> {
+        let c = &self.netlist.circuit;
+        let nodes = c.nodes.iter().map(|n| (format!("V({n})"), "V"));
+        let elements = c.elements.iter().map(|e| (format!("I({})", e.name), "A"));
+        let names: Vec<(String, &str)> = nodes.chain(elements).collect();
+        let w = &self.waveforms;
+        let samples = w.node_voltages.iter().chain(&w.element_currents);
+        let signals: Vec<SignalRef> = names
+            .iter()
+            .zip(samples)
+            .map(|((name, unit), y)| SignalRef { name, unit, y })
+            .collect();
+        let e = evaluate(expr, &w.times, &signals)?;
+        Ok((e.y, e.unit.symbol()))
     }
 }
 

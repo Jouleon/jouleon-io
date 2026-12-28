@@ -16,8 +16,9 @@ use serde::{Deserialize, Serialize};
 
 use super::chain::{draw_filter, Link, NewPart};
 use super::{
-    analyse_emission, analyse_filter, context_of, network, settings, EmcSettings, EmissionAnalysis,
-    EmissionContext, FilterAnalysis, FilterSettings, SupplyPower, STABILITY_RESERVE,
+    analyse_emission, analyse_filter, context_of, network, settings, Detector, EmcSettings,
+    EmissionAnalysis, EmissionContext, FilterAnalysis, FilterSettings, SupplyPower,
+    STABILITY_RESERVE,
 };
 use crate::circuit::CircuitRunError;
 use crate::schematic::{ChokeData, Parasitics, Schematic, SymbolData};
@@ -263,17 +264,18 @@ impl FilterProposal {
 /// Needed attenuation of `r` for all its limits.
 fn needed(r: &EmissionAnalysis, reserve: f64) -> Result<NeededAttenuation, CircuitRunError> {
     let mut out = NeededAttenuation::default();
-    let lines = r
-        .limits
-        .iter()
-        .flat_map(|l| [&l.quasi_peak, &l.average])
-        .flatten();
-    for line in lines {
+    let readings = [Detector::QuasiPeak, Detector::Average].map(|d| r.reading(d));
+    let lines = r.limits.iter().flat_map(|l| {
+        let [quasi_peak, average] = &readings;
+        [(&l.quasi_peak, quasi_peak), (&l.average, average)]
+    });
+    for (line, reading) in lines {
+        let Some(line) = line else { continue };
         for (trace, all) in [
             (Trace::Common, &mut out.common_mode),
             (Trace::Differential, &mut out.differential_mode),
         ] {
-            let new = required_attenuation(&r.disturbance, trace, line, reserve)
+            let new = required_attenuation(reading, trace, line, reserve)
                 .map_err(CircuitRunError::Solver)?;
             merge(all, &new, f64::max);
         }
