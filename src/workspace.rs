@@ -476,21 +476,45 @@ pub fn format_values<const N: usize>(
         }
     }
     let texts = values.map(|v| v.map(|v| v.to_string().chars().collect::<Vec<char>>()));
-    let mut given = texts.iter().flatten();
-    let first = given.next().map(Vec::as_slice).unwrap_or_default();
-    let same = given
-        .map(|t| t.iter().zip(first).take_while(|(a, b)| a == b).count())
-        .min()
-        .unwrap_or(0);
-    let start = same.saturating_sub(20);
-    texts.map(|t| {
-        t.map(|t| {
-            let part: String = t.iter().skip(start).take(77).collect();
-            let before = if start > 0 { "…" } else { "" };
-            let after = if t.len() > start + 77 { "…" } else { "" };
-            format!("{before}{part}{after}")
+    // A window onto the texts, from a little before a place where two of them differ.
+    let window = |same: usize| {
+        let start = same.saturating_sub(20);
+        texts.each_ref().map(|t| {
+            t.as_ref().map(|t| {
+                let part: String = t.iter().skip(start).take(77).collect();
+                let before = if start > 0 { "…" } else { "" };
+                let after = if t.len() > start + 77 { "…" } else { "" };
+                format!("{before}{part}{after}")
+            })
         })
-    })
+    };
+    let mut places: Vec<usize> = Vec::new();
+    for i in 0..N {
+        for k in 0..i {
+            if let (Some(a), Some(b)) = (&texts[i], &texts[k]) {
+                if a != b {
+                    places.push(a.iter().zip(b).take_while(|(a, b)| a == b).count());
+                }
+            }
+        }
+    }
+    places.sort_unstable();
+    // Three texts can differ in two places that no window shows together. Then the last pair
+    // counts: in a conflict both sides, which one has to choose from.
+    let last = match N {
+        0 | 1 => None,
+        _ => match (&texts[N - 1], &texts[N - 2]) {
+            (Some(a), Some(b)) if a != b => {
+                Some(a.iter().zip(b).take_while(|(a, b)| a == b).count())
+            }
+            _ => None,
+        },
+    };
+    places
+        .iter()
+        .map(|&p| window(p))
+        .find(|w| clear(w))
+        .unwrap_or_else(|| window(last.or(places.first().copied()).unwrap_or(0)))
 }
 
 /// `x` in `unit` with an SI prefix (p … G) and at most 4 significant digits: `200 kHz`,
@@ -712,6 +736,17 @@ mod tests {
         let [a, b] = show("samples", list(2.0), list(3.0));
         assert!(a.starts_with('…') && a.ends_with("1.25,2.0]"), "{a}");
         assert!(b.starts_with('…') && b.ends_with("1.25,3.0]"), "{b}");
+        // A conflict in two places far apart: both sides are told apart, not one from the base.
+        let list = |first: f64, last: f64| {
+            let mut v = vec![1.25; 120];
+            (v[0], v[119]) = (first, last);
+            json!(v)
+        };
+        let (base, ours, theirs) = (list(1.0, 1.0), list(2.0, 2.0), list(2.0, 3.0));
+        let [_, ours, theirs] =
+            format_values(&at("samples"), [Some(&base), Some(&ours), Some(&theirs)]);
+        assert!(ours.unwrap().ends_with("1.25,2.0]"));
+        assert!(theirs.unwrap().ends_with("1.25,3.0]"));
         // One side without a value.
         let v = json!(1e3);
         assert_eq!(
