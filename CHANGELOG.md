@@ -4,6 +4,14 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [10.0.1] - 2026-12-28
+
+### Fixed
+
+- SPICE import: the Greek letter mu (`10μF`, U+03BC) is micro like the micro sign, no longer a factor of 1 (#21).
+- Readable diff and conflicts: volumes are shown in m³ (#22), and two values that differ also look different,
+  with as many digits as that takes (#23).
+
 ## [10.0.0] - 2026-12-28
 
 ### Added
