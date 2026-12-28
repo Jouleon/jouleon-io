@@ -342,8 +342,8 @@ pub fn diff_files(
                 _ => None,
             };
             let (old, new) = lines.unwrap_or_else(|| {
-                let f = |v: &Option<Value>| v.as_ref().map(|v| format_value(&c.path, v));
-                (f(&c.old), f(&c.new))
+                let [old, new] = format_values(&c.path, [c.old.as_ref(), c.new.as_ref()]);
+                (old, new)
             });
             FileChange {
                 path: c.path.to_string(),
@@ -396,8 +396,8 @@ fn changed_lines(old: &Value, new: &Value) -> Option<(Option<String>, Option<Str
 /// for a key without a fixed unit or a dimensionless one.
 pub fn unit_of_key(key: &str) -> Option<&'static str> {
     Some(match key {
-        "v_in" | "v_out" | "v_ds_max" | "v_ces_max" | "v_ref" | "v_dc" | "v_clamp" | "v_e"
-        | "v_f0" | "v_ce0" | "v0" | "v_0_ref" | "v" | "amplitude" => "V",
+        "v_in" | "v_out" | "v_ds_max" | "v_ces_max" | "v_ref" | "v_dc" | "v_clamp" | "v_f0"
+        | "v_ce0" | "v0" | "v_0_ref" | "v" | "amplitude" => "V",
         "i_out" | "i_ripple" | "i_ref" | "i_c_nom" | "i_peak" | "i_l_avg" | "i0" | "i" => "A",
         "f_sw" | "f" | "f_m" | "f_min" | "f_max" | "f_out" => "Hz",
         "r_ds_on_25" | "r_on" | "r_off" | "r_dc_20" | "r_g_on" | "r_g_off" | "r_ref" | "r"
@@ -418,6 +418,7 @@ pub fn unit_of_key(key: &str) -> Option<&'static str> {
             "m"
         }
         "a_e" | "area" => "m²",
+        "v_e" => "m³",
         "rho_20" => "Ω·m",
         "p_out" | "p" => "W",
         _ => return None,
@@ -445,13 +446,65 @@ pub fn format_value(path: &JsonPath, v: &Value) -> String {
     }
 }
 
+/// Values of one field to show side by side (old and new, or both sides of a conflict): as
+/// [`format_value`], but values that differ also look different. Numbers get as many significant
+/// digits as that takes (`200 kHz → 200.01 kHz`), long objects and arrays are shown from the
+/// first place where they differ.
+pub fn format_values<const N: usize>(
+    path: &JsonPath,
+    values: [Option<&Value>; N],
+) -> [Option<String>; N] {
+    let clear = |shown: &[Option<String>; N]| {
+        (0..N).all(|i| (0..i).all(|k| values[i] == values[k] || shown[i] != shown[k]))
+    };
+    let mut shown = values.map(|v| v.map(|v| format_value(path, v)));
+    if clear(&shown) {
+        return shown;
+    }
+    if let Some(unit) = path.leaf_key().and_then(unit_of_key) {
+        // 17 significant digits tell any two doubles apart.
+        for digits in 5..=17 {
+            shown = values.map(|v| {
+                v.map(|v| match v.as_f64() {
+                    Some(x) => format_digits(x, unit, digits),
+                    None => format_value(path, v),
+                })
+            });
+            if clear(&shown) {
+                return shown;
+            }
+        }
+    }
+    let texts = values.map(|v| v.map(|v| v.to_string().chars().collect::<Vec<char>>()));
+    let mut given = texts.iter().flatten();
+    let first = given.next().map(Vec::as_slice).unwrap_or_default();
+    let same = given
+        .map(|t| t.iter().zip(first).take_while(|(a, b)| a == b).count())
+        .min()
+        .unwrap_or(0);
+    let start = same.saturating_sub(20);
+    texts.map(|t| {
+        t.map(|t| {
+            let part: String = t.iter().skip(start).take(77).collect();
+            let before = if start > 0 { "…" } else { "" };
+            let after = if t.len() > start + 77 { "…" } else { "" };
+            format!("{before}{part}{after}")
+        })
+    })
+}
+
 /// `x` in `unit` with an SI prefix (p … G) and at most 4 significant digits: `200 kHz`,
-/// `3 mΩ`, `48 V`. Units that take no prefix (°C, K/W, J/K, m², Ω·m) are written plain.
+/// `3 mΩ`, `48 V`. Units that take no prefix (°C, K/W, J/K, m², m³, Ω·m) are written plain.
 pub fn format_quantity(x: f64, unit: &str) -> String {
+    format_digits(x, unit, 4)
+}
+
+/// [`format_quantity`] with at most `significant` significant digits (4 … 17).
+fn format_digits(x: f64, unit: &str, significant: usize) -> String {
     if !x.is_finite() {
         return format!("{x} {unit}");
     }
-    let plain = matches!(unit, "°C" | "K/W" | "J/K" | "m²" | "Ω·m");
+    let plain = matches!(unit, "°C" | "K/W" | "J/K" | "m²" | "m³" | "Ω·m");
     const PREFIXES: [(f64, &str); 8] = [
         (1e9, "G"),
         (1e6, "M"),
@@ -473,7 +526,7 @@ pub fn format_quantity(x: f64, unit: &str) -> String {
             .unwrap_or((1e-12, "p"))
     };
     let y = x / scale;
-    // 4 significant digits, trailing zeros removed.
+    // `significant` digits, trailing zeros removed.
     let digits = if y.abs() >= 1000.0 {
         0
     } else if y.abs() >= 100.0 {
@@ -485,7 +538,7 @@ pub fn format_quantity(x: f64, unit: &str) -> String {
     } else {
         // Only a unit without prefix (0.0004 K/W) or a value below 1 p gets here.
         (3 - y.abs().log10().floor() as i32).clamp(3, 12) as usize
-    };
+    } + significant.saturating_sub(4);
     let mut s = format!("{y:.digits$}");
     if s.contains('.') {
         s = s.trim_end_matches('0').trim_end_matches('.').to_string();
@@ -514,12 +567,13 @@ pub struct FileConflict {
 
 impl FileConflict {
     fn from_conflict(c: &Conflict) -> Self {
-        let f = |v: &Option<Value>| v.as_ref().map(|v| format_value(&c.path, v));
+        let values = [c.base.as_ref(), c.ours.as_ref(), c.theirs.as_ref()];
+        let [base, ours, theirs] = format_values(&c.path, values);
         FileConflict {
             path: c.path.to_string(),
-            base: f(&c.base),
-            ours: f(&c.ours),
-            theirs: f(&c.theirs),
+            base,
+            ours,
+            theirs,
         }
     }
 }
@@ -622,10 +676,48 @@ mod tests {
             (-12.0, "V", "-12 V"),
             (999.99, "V", "1 kV"),
             (1.5e-13, "F", "0.15 pF"),
+            (6.142e-6, "m³", "0.000006142 m³"),
         ];
         for (x, u, want) in cases {
             assert_eq!(format_quantity(x, u), want, "{x} {u}");
         }
+    }
+
+    #[test]
+    fn different_values_look_different() {
+        use jouleon_library::merge::PathSegment;
+        use serde_json::json;
+        let at = |key: &str| JsonPath(vec![PathSegment::Key(key.into())]);
+        let show = |key: &str, a: Value, b: Value| {
+            format_values(&at(key), [Some(&a), Some(&b)]).map(Option::unwrap)
+        };
+        let f = |a: f64, b: f64| show("f_sw", json!(a), json!(b));
+        assert_eq!(f(200e3, 250e3), ["200 kHz", "250 kHz"]);
+        assert_eq!(f(200e3, 200_010.0), ["200 kHz", "200.01 kHz"]);
+        assert_eq!(f(100e3, 99_999.0), ["100 kHz", "99.999 kHz"]);
+        assert_eq!(f(2e5, 2e5), ["200 kHz", "200 kHz"]);
+        // Neighbouring doubles, over the whole range of the prefixes.
+        for x in [1.5e-13_f64, 4.7e-6, 0.1, 48.0, 999.99, 200e3, 3e12] {
+            let [a, b] = f(x, f64::from_bits(x.to_bits() + 1));
+            assert_ne!(a, b, "{x}");
+        }
+        // Without a unit all digits are there anyway.
+        assert_eq!(show("n", json!(1.00001), json!(1.0)), ["1.00001", "1.0"]);
+        // Long lists: the place of the difference, not twice the same beginning.
+        let list = |last: f64| {
+            let mut v = vec![1.25; 60];
+            v.push(last);
+            json!(v)
+        };
+        let [a, b] = show("samples", list(2.0), list(3.0));
+        assert!(a.starts_with('…') && a.ends_with("1.25,2.0]"), "{a}");
+        assert!(b.starts_with('…') && b.ends_with("1.25,3.0]"), "{b}");
+        // One side without a value.
+        let v = json!(1e3);
+        assert_eq!(
+            format_values(&at("f_sw"), [Some(&v), None]),
+            [Some("1 kHz".to_string()), None]
+        );
     }
 
     #[test]
