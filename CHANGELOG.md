@@ -4,6 +4,12 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [10.0.2] - 2026-12-28
+
+### Changed
+
+- Pin jouleon-fem2d 3.1.3.
+
 ## [10.0.1] - 2026-12-28
 
 ### Fixed
