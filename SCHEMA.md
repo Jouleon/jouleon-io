@@ -1,6 +1,6 @@
 # `.jouleon` project file schema
 
-The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, version 12 the v2.10.0 transformer and lifetime keys, version 13 the multi-parameter sweep, version 14 the controller script of an own circuit, version 15 the inductor of every topology with a filter inductor and the ESR of the output capacitor, version 16 the EMC analysis, and version 17 the common-mode choke, the losses of passive parts and the EMC filter, below), every field with units and the compatibility promise:
+The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, version 12 the v2.10.0 transformer and lifetime keys, version 13 the multi-parameter sweep, version 14 the controller script of an own circuit, version 15 the inductor of every topology with a filter inductor and the ESR of the output capacitor, version 16 the EMC analysis, version 17 the common-mode choke, the losses of passive parts and the EMC filter, and version 18 the estimate of the radiated emission, below), every field with units and the compatibility promise:
 [`docs/project-format.md`](https://github.com/jouleon/jouleon/blob/main/docs/project-format.md). This file is the development
 history of each version.
 
@@ -23,7 +23,37 @@ Rules for every version:
   `jouleon-library`; since version 7 a project may embed further component records (with
   their provenance) in `components`.
 
-## Version 17 (current)
+## Version 18 (current)
+
+Version 18 is version 17 plus the inputs of the estimate of the radiated emission
+([`src/emc/radiated.rs`](src/emc/radiated.rs)), optional. A file of version 1 to 17 that has them is
+`IoError::Invalid` ("… added in version 18; set format_version to 18 to keep it"). Migration of a
+version-17 file: nothing but the version.
+
+```jsonc
+"analysis": {
+  "emc": {
+    …,
+    "radiated": {
+      "sources": [                      // cables and loops, each calculated for itself
+        { "name": "DC input", "type": "cable", "length": 1.5,         // m
+          "height": 0.05,               // optional: m above the floor or the plane
+          "route": "horizontal",        // optional: "horizontal" | "down"; absent: both are calculated
+          "far_end": "low",             // optional: "low" | "open" | "matched"; absent: all
+          "current": {                  // optional: total common-mode current (RMS)
+            "detector": "peak",         // "peak" (default) | "quasi_peak" | "average"
+            "f": [30e6, 100e6], "level": [30, 20] } },                // Hz, dBµA
+        { "name": "Bus bar", "type": "loop", "area": 1e-3 } ],        // m²; optional "height" in m
+      "setups": [ { "distance": 1, "site": "bench" },                 // m; default: these three
+                  { "distance": 3, "site": "test_site" }, { "distance": 10, "site": "test_site" } ],
+      "limits": ["un-r10-component-1m"],                              // ids of jouleon-library
+      "own_limits": [ { "id": "own-x", "name": "x", "setup": { … },   // corners in Hz and dBµV/m
+                        "quasi_peak": { "points": [ { "f": 30e6, "level": 40 }, … ] } } ] }
+  }
+}
+```
+
+## Version 17
 
 Version 17 is version 16 plus the inputs of the EMC filter design, all optional. A file of version 1 to
 16 that has one of them is `IoError::Invalid` ("… added in version 17; set format_version to 17 to keep

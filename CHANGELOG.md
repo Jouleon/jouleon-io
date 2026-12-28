@@ -4,6 +4,22 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [9.0.0] - 2026-12-28
+
+### Added
+
+- Estimate of the radiated emission from 30 MHz to 300 MHz at 1 m, 3 m and 10 m, module `emc`:
+  `analyse_radiated` gives the current that a cable or a loop may carry up to a limit and, for a given current,
+  the field strength against the limits of that distance (jouleon/jouleon#453). No schematic is needed.
+- `read_current` reads the current of a cable from a CSV file in dBµA or dBmA, or from the voltage of a
+  current probe with its transfer impedance. `radiated_limit_from_csv` reads own limits in dBµV/m.
+
+### Changed
+
+- **Breaking:** `EmcSettings` has the new field `radiated`.
+- Project file format 18: `study.analysis.emc.radiated`. Older files open unchanged.
+- Pin jouleon-core 3.11.0, jouleon-library 3.8.0 and jouleon-fem2d 3.1.1.
+
 ## [8.0.0] - 2026-12-28
 
 ### Added
