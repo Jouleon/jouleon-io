@@ -117,8 +117,8 @@ impl CircuitChannel {
 /// The `load_profile` section of a project file (since format version 8): simulation mode 4.
 ///
 /// Column `c` of row `i` is `values[i][c]`, the value of parameter `channels[c]` in its SI unit
-/// ([`ProjectParameter::unit`]) at time `time[i]` in s; the columns of `circuit_channels` follow. Parameters that are not channels keep
-/// the project's value. A channel `ambient_temperature` makes the ambient temperature follow
+/// ([`ProjectParameter::unit`]) at time `time[i]` in s; the columns of `circuit_channels` follow.
+/// Parameters that are not channels keep the project's value. A channel `ambient_temperature` makes the ambient temperature follow
 /// the profile; otherwise it is the project's `thermal.t_ambient`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProjectLoadProfile {
@@ -172,6 +172,11 @@ impl ProjectLoadProfile {
             }
         }
         for (k, c) in self.circuit_channels.iter().enumerate() {
+            if c.symbol.trim().is_empty() {
+                return bad(format!(
+                    "circuit_channels[{k}]: the name of the symbol is blank"
+                ));
+            }
             if self.circuit_channels[..k].contains(c) {
                 return bad(format!(
                     "circuit_channels[{k}]: parameter {c} is listed twice"
@@ -848,8 +853,9 @@ fn circuit_mission(
             "an own circuit has no parameter {p}: use the parameters of its symbols"
         )));
     }
-    for c in &spec.circuit_channels {
-        c.unit(project)?;
+    for (k, c) in spec.circuit_channels.iter().enumerate() {
+        crate::circuit_project::check_circuit_target(project, &c.symbol, &c.parameter)
+            .map_err(|m| IoError::Invalid(format!("load_profile.circuit_channels[{k}]: {m}")))?;
         if (schematic.symbols.iter()).any(|s| s.name == c.symbol && s.data.kind().is_thermal()) {
             return Err(invalid(format!(
                 "{c}: the thermal network does not change with time"

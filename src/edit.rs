@@ -27,7 +27,7 @@
 //! | `t_j` | fixed junction temperature in °C of an own circuit |
 //! | `mode`, `t_stop`, `h_max`, `period` | analysis of an own circuit, its times in s |
 //! | `junction_over_time` | transient of an own circuit with junction temperatures over time: `none`, or their start `ambient`, `steady_state` or `temperature` |
-//! | `t_j_start`, `t_j_update_interval`, `c_sink` | its start temperature in °C, update interval of the on-state values in s and heat capacity of the shared heat sink in J/K; each switches it on |
+//! | `t_j_start`, `t_j_update_interval`, `c_sink` | its start temperature in °C, update interval of the on-state values in s and heat capacity of the shared heat sink in J/K; each switches it on; all of them select the transient |
 //! | `controller` | controller of an own circuit: `none`, `on`, `off`; `pi` and `pid` put in a ready-made one ([`crate::new_controller`]); `tune_pi` and `tune_pid` make sure that there is one for new gains ([`crate::tunable_controller`]) |
 //! | `controller.script` | its Rhai script ([`crate::CircuitController`]) |
 //! | `controller.inputs`, `controller.outputs` | its connections as text: `v_out = v(out), i_l = i(L1)` and `duty = S1 + S2` |
@@ -1439,6 +1439,8 @@ fn set(
         }
         Target::JunctionNumber(k) => {
             if let Study::Circuit { analysis, .. } = &mut project.study {
+                // The only analysis that calculates them while the circuit runs.
+                analysis.mode = CircuitAnalysisMode::Transient;
                 let j = analysis.junction_over_time.get_or_insert_default();
                 match *k {
                     "t_j_start" => j.start = JunctionStart::Temperature { t: x },

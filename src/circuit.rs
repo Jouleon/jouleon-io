@@ -555,7 +555,14 @@ impl CircuitRun {
             .map(|(name, unit, y)| SignalRef { name, unit, y })
             .collect();
         let e = evaluate(expr, &w.times, &refs)?;
-        let whole = signals.iter().find(|s| s.0 == expr.trim());
+        let same = |name: &str| {
+            let compact = expr.chars().filter(|c| !c.is_whitespace());
+            compact
+                .map(|c| c.to_ascii_lowercase())
+                .eq(name.chars().map(|c| c.to_ascii_lowercase()))
+        };
+        let whole = (signals.iter().find(|s| s.0 == expr.trim()))
+            .or_else(|| signals.iter().find(|s| same(&s.0)));
         Ok((
             e.y,
             whole.map_or_else(|| e.unit.symbol(), |s| s.1.to_string()),

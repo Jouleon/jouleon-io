@@ -460,6 +460,42 @@ fn wrong_thermal_networks_are_reported() {
         ))
     });
     assert!(e.contains("c_th = 0 J/K must be finite and > 0"), "{e}");
+    // Two nets with the same temperature signal.
+    let e = message(&|p| p.push(("hs", "probe", Value::Null, None, &["c1"])));
+    assert!(
+        e.contains("another net of the thermal network has the name"),
+        "{e}"
+    );
+}
+
+/// Names of the temperature signals are unique, and parts without effect are reported.
+#[test]
+fn names_and_parts_without_effect_in_the_thermal_network() {
+    let mut parts = with_drawn_sink();
+    parts.push(("Pa", "probe", Value::Null, None, &["amb"]));
+    let c = json!({ "c_th": 1.0 });
+    parts.push(("Ct", "thermal_capacitor", c, None, &["amb"]));
+    let found = drawn(&parts).validate();
+    for name in ["Pa", "Ct"] {
+        let of = |d: &&jouleon_io::schematic::Diagnostic| d.message.contains(name);
+        let d = found
+            .iter()
+            .filter(of)
+            .find(|d| d.message.contains("no effect"));
+        assert_eq!(
+            d.unwrap().severity,
+            jouleon_io::schematic::Severity::Warning
+        );
+    }
+    // The name of the shared heat sink of the thermal setup is taken while a device sits on it.
+    let mut parts = two_switches();
+    parts.push(("P1", "heat_source", json!({ "p": 1.0 }), None, &["sink"]));
+    parts.push(("Rt", "thermal_resistor", r_th(1.0), None, &["sink", "amb"]));
+    parts.push(("TA", "thermal_ambient", Value::Null, None, &["amb"]));
+    let mut p = project(&drawn(&parts), short());
+    shared(&mut p, &[("p1", 0.5), ("p2", 0.5)]);
+    let e = simulate(&p).unwrap_err();
+    assert!(e.contains("another name"), "{e}");
 }
 
 // --- Temperatures over time --------------------------------------------------------------------
@@ -572,6 +608,27 @@ fn the_periodic_steady_state_has_its_temperature_ripple() {
     // M1 carries a constant current: no ripple.
     let m1 = &r.devices[0];
     assert!((m1.t_j_peak.unwrap() - m1.t_j).abs() < 1e-3);
+
+    // A transient from the steady state starts on this waveform, not at its mean: every
+    // period is the same. Its averaging window does not start at a multiple of the period.
+    let Study::Circuit { analysis, .. } = &mut p.study else {
+        unreachable!()
+    };
+    *analysis = serde_json::from_value(json!({ "t_stop": 2.5e-2, "h_max": 1e-5, "period": 1e-2,
+        "junction_over_time": { "start": { "type": "steady_state" }, "update_interval": 1e-4 } }))
+    .unwrap();
+    let r = simulate(&p).unwrap();
+    let (y, _) = r.run.signal(" t(M2)").unwrap();
+    assert_eq!(r.run.signal("t(M2)").unwrap().1, "°C");
+    let at = |time: f64| y[r.run.waveforms.times.partition_point(|&x| x < time)];
+    assert!((d.t_j - t[0]).abs() > 1.0, "{} {}", d.t_j, t[0]);
+    for (time, want) in [(0.0, t[0]), (1e-2, t[0]), (2e-2, t[0])] {
+        assert!(
+            (at(time) - want).abs() < 0.1,
+            "{time}: {} != {want}",
+            at(time)
+        );
+    }
 }
 
 #[test]
@@ -599,7 +656,8 @@ fn the_settings_can_be_edited_by_key() {
     assert_eq!(mode, CircuitAnalysisMode::Transient);
     assert_eq!(j.start, JunctionStart::SteadyState);
     assert_eq!((j.update_interval, j.c_sink), (Some(1e-4), Some(50.0)));
-    let (_, j) = settings(&[Edit::new("t_j_start", 90.0)]).unwrap();
+    let (mode, j) = settings(&[Edit::new("t_j_start", 90.0)]).unwrap();
+    assert_eq!(mode, CircuitAnalysisMode::Transient);
     assert_eq!(j.unwrap().start, JunctionStart::Temperature { t: 90.0 });
     let (_, j) = settings(&[Edit::new("junction_over_time", "none")]).unwrap();
     assert_eq!(j, None);
@@ -703,6 +761,12 @@ fn load_profile_channels_of_an_own_circuit() {
     assert!(e.contains("fixed junction temperature"), "{e}");
     let e = error(&|p| p.load_profile.as_mut().unwrap().circuit_channels[0].symbol = "X".into());
     assert!(e.contains("load_profile.circuit_channels[0]"), "{e}");
+    // A symbol that was deleted after the profile was made: the project still saves and opens.
+    let mut p = doc.project.clone();
+    p.load_profile.as_mut().unwrap().circuit_channels[0].symbol = "X".into();
+    assert_eq!(Project::from_json(&p.to_json().unwrap()).unwrap(), p);
+    p.load_profile.as_mut().unwrap().circuit_channels[0].symbol = " ".into();
+    assert!(p.to_json().unwrap_err().to_string().contains("is blank"));
 }
 
 // --- File format -------------------------------------------------------------------------------

@@ -459,6 +459,54 @@ fn switching_period(c: &Circuit) -> Option<f64> {
         .map(|f| 1.0 / f)
 }
 
+/// Temperature of every node in °C at the start of a transient whose temperatures repeat with the
+/// averaging window of `r`, its simulation at the mean temperatures: the state that repeats, at a
+/// multiple of the window. The mean temperatures if the window is the whole run (no period known).
+fn periodic_start(
+    r: &CircuitElectroThermal<RunExtra>,
+    specs: &[DeviceSpec],
+    net: &DeviceNetwork,
+) -> Result<Vec<f64>, CircuitRunError> {
+    let (from, to) = r.window;
+    let period = to - from;
+    let w = &r.waveforms;
+    let first = w.times.partition_point(|&t| t < from - 1e-9 * period);
+    if first == 0 {
+        return Ok(r.node_temperatures.clone());
+    }
+    let mut last = w.clone();
+    last.times.drain(..first);
+    (last
+        .node_voltages
+        .iter_mut()
+        .chain(&mut last.element_currents))
+    .for_each(|y| {
+        y.drain(..first);
+    });
+    for on in last.on_states.iter_mut().filter(|on| !on.is_empty()) {
+        on.drain(..first);
+    }
+    last.events.retain(|e| e.t >= from - 1e-9 * period);
+    let nodes: Vec<usize> = (0..r.node_temperatures.len()).collect();
+    let interval = switching_period(&r.circuit).map_or(period, |t| t.min(period));
+    let trace = periodic_junction_temperature(
+        &r.circuit,
+        &last,
+        specs,
+        &r.t_j,
+        &net.thermal,
+        interval,
+        &nodes,
+    )
+    .map_err(CircuitRunError::Solver)?;
+    // The run starts at 0, which is a multiple of the period.
+    let start = (from / period - 1e-9).ceil() * period;
+    let at = (trace.times)
+        .partition_point(|&t| t < start - 1e-9 * period)
+        .min(trace.times.len() - 1);
+    Ok(trace.nodes.iter().map(|n| n.t[at]).collect())
+}
+
 /// `trace` with a value at each of `times`: it ends at the first point of the last time.
 fn at_all_points(mut trace: ThermalTrace, times: &[f64]) -> ThermalTrace {
     let extend = |y: &mut Vec<f64>| {
@@ -519,7 +567,7 @@ pub fn simulate_circuit_project(
                 JunctionStart::Temperature { t } => ThermalStart::Uniform(t),
                 JunctionStart::SteadyState => {
                     let r = solved(&netlist.circuit, &junction(net))?;
-                    ThermalStart::Nodes(r.node_temperatures)
+                    ThermalStart::Nodes(periodic_start(&r, &specs, net)?)
                 }
             };
             let (from, to) = plan.window();
@@ -661,7 +709,7 @@ pub fn simulate_circuit_project(
     };
     let mut run = CircuitRun::new(schematic, netlist, s.waveforms, s.window, s.extra)?;
     if s.thermal.is_some() {
-        let sink = has_sink.then(|| "sink".to_string());
+        let sink = has_sink.then(|| crate::circuit_thermal::SINK_NAME.to_string());
         run.thermal_names = sink.into_iter().chain(names).collect();
         run.thermal = s.thermal;
     }

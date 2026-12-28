@@ -23,6 +23,9 @@ fn setup(m: String) -> CircuitRunError {
     CircuitRunError::Setup(m)
 }
 
+/// Name of the shared heat sink of the thermal setup in the signals of a run (`T(sink)`).
+pub(crate) const SINK_NAME: &str = "sink";
+
 /// The network of a run.
 pub(crate) struct DeviceNetwork {
     pub thermal: CircuitThermal,
@@ -203,6 +206,13 @@ pub(crate) fn device_network(
         if let Some((n, _)) = sink.filter(|_| c_sink != 0.0) {
             net.add_capacitance(n, c_sink).map_err(calc)?;
         }
+    }
+    let taken = |n: &String| n == SINK_NAME;
+    if sink.is_some() && (drawn.nodes.iter().chain(drawn.probes.iter().map(|p| &p.0))).any(taken) {
+        return Err(setup(format!(
+            "the name \"{SINK_NAME}\" belongs to the shared heat sink of the thermal setup: give the \
+             net or probe in the thermal network another name"
+        )));
     }
     let names = drawn.nodes.iter().cloned().zip(0..);
     let named = names.chain(drawn.probes.iter().cloned());

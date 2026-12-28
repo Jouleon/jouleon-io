@@ -138,6 +138,13 @@ pub(super) fn extract(s: &Schematic, nets: &Nets) -> (ThermalNetlist, Vec<Proble
             *pins.entry(*r).or_default() += 1;
         }
     }
+    let given_temperature = |k: usize| -> Problem {
+        let m = format!(
+            "{}: this thermal net has a given temperature, so the part has no effect",
+            s.symbols[k].label()
+        );
+        (Severity::Warning, k, None, m)
+    };
     let mut error = |k: usize, pin: Option<usize>, m: String| {
         problems.push((
             Severity::Error,
@@ -169,7 +176,10 @@ pub(super) fn extract(s: &Schematic, nets: &Nets) -> (ThermalNetlist, Vec<Proble
     }
     let mut auto = 0;
     let mut place_of: BTreeMap<usize, ThermalPlace> = fixed;
-    let names: BTreeSet<&str> = nets.labels.values().copied().collect();
+    // An automatic name is neither a net label nor the name of a symbol (a probe on the network).
+    let names: BTreeSet<&str> = (nets.labels.values().copied())
+        .chain(s.symbols.iter().map(|y| y.name.as_str()))
+        .collect();
     for (k, _) in thermal() {
         for r in &nets.root[k] {
             if place_of.contains_key(r) {
@@ -362,9 +372,33 @@ pub(super) fn extract(s: &Schematic, nets: &Nets) -> (ThermalNetlist, Vec<Proble
     // --- Probes.
     for (k, y) in symbols() {
         if y.kind() == SymbolKind::Probe {
-            if let Some(ThermalPlace::Node(n)) = place_of.get(&nets.root[k][0]) {
-                out.probes.push((y.name.clone(), *n));
+            match place_of.get(&nets.root[k][0]) {
+                Some(ThermalPlace::Node(n)) => {
+                    // Both would be the signal T(<name>).
+                    if (out.nodes.iter().enumerate()).any(|(m, name)| m != *n && *name == y.name) {
+                        problems.push((
+                            Severity::Error,
+                            k,
+                            None,
+                            format!(
+                                "{}: another net of the thermal network has the name \"{}\"",
+                                y.label(),
+                                y.name
+                            ),
+                        ));
+                    }
+                    out.probes.push((y.name.clone(), *n));
+                }
+                Some(_) => problems.push(given_temperature(k)),
+                None => {}
             }
+        }
+    }
+    // --- Parts without effect.
+    for (k, y) in thermal() {
+        let given = !matches!(place_of[&nets.root[k][0]], ThermalPlace::Node(_));
+        if given && matches!(y.data, SymbolData::ThermalCapacitor { .. }) {
+            problems.push(given_temperature(k));
         }
     }
     (out, problems)

@@ -399,7 +399,7 @@ pub fn unit_of_key(key: &str) -> Option<&'static str> {
         "v_in" | "v_out" | "v_ds_max" | "v_ces_max" | "v_ref" | "v_dc" | "v_clamp" | "v_f0"
         | "v_ce0" | "v0" | "v_0_ref" | "v" | "amplitude" => "V",
         "i_out" | "i_ripple" | "i_ref" | "i_c_nom" | "i_peak" | "i_l_avg" | "i0" | "i"
-        | "i_sat" => "A",
+        | "i_sat" | "i_max" => "A",
         "f_sw" | "f" | "f_m" | "f_min" | "f_max" | "f_out" => "Hz",
         "r_ds_on_25" | "r_on" | "r_off" | "r_dc_20" | "r_g_on" | "r_g_off" | "r_ref" | "r"
         | "esr" | "r_measure" | "r_bleed" => "Ω",
@@ -410,14 +410,13 @@ pub fn unit_of_key(key: &str) -> Option<&'static str> {
             "F"
         }
         "c_th" | "c_sink" => "J/K",
-        "t_ambient" | "t_j_max" | "t_j_ref" => "°C",
+        "t" | "t_ambient" | "t_j_max" | "t_j_ref" => "°C",
         "t_dead" | "t_stop" | "h_max" | "tau" | "t_sample" | "t_offset" | "t_delay"
         | "update_interval" => "s",
         "e_on_ref" | "e_off_ref" | "e_rec_ref" => "J",
         "b_peak_max" | "b_peak_min" | "b_sat" => "T",
-        "gap" | "d" | "d_outer" | "thickness" | "insulation" | "length" | "height" | "distance" => {
-            "m"
-        }
+        "gap" | "l_g" | "l_e" | "d" | "d_outer" | "thickness" | "insulation" | "length"
+        | "height" | "distance" => "m",
         "a_e" | "area" => "m²",
         "v_e" => "m³",
         "rho_20" => "Ω·m",

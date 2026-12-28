@@ -1428,11 +1428,6 @@ impl Project {
         self.simulation.validate()?;
         if let Some(l) = &self.load_profile {
             l.validate()?;
-            for (k, c) in l.circuit_channels.iter().enumerate() {
-                circuit_project::check_circuit_target(self, &c.symbol, &c.parameter).map_err(
-                    |m| IoError::Invalid(format!("load_profile.circuit_channels[{k}]: {m}")),
-                )?;
-            }
         }
         if let Some(o) = &self.optimizer {
             o.validate()?;
