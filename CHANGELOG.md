@@ -32,6 +32,7 @@ All notable changes to `jouleon-io` are listed here. The format follows
   `Parasitics`, `CircuitAnalysis`, `CircuitProjectRun`, `EmcSettings`, `EmissionEdges` and
   `EmissionAnalysis`; `EmissionEdges::device` is optional; `analyse_emission` takes an
   `EmissionContext`.
+- Pin jouleon-core 3.9.0, jouleon-library 3.6.0 and jouleon-fem2d 3.0.10.
 
 ### Fixed
 

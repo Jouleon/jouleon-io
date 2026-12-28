@@ -21,9 +21,9 @@ zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
 # Git tags of the public repos (stage A of the multi-repo plan); the `version` makes the switch
 # to crates.io (stage B) a one-line change. Local work across repos: `[patch]` written by
 # `scripts/workspace.sh` in the umbrella repo jouleon/jouleon.
-jouleon-core = { git = "https://github.com/jouleon/jouleon-core", tag = "v3.8.0", version = "3.8.0" }
-jouleon-library = { git = "https://github.com/jouleon/jouleon-library", tag = "v3.5.0", version = "3.5.0" }
-jouleon-fem2d = { git = "https://github.com/jouleon/jouleon-fem2d", tag = "v3.0.9", version = "3.0.9" }
+jouleon-core = { git = "https://github.com/jouleon/jouleon-core", tag = "v3.9.0", version = "3.9.0" }
+jouleon-library = { git = "https://github.com/jouleon/jouleon-library", tag = "v3.6.0", version = "3.6.0" }
+jouleon-fem2d = { git = "https://github.com/jouleon/jouleon-fem2d", tag = "v3.0.10", version = "3.0.10" }
 jouleon-sketch = { path = "jouleon-sketch", version = "7.0.0" }
 jouleon-surrogate = { path = "jouleon-surrogate", version = "7.0.0" }
 serde = { version = "1", features = ["derive"] }
