@@ -11,9 +11,9 @@ use jouleon_core::losses::AirGap;
 use jouleon_io::emc::{analyse_project_emission, EmcSettings, EmissionNote};
 use jouleon_io::schematic::{inductor_from_core, CapacitorBias, Saturation, Schematic, SymbolData};
 use jouleon_io::{
-    evaluate_mission, load_profile_csv_for, parse_load_profile_csv, parse_load_profile_csv_for,
-    simulate_circuit_project, CircuitProjectRun, IoError, JunctionStart, Project, ProjectDocument,
-    Study, ThermalSetup, FORMAT_VERSION,
+    apply_edits, evaluate_mission, load_profile_csv_for, parse_load_profile_csv,
+    parse_load_profile_csv_for, simulate_circuit_project, CircuitAnalysisMode, CircuitProjectRun,
+    Edit, IoError, JunctionStart, Project, ProjectDocument, Study, ThermalSetup, FORMAT_VERSION,
 };
 use serde_json::{json, Value};
 
@@ -572,6 +572,39 @@ fn the_periodic_steady_state_has_its_temperature_ripple() {
     // M1 carries a constant current: no ripple.
     let m1 = &r.devices[0];
     assert!((m1.t_j_peak.unwrap() - m1.t_j).abs() < 1e-3);
+}
+
+#[test]
+fn the_settings_can_be_edited_by_key() {
+    let mut p = project(&drawn(&two_switches()), short());
+    let Study::Circuit { analysis, .. } = &mut p.study else {
+        unreachable!()
+    };
+    analysis.mode = CircuitAnalysisMode::PeriodicShooting;
+    let doc = ProjectDocument::from(p);
+    let settings = |edits: &[Edit]| {
+        let r = apply_edits(&doc, edits, &Default::default())?;
+        match r.document.project.study {
+            Study::Circuit { analysis, .. } => Ok((analysis.mode, analysis.junction_over_time)),
+            _ => unreachable!(),
+        }
+    };
+    let (mode, j) = settings(&[
+        Edit::new("junction_over_time", "steady_state"),
+        Edit::new("t_j_update_interval", 1e-4),
+        Edit::new("c_sink", 50.0),
+    ])
+    .unwrap();
+    let j = j.unwrap();
+    assert_eq!(mode, CircuitAnalysisMode::Transient);
+    assert_eq!(j.start, JunctionStart::SteadyState);
+    assert_eq!((j.update_interval, j.c_sink), (Some(1e-4), Some(50.0)));
+    let (_, j) = settings(&[Edit::new("t_j_start", 90.0)]).unwrap();
+    assert_eq!(j.unwrap().start, JunctionStart::Temperature { t: 90.0 });
+    let (_, j) = settings(&[Edit::new("junction_over_time", "none")]).unwrap();
+    assert_eq!(j, None);
+    let e: IoError = settings(&[Edit::new("junction_over_time", "temperature")]).unwrap_err();
+    assert!(e.to_string().contains("t_j_start"), "{e}");
 }
 
 // --- Load profile ------------------------------------------------------------------------------
