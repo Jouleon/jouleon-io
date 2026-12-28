@@ -26,7 +26,7 @@ All notable changes to `jouleon-io` are listed here. The format follows
   fields `saturation` and `bias`, and `SymbolKind::ALL` contains the thermal kinds.
 - Project file format 20. Older files open unchanged.
 - The EMC analysis takes a non-linear inductor or capacitor with its value at the steady state and says so.
-- Pin jouleon-core 3.13.0.
+- Pin jouleon-core 3.13.0, jouleon-library 3.8.2 and jouleon-fem2d 3.1.4.
 
 ## [10.0.2] - 2026-12-28
 
