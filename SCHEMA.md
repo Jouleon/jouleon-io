@@ -1,6 +1,6 @@
 # `.jouleon` project file schema
 
-The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, version 12 the v2.10.0 transformer and lifetime keys, version 13 the multi-parameter sweep, version 14 the controller script of an own circuit, version 15 the inductor of every topology with a filter inductor and the ESR of the output capacitor, version 16 the EMC analysis, version 17 the common-mode choke, the losses of passive parts and the EMC filter, and version 18 the estimate of the radiated emission, below), every field with units and the compatibility promise:
+The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, version 12 the v2.10.0 transformer and lifetime keys, version 13 the multi-parameter sweep, version 14 the controller script of an own circuit, version 15 the inductor of every topology with a filter inductor and the ESR of the output capacitor, version 16 the EMC analysis, version 17 the common-mode choke, the losses of passive parts and the EMC filter, version 18 the estimate of the radiated emission, and version 19 its currents from the schematic, below), every field with units and the compatibility promise:
 [`docs/project-format.md`](https://github.com/jouleon/jouleon/blob/main/docs/project-format.md). This file is the development
 history of each version.
 
@@ -23,7 +23,22 @@ Rules for every version:
   `jouleon-library`; since version 7 a project may embed further component records (with
   their provenance) in `components`.
 
-## Version 18 (current)
+## Version 19 (current)
+
+Version 19 is version 18 plus `circuit` at a source of the estimate of the radiated emission, optional: the
+calculation takes the current from the schematic instead of `current`. Both together are an error. A file
+of version 1 to 18 that has it is `IoError::Invalid` ("… added in version 19; set format_version to 19 to
+keep it"). Migration of a version-18 file: nothing but the version. The calculated currents are not stored.
+
+```jsonc
+"sources": [
+  { "name": "DC input", "type": "cable", "length": 1.5,           // far_end: absent or "low"
+    "circuit": { "from": "supply_cable" } },                      // between artificial network and converter
+  { "name": "Commutation loop", "type": "loop", "area": 1e-4,
+    "circuit": { "from": "element", "element": "C2" } } ]         // current of this part
+```
+
+## Version 18
 
 Version 18 is version 17 plus the inputs of the estimate of the radiated emission
 ([`src/emc/radiated.rs`](src/emc/radiated.rs)), optional. A file of version 1 to 17 that has them is

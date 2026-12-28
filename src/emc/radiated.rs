@@ -2,22 +2,31 @@
 //!
 //! [`analyse_radiated`] calls `jouleon_core::emc::radiated` for every [`RadiatedSource`] at every
 //! antenna setup: the current that the source may carry up to a limit, and with a given current the field
-//! strength. It needs no schematic. The settings are inputs of the project file
-//! (`study.analysis.emc.radiated`, since format version 18).
+//! strength. It needs no schematic. A current can also come from the schematic, with real switching edges
+//! and an artificial network ([`CircuitCurrent`], [`analyse_radiated_circuit`]). The settings are inputs of
+//! the project file (`study.analysis.emc.radiated`, since format version 18).
 //!
 //! This module maps data; the calculation is in `jouleon-core`. It never says that a limit is met.
 
-use jouleon_core::circuit::Control;
+use jouleon_core::circuit::{Control, ElementKind, Progress, Waveform};
 use jouleon_core::emc::radiated::{
-    cable_transfer, frequencies, loop_transfer, AllowedCurrent, AntennaSetup, Cable, FieldMargin,
-    FieldStrength, Loop, Site, Transfer, C_0, F_MAX, F_MIN,
+    cable_transfer, frequencies, loop_transfer, AllowedCurrent, AntennaSetup, Cable, FarEnd,
+    FieldMargin, FieldStrength, Loop, Site, Transfer, C_0, F_MAX, F_MIN,
 };
-use jouleon_core::emc::LimitLine;
+use jouleon_core::emc::{
+    source_currents, CableGeometry, Detected, LimitLine, RealEdges, SourceCurrentOptions,
+    SupplyCable,
+};
 use jouleon_library::{find_radiated_limit, RadiatedLimit};
 use serde::{Deserialize, Serialize};
 
-use super::{Detector, MeasuredCurve, WORST_LINES};
+use super::{
+    common_frequency, edge_models, emission_circuit, network, own_circuit, settings as invalid,
+    Detector, EmcSettings, EmissionNote, MeasuredCurve, REAL_REL_TOL, SETTLED, WORST_LINES,
+};
+use crate::circuit::CircuitRunError;
 use crate::parallel::{map_points, threads};
+use crate::schematic::{lisn_line, Schematic, SymbolData};
 
 /// Most sources of one estimate (count).
 pub const MAX_SOURCES: usize = 8;
@@ -67,6 +76,21 @@ pub enum SourceShape {
     Loop(Loop),
 }
 
+/// A current that the calculation takes from the schematic ([`analyse_radiated_circuit`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "from", rename_all = "snake_case")]
+pub enum CircuitCurrent {
+    /// The common-mode current of the supply cable, which lies between the artificial network and the
+    /// converter with the length and the height of the [`Cable`]. Its far end is the network, so
+    /// [`FarEnd::Low`].
+    SupplyCable,
+    /// The current of a part, for a loop: e.g. that of the capacitor in the commutation loop.
+    Element {
+        /// Name of the part in the schematic; no switch and no diode.
+        element: String,
+    },
+}
+
 /// A cable or a loop of the converter.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RadiatedSource {
@@ -78,6 +102,9 @@ pub struct RadiatedSource {
     /// Its current; `None`: only the allowed current is calculated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current: Option<CurrentCurve>,
+    /// Take the current from the schematic instead, since format version 19. Only one of both can be given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circuit: Option<CircuitCurrent>,
 }
 
 fn default_setups() -> Vec<AntennaSetup> {
@@ -142,6 +169,40 @@ impl RadiatedSettings {
             };
             if let Err(e) = shape {
                 return bad(e.to_string());
+            }
+            match (&s.circuit, &s.shape) {
+                (None, _) => {}
+                (Some(_), _) if s.current.is_some() => {
+                    return bad("give a current or take it from the schematic, not both".into());
+                }
+                (Some(CircuitCurrent::SupplyCable), SourceShape::Cable(c)) => {
+                    if c.far_end.is_some_and(|e| e != FarEnd::Low) {
+                        return bad(
+                            "the supply cable of the schematic ends at the artificial network, so \
+                             its far end is \"low\""
+                                .into(),
+                        );
+                    }
+                    let supply =
+                        |o: &RadiatedSource| o.circuit == Some(CircuitCurrent::SupplyCable);
+                    if self.sources[..k].iter().any(supply) {
+                        return bad("the schematic has one supply cable only".into());
+                    }
+                }
+                (Some(CircuitCurrent::Element { element }), SourceShape::Loop(_)) => {
+                    if element.trim().is_empty() {
+                        return bad("the part whose current is wanted needs a name".into());
+                    }
+                }
+                (Some(CircuitCurrent::SupplyCable), SourceShape::Loop(_)) => {
+                    return bad("the current of the supply cable belongs to a cable".into());
+                }
+                (Some(CircuitCurrent::Element { .. }), SourceShape::Cable(_)) => {
+                    return bad(
+                        "the current of a part belongs to a loop: it is no common-mode current"
+                            .into(),
+                    );
+                }
             }
             if let Some(c) = &s.current {
                 if c.f.is_empty() || c.f.len() != c.level.len() || c.f.len() > MAX_CURRENT_POINTS {
@@ -242,6 +303,21 @@ pub enum RadiatedNote {
         /// Name of the source.
         source: String,
     },
+    /// The current of these sources is calculated from the schematic: what that leaves out.
+    FromCircuit {
+        /// Names of the sources.
+        sources: Vec<String>,
+    },
+    /// The calculated currents still change from period to period.
+    NotSettled {
+        /// Largest change in dB.
+        change: f64,
+    },
+    /// The permeability curves of these chokes end below the highest frequency of the estimate.
+    PermeabilityRange {
+        /// Names of the parts.
+        parts: Vec<String>,
+    },
     /// This limit belongs to an antenna setup that is not calculated.
     LimitElsewhere {
         /// Name of the limit.
@@ -309,6 +385,24 @@ impl std::fmt::Display for RadiatedNote {
                 "{source}: the current was read with a detector that shows more than that of a limit \
                  line, so the real distance to this line can be larger"
             ),
+            Self::FromCircuit { sources } => write!(
+                f,
+                "{}: the current comes from the schematic. Above 30 MHz it depends on parasitics that \
+                 nobody knows exactly, and the cable has no losses and no protective conductor: 20 dB of \
+                 difference to a measurement are possible. Check it with a current probe on the first sample",
+                sources.join(", ")
+            ),
+            Self::NotSettled { change } => write!(
+                f,
+                "the currents from the schematic still change by {change:.1} dB from period to period: \
+                 calculate more settling periods"
+            ),
+            Self::PermeabilityRange { parts } => write!(
+                f,
+                "the permeability curve ends below 300 MHz: {}; above its last point the impedance of the \
+                 choke is a guess",
+                parts.join(", ")
+            ),
             Self::LimitElsewhere {
                 limit,
                 distance,
@@ -364,6 +458,16 @@ pub struct RadiatedLimitResult {
     pub worst: Vec<FieldMargin>,
 }
 
+/// Current of a source, calculated from the schematic. With a test site and a bench the height of the cable can
+/// differ, and with it the current.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CalculatedCurrent {
+    /// Tuned frequencies of the receiver in Hz.
+    pub f: Vec<f64>,
+    /// Readings with 120 kHz bandwidth in dBµA (RMS): of a cable at the place with the largest current.
+    pub readings: Detected,
+}
+
 /// One source at one antenna setup.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SourceResult {
@@ -373,10 +477,15 @@ pub struct SourceResult {
     pub transfer: Transfer,
     /// Allowed current for every limit line of this distance.
     pub allowed: Vec<AllowedResult>,
-    /// Field strength of the given current; `None` without a current in the range.
+    /// Field strength of the given current, or of the quasi-peak reading of a current from the schematic;
+    /// `None` without a current in the range.
     pub field: Option<FieldStrength>,
+    /// Field strength of the average reading of a current from the schematic.
+    pub average_field: Option<FieldStrength>,
+    /// The current from the schematic.
+    pub calculated: Option<CalculatedCurrent>,
     /// Field strength against every limit line that the detector of the current can be compared
-    /// with.
+    /// with. A current from the schematic is compared with the reading of the detector of the line.
     pub margins: Vec<RadiatedLimitResult>,
 }
 
@@ -400,6 +509,8 @@ pub struct RadiatedAnalysis {
     pub setups: Vec<SetupResult>,
     /// What to know about the result.
     pub notes: Vec<RadiatedNote>,
+    /// What the schematic lacks for currents from it; empty without such a current.
+    pub circuit_notes: Vec<EmissionNote>,
 }
 
 /// Limit lines of `limit` with their detectors.
@@ -423,14 +534,208 @@ fn shows_more(current: CurrentDetector, line: Detector) -> bool {
     }
 }
 
+/// Currents from the schematic: per setup, then per source of the settings.
+type Calculated = Vec<Vec<Option<CalculatedCurrent>>>;
+
 /// Estimates the radiated emission of every source at every antenna setup.
 ///
 /// Errors (text for the user): settings that are not valid ([`RadiatedSettings::validate`]), no source or
-/// setup, an unknown limit, a loop that is not small against the wavelength, no source that fits a setup.
+/// setup, an unknown limit, a loop that is not small against the wavelength, no source that fits a setup, a
+/// source with a current from the schematic ([`analyse_radiated_circuit`]).
 ///
 /// The sources are calculated in parallel (`crate::parallel`).
 pub fn analyse_radiated(settings: &RadiatedSettings) -> Result<RadiatedAnalysis, String> {
     settings.validate()?;
+    if let Some(s) = settings.sources.iter().find(|s| s.circuit.is_some()) {
+        return Err(format!(
+            "source \"{}\": its current comes from the schematic, which this calculation does not have",
+            s.name
+        ));
+    }
+    estimate(settings, &Vec::new())
+}
+
+/// [`analyse_radiated`] with currents from `schematic` ([`CircuitCurrent`]): the circuit of the EMC analysis
+/// ([`emission_circuit`]) with the real edges of `emc`, up to 300 MHz
+/// ([`jouleon_core::emc::source_currents`]). The supply cable lies between the artificial network and the
+/// converter. `emc.radiated` holds the sources; the junction temperatures are the given ones, also with
+/// [`super::EmissionEdges::r_th`].
+///
+/// A calculation takes ten times as long as the disturbance voltage, and once for every height of the
+/// supply cable above the ground. `observer` gets the progress and may stop it.
+///
+/// Errors: [`CircuitRunError::Settings`] for invalid settings, a missing artificial network or real edges;
+/// [`CircuitRunError::Solver`] with those of the calculation.
+pub fn analyse_radiated_circuit(
+    schematic: &Schematic,
+    emc: &EmcSettings,
+    observer: &mut dyn FnMut(Progress) -> Control,
+) -> Result<RadiatedAnalysis, CircuitRunError> {
+    emc.validate().map_err(invalid)?;
+    let mut radiated = emc.radiated.clone().unwrap_or_default();
+    if radiated.sources.iter().all(|s| s.circuit.is_none()) {
+        return estimate(&radiated, &Vec::new()).map_err(invalid);
+    }
+    let edges = emc.edges.as_ref().ok_or_else(|| {
+        invalid("a current from the schematic needs real switching edges: choose the devices")
+    })?;
+    let mut e = emission_circuit(schematic)?;
+    let mut opts = SourceCurrentOptions::new(
+        1.0 / common_frequency(&e.circuit)?,
+        RealEdges {
+            devices: Vec::new(),
+            t_dead: edges.t_dead,
+            stray: e.stray.clone(),
+            rel_tol: REAL_REL_TOL,
+        },
+    );
+    (opts.edges.devices, opts.igbts) = edge_models(&e, edges)?;
+    opts.settle_periods = emc.settle_periods;
+    let mut cable = None;
+    let mut elements = Vec::new();
+    for (k, s) in radiated.sources.iter_mut().enumerate() {
+        match (&s.circuit, &mut s.shape) {
+            (Some(CircuitCurrent::SupplyCable), SourceShape::Cable(c)) => {
+                c.far_end = Some(FarEnd::Low);
+                cable = Some((k, *c));
+            }
+            (Some(CircuitCurrent::Element { element }), _) => elements.push((k, element.clone())),
+            _ => {}
+        }
+    }
+    let wires = match cable {
+        Some(_) => Some(cut_supply_lines(schematic, &mut e.circuit)?),
+        None => None,
+    };
+    let names: Vec<String> = elements.iter().map(|(_, name)| name.clone()).collect();
+    let mut change = 0.0f64;
+    // One calculation per height of the cable.
+    let mut done: Vec<(Option<f64>, Vec<Option<CalculatedCurrent>>)> = Vec::new();
+    let mut calculated = Calculated::new();
+    for setup in &radiated.setups {
+        let height = cable.map(|(_, c)| c.height.unwrap_or(setup.default_height()));
+        if let Some((_, known)) = done.iter().find(|d| d.0 == height) {
+            calculated.push(known.clone());
+            continue;
+        }
+        let line = cable.zip(height).zip(wires.clone());
+        let line = line.map(|(((_, c), height), sources)| SupplyCable {
+            sources,
+            reference: e.ports.reference,
+            geometry: CableGeometry::new(c.length, height),
+        });
+        let r = source_currents(&e.circuit, line.as_ref(), &names, &opts, observer)
+            .map_err(CircuitRunError::Solver)?;
+        change = change.max(r.repeat_change);
+        let mut all = vec![None; radiated.sources.len()];
+        let mut put = |k: usize, readings: Detected| {
+            all[k] = Some(CalculatedCurrent {
+                f: r.f.clone(),
+                readings,
+            });
+        };
+        if let (Some((k, _)), Some(readings)) = (cable, r.cable) {
+            put(k, readings);
+        }
+        for ((k, _), readings) in elements.iter().zip(r.elements) {
+            put(*k, readings);
+        }
+        done.push((height, all.clone()));
+        calculated.push(all);
+    }
+    let mut out = estimate(&radiated, &calculated).map_err(invalid)?;
+    let from_circuit = radiated.sources.iter().filter(|s| s.circuit.is_some());
+    out.notes.push(RadiatedNote::FromCircuit {
+        sources: from_circuit.map(|s| s.name.clone()).collect(),
+    });
+    if change > SETTLED {
+        out.notes.push(RadiatedNote::NotSettled { change });
+    }
+    let short = schematic.symbols.iter().filter(|s| match &s.data {
+        SymbolData::CmChoke(d) => d.permeability.last().is_some_and(|p| p.f < F_MAX),
+        _ => false,
+    });
+    let parts: Vec<String> = short.map(|s| s.name.clone()).collect();
+    if !parts.is_empty() {
+        out.notes.push(RadiatedNote::PermeabilityRange { parts });
+    }
+    out.circuit_notes = super::notes(schematic, Some(edges))?;
+    // The one above covers it, up to 300 MHz.
+    out.circuit_notes
+        .retain(|n| !matches!(n, EmissionNote::PermeabilityRange { .. }));
+    Ok(out)
+}
+
+/// [`analyse_radiated_circuit`] of the own circuit of `project` with its settings
+/// (`study.analysis.emc`), or `emc` if given. Without a current from the schematic no circuit is
+/// needed.
+///
+/// Errors: those of [`analyse_radiated_circuit`]; [`CircuitRunError::Settings`] for a current from the
+/// schematic in a project without an own circuit.
+pub fn analyse_project_radiated(
+    project: &crate::Project,
+    emc: Option<&EmcSettings>,
+    observer: &mut dyn FnMut(Progress) -> Control,
+) -> Result<RadiatedAnalysis, CircuitRunError> {
+    if let Some(r) = emc.and_then(|e| e.radiated.as_ref()) {
+        if r.sources.iter().all(|s| s.circuit.is_none()) {
+            return analyse_radiated(r).map_err(invalid);
+        }
+    }
+    let (schematic, emc) = own_circuit(project, emc)?;
+    let mut r = analyse_radiated_circuit(schematic, &emc, observer)?;
+    if let crate::Study::Circuit { analysis, .. } = &project.study {
+        let controlled = analysis.controller.as_ref().is_some_and(|c| c.enabled);
+        if controlled && !r.circuit_notes.is_empty() {
+            r.circuit_notes.push(EmissionNote::ControllerIgnored);
+        }
+    }
+    Ok(r)
+}
+
+/// Puts a source of 0 V into each line between the artificial network and the converter, whose place the
+/// supply cable takes, and returns their names.
+fn cut_supply_lines(
+    schematic: &Schematic,
+    c: &mut jouleon_core::circuit::Circuit,
+) -> Result<[String; 2], CircuitRunError> {
+    let an = &network(schematic)?.1.name;
+    let mut names = [0, 1].map(|k| format!("{}.cable", lisn_line(an, k)));
+    for (k, name) in names.iter_mut().enumerate() {
+        let own = format!("{}.", lisn_line(an, k));
+        let missing = || invalid(format!("{an}: line {} of the network is missing", k + 1));
+        let l = format!("{own}L");
+        // The inductor of the network runs from the supply to the converter.
+        let equipment = c
+            .elements
+            .iter()
+            .find(|e| e.name == l)
+            .ok_or_else(missing)?
+            .b;
+        let start = c.add_node(name);
+        for e in c.elements.iter_mut().filter(|e| e.name.starts_with(&own)) {
+            for n in [&mut e.a, &mut e.b] {
+                if *n == equipment {
+                    *n = start;
+                }
+            }
+        }
+        c.elements.push(jouleon_core::circuit::Element {
+            name: name.clone(),
+            a: start,
+            b: equipment,
+            kind: ElementKind::VoltageSource(Waveform::Dc { value: 0.0 }),
+        });
+    }
+    Ok(names)
+}
+
+/// The estimate with the settings of [`analyse_radiated`] and the currents `calculated`, which is empty
+/// without a current from the schematic.
+fn estimate(
+    settings: &RadiatedSettings,
+    calculated: &Calculated,
+) -> Result<RadiatedAnalysis, String> {
     if settings.sources.is_empty() || settings.setups.is_empty() {
         return Err("the estimate needs a cable or a loop and an antenna distance".into());
     }
@@ -449,8 +754,12 @@ pub fn analyse_radiated(settings: &RadiatedSettings) -> Result<RadiatedAnalysis,
         f.extend(corners.map(|p| p.f).filter(|f| (F_MIN..=F_MAX).contains(f)));
         f.sort_by(f64::total_cmp);
         f.dedup();
-        let fits = settings.sources.iter().filter(|s| !too_large(s, setup));
-        jobs.extend(fits.map(|s| (k, s)));
+        let sources = settings.sources.iter().enumerate();
+        jobs.extend(
+            sources
+                .filter(|(_, s)| !too_large(s, setup))
+                .map(|(j, s)| (k, j, s)),
+        );
         grids.push(f);
         setups.push(SetupResult {
             setup: *setup,
@@ -464,8 +773,9 @@ pub fn analyse_radiated(settings: &RadiatedSettings) -> Result<RadiatedAnalysis,
     let results = map_points(
         &jobs,
         threads(),
-        |&(k, s), _| {
-            source_result(s, &setups[k].setup, &setups[k].limits, &grids[k])
+        |&(k, j, s), _| {
+            let current = calculated.get(k).and_then(|x| x[j].as_ref());
+            source_result(s, current, &setups[k].setup, &setups[k].limits, &grids[k])
                 .map_err(|e| format!("source \"{}\": {e}", s.name))
         },
         &|_| false,
@@ -473,12 +783,13 @@ pub fn analyse_radiated(settings: &RadiatedSettings) -> Result<RadiatedAnalysis,
         &mut |_, _, _| Control::Continue,
     )
     .unwrap_or_default();
-    for ((k, _), result) in jobs.into_iter().zip(results) {
+    for ((k, _, _), result) in jobs.into_iter().zip(results) {
         setups[k].sources.push(result?);
     }
     Ok(RadiatedAnalysis {
         notes: notes(settings, &limits, &setups),
         setups,
+        circuit_notes: Vec::new(),
     })
 }
 
@@ -489,6 +800,7 @@ fn too_large(source: &RadiatedSource, setup: &AntennaSetup) -> bool {
 
 fn source_result(
     source: &RadiatedSource,
+    calculated: Option<&CalculatedCurrent>,
     setup: &AntennaSetup,
     limits: &[RadiatedLimit],
     f: &[f64],
@@ -497,9 +809,17 @@ fn source_result(
         SourceShape::Cable(c) => cable_transfer(c, setup, f)?,
         SourceShape::Loop(l) => loop_transfer(l, setup, f)?,
     };
-    let field = match &source.current {
-        Some(c) => Some(transfer.field(&c.f, &c.level)?).filter(|x| !x.f.is_empty()),
-        None => None,
+    let field_of = |f: &[f64], level: &[f64]| {
+        let field = transfer.field(f, level)?;
+        Ok::<_, jouleon_core::Error>(Some(field).filter(|x| !x.f.is_empty()))
+    };
+    let (field, average_field) = match (calculated, &source.current) {
+        (Some(c), _) => (
+            field_of(&c.f, &c.readings.quasi_peak)?,
+            field_of(&c.f, &c.readings.average)?,
+        ),
+        (None, Some(c)) => (field_of(&c.f, &c.level)?, None),
+        (None, None) => (None, None),
     };
     let (mut allowed, mut margins) = (Vec::new(), Vec::new());
     for limit in limits {
@@ -513,10 +833,13 @@ fn source_result(
                     points,
                 });
             }
-            let (Some(field), Some(c)) = (&field, &source.current) else {
-                continue;
+            let given = &source.current;
+            let fits = given.as_ref().map(|c| comparable(c.detector, detector));
+            let reading = match detector {
+                Detector::Average if calculated.is_some() => &average_field,
+                _ => &field,
             };
-            if comparable(c.detector, detector) {
+            if let Some(field) = reading.as_ref().filter(|_| fits != Some(false)) {
                 let mut worst = field.margins(line)?;
                 worst.truncate(WORST_LINES);
                 if !worst.is_empty() {
@@ -535,6 +858,8 @@ fn source_result(
         transfer,
         allowed,
         field,
+        average_field,
+        calculated: calculated.cloned(),
         margins,
     })
 }

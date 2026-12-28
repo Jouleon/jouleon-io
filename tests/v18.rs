@@ -19,6 +19,7 @@ fn cable(name: &str, length: f64) -> RadiatedSource {
         name: name.into(),
         shape: SourceShape::Cable(Cable::new(length)),
         current: None,
+        circuit: None,
     }
 }
 
@@ -148,6 +149,7 @@ fn notes_say_what_is_missing() {
             height: None,
         }),
         current: None,
+        circuit: None,
     });
     let a = analyse_radiated(&s).unwrap();
     assert!(has(
@@ -230,6 +232,7 @@ fn a_large_loop_is_left_out_where_it_does_not_fit() {
         name: "Bus".into(),
         shape: SourceShape::Loop(Loop { area, height: None }),
         current: None,
+        circuit: None,
     };
     let a = analyse_radiated(&settings(vec![large(0.05), cable("DC", 1.0)], &[])).unwrap();
     let names = |k: usize| -> Vec<&str> {

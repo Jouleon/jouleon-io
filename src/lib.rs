@@ -5,7 +5,7 @@
 //! older versions are migrated on load, newer ones are rejected with a clear error.
 //!
 //! The schema of the 1.x format (version 7) is specified in `docs/project-format.md`; the
-//! current version ([`FORMAT_VERSION`] = 18) adds optional sections (8), the own-circuit
+//! current version ([`FORMAT_VERSION`] = 19) adds optional sections (8), the own-circuit
 //! study (9, [`Study::Circuit`], run by [`simulate_schematic`]), library parts in the
 //! schematic (10), the v2.3.0 converter templates with a stored schematic on every
 //! template study (11, [`registry`]) and the transformer, core-material and lifetime keys
@@ -13,7 +13,7 @@
 //! controller script of an own circuit (14, [`CircuitController`]), the inductor of every
 //! topology with a plain filter inductor and the capacitor ESR (15, [`Study::inductor`],
 //! [`Simulation::esr`]) and the artificial network, parasitics and settings of the EMC analysis
-//! (16, [`emc`]), the common-mode choke, the losses of passive parts and the EMC filter (17), the estimate of the radiated emission (18); the
+//! (16, [`emc`]), the common-mode choke, the losses of passive parts and the EMC filter (17), the estimate of the radiated emission (18) and its currents from the schematic (19); the
 //! migration history is in `SCHEMA.md`. This crate only stores data: it holds no
 //! physics and checks only structure (finite numbers, unique and resolvable ids), never
 //! physical validity, which `jouleon-core` checks when it calculates.
@@ -180,7 +180,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Current project format version, written by [`ProjectFile::to_json`] and [`Project::to_json`].
-pub const FORMAT_VERSION: u32 = 18;
+pub const FORMAT_VERSION: u32 = 19;
 
 /// Oldest project format version that [`Project::from_json`] can still open (and migrate).
 pub const OLDEST_SUPPORTED_VERSION: u32 = 1;
@@ -208,7 +208,7 @@ pub fn check_file_size(bytes: u64) -> Result<(), IoError> {
     }
 }
 
-/// A Jouleon project (format version 18): parts, thermal setup, study, simulation settings and
+/// A Jouleon project (format version 19): parts, thermal setup, study, simulation settings and
 /// the optional load profile and optimizer settings.
 ///
 /// The format version is not a field: it is written by [`Project::to_json`] and checked by
@@ -916,6 +916,16 @@ pub(crate) fn write_json(
     })?)
 }
 
+/// The first version-19 feature the project uses, for messages; `None` if it uses none.
+fn v19_feature(p: &Project) -> Option<&'static str> {
+    let Study::Circuit { analysis, .. } = &p.study else {
+        return None;
+    };
+    let radiated = analysis.emc.as_ref()?.radiated.as_ref()?;
+    let from_circuit = radiated.sources.iter().any(|s| s.circuit.is_some());
+    from_circuit.then_some("study.analysis.emc.radiated.sources.circuit")
+}
+
 /// The first version-18 feature the project uses, for messages; `None` if it uses none.
 fn v18_feature(p: &Project) -> Option<&'static str> {
     let Study::Circuit { analysis, .. } = &p.study else {
@@ -1213,9 +1223,19 @@ pub(crate) fn read_document(s: &str) -> Result<(Project, Library), IoError> {
         // `study.analysis.passives` and further keys of `study.analysis.emc` (migration v16 → v17:
         // nothing but the version).
         // Version 18 adds `study.analysis.emc.radiated` (migration v17 → v18: nothing but the version).
-        9..=18 => serde_json::from_value::<Project>(value)?,
+        // Version 19 adds `circuit` to a source of `study.analysis.emc.radiated` (migration v18 → v19:
+        // nothing but the version).
+        9..=19 => serde_json::from_value::<Project>(value)?,
         v => return Err(IoError::UnsupportedVersion(v)),
     };
+    if version < 19 {
+        if let Some(what) = v19_feature(&project) {
+            return Err(IoError::Invalid(format!(
+                "format version {version} has no {what} (added in version 19); set \
+                 format_version to 19 to keep it"
+            )));
+        }
+    }
     if version < 18 {
         if let Some(what) = v18_feature(&project) {
             return Err(IoError::Invalid(format!(
@@ -1681,7 +1701,7 @@ mod tests {
     fn round_trip_is_lossless() {
         let p = full_project();
         let s = p.to_json().unwrap();
-        assert!(s.trim_start().starts_with("{\n  \"format_version\": 18,"));
+        assert!(s.trim_start().starts_with("{\n  \"format_version\": 19,"));
         let q = Project::from_json(&s).unwrap();
         assert_eq!(q, p);
         // Writing again gives the identical text.
