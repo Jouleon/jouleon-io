@@ -1,10 +1,10 @@
 //! Verification of the v2.7.0 limit warnings (#215, #275) through `jouleon_io::evaluate`.
 //!
-//! Saturation (#275): the buck inductor of `examples/projects/buck-inductor.jouleon`
-//! (L = 11.25 µH, N = 10, A_e = 50 mm², library material `example-ferrite`) with R_th = 0, so
-//! that the winding (= core) temperature equals the ambient temperature exactly. The peak flux
-//! density of the CCM triangle is the closed form of a linear inductor (flux linkage
-//! λ = L·i = N·A_e·B):
+//! Saturation (#275): the buck of `examples/projects/buck-inductor.jouleon` (L = 11.25 µH,
+//! N = 10, library material `example-ferrite`) with a core of A_e = 50 mm², smaller than in the
+//! example so that it can saturate, and R_th = 0, so that the winding (= core) temperature
+//! equals the ambient temperature exactly. The peak flux density of the CCM triangle is the
+//! closed form of a linear inductor (flux linkage λ = L·i = N·A_e·B):
 //!
 //!   B_peak = L·(I_out + ΔI/2)/(N·A_e) = 0.0225 T/A · (I_out + 2 A)   (ΔI = 4 A)
 //!
@@ -24,6 +24,7 @@ const EXAMPLE: &str = include_str!("shared/examples/projects/buck-inductor.joule
 fn project(i_out: f64, t_ambient: f64) -> Project {
     let mut v: Value = serde_json::from_str(EXAMPLE).unwrap();
     v["study"]["operating_point"]["i_out"] = json!(i_out);
+    v["study"]["inductor"]["a_e"] = json!(50e-6);
     v["study"]["inductor"]["thermal"]["r_th"] = json!(0.0);
     v["thermal"]["t_ambient"] = json!(t_ambient);
     // Keep the semiconductors cool and far from T_j,max: only the inductor is tested here.
