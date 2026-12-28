@@ -414,8 +414,10 @@ pub fn unit_of_key(key: &str) -> Option<&'static str> {
         "t_dead" | "t_stop" | "h_max" | "tau" | "t_sample" | "t_offset" | "t_delay" => "s",
         "e_on_ref" | "e_off_ref" | "e_rec_ref" => "J",
         "b_peak_max" | "b_peak_min" | "b_sat" => "T",
-        "gap" | "d" | "d_outer" | "thickness" | "insulation" => "m",
-        "a_e" => "m²",
+        "gap" | "d" | "d_outer" | "thickness" | "insulation" | "length" | "height" | "distance" => {
+            "m"
+        }
+        "a_e" | "area" => "m²",
         "rho_20" => "Ω·m",
         "p_out" | "p" => "W",
         _ => return None,

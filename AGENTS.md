@@ -3,7 +3,7 @@
 Owner role: `library-io` · Full instructions: [docs/agents/implementation/library-io.md](https://github.com/jouleon/jouleon/blob/main/docs/agents/implementation/library-io.md)
 
 - Project file `.jouleon` and import/export. No physics.
-- Current schema: version 17 (1.x format version 7 and the v8–v17 additions in [docs/project-format.md](https://github.com/jouleon/jouleon/blob/main/docs/project-format.md), history in [SCHEMA.md](SCHEMA.md)); version history and migration rules: [SCHEMA.md](SCHEMA.md). Keep both in sync with the code.
+- Current schema: version 18 (1.x format version 7 and the v8–v18 additions in [docs/project-format.md](https://github.com/jouleon/jouleon/blob/main/docs/project-format.md), history in [SCHEMA.md](SCHEMA.md)); version history and migration rules: [SCHEMA.md](SCHEMA.md). Keep both in sync with the code.
 - Schema changes bump the version and add a migration plus a test with a stored old file in `tests/data/`.
 - Round trip core struct → file → core struct is lossless. Parsers never panic on bad input.
 - Template registry (`src/registry.rs`): one entry per template study; its parameter keys and
@@ -31,6 +31,9 @@ Owner role: `library-io` · Full instructions: [docs/agents/implementation/libra
 - EMC filters (`src/emc/filter.rs`, `assistant.rs`, `trade_off.rs`, `src/passive_loss.rs`,
   jouleon/jouleon#442 to #446): `tests/v17.rs`. The circuit of the EMC analysis contains losses that
   the loss calculation adds outside (`PassiveLoss::in_circuit`); count them once.
+- Radiated emission (`src/emc/radiated.rs`, jouleon/jouleon#453): estimate from a given current, no
+  schematic needed. Sources stay separate, limits are never converted to another distance, and no
+  text may say that a limit is met. `tests/v18.rs`.
 - Template recognition (`src/recognise.rs`, jouleon/jouleon#410): rules on the nets, no AI, for
   every schematic. A new template needs its circuit in `PATTERNS`; `tests/recognise.rs` checks
   that every template recognises itself.

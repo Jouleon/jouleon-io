@@ -1,0 +1,1671 @@
+{
+  "format_version": 17,
+  "name": "Half bridge with an EMC filter",
+  "units": "si",
+  "parts": [],
+  "thermal": {
+    "type": "per_device",
+    "t_ambient": 25.0,
+    "devices": []
+  },
+  "study": {
+    "type": "circuit",
+    "schematic": {
+      "title": "Half bridge behind an EMC filter (400 V, 15 A, 100 kHz)",
+      "symbols": [
+        {
+          "name": "V1",
+          "kind": "voltage_source",
+          "params": {
+            "waveform": {
+              "Dc": {
+                "value": 400.0
+              }
+            }
+          },
+          "position": {
+            "x": -84,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "R1",
+          "kind": "resistor",
+          "params": {
+            "r": 1.0
+          },
+          "position": {
+            "x": -78,
+            "y": -2
+          },
+          "rotation": 90,
+          "mirror": false
+        },
+        {
+          "name": "LISN1",
+          "kind": "lisn",
+          "params": {
+            "l": 0.00005,
+            "c_supply": 1e-6,
+            "c_couple": 1e-7,
+            "r_measure": 50.0,
+            "r_bleed": 1000000.0
+          },
+          "position": {
+            "x": -70,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "C1",
+          "kind": "capacitor",
+          "params": {
+            "c": 0.00001,
+            "v0": 392.0
+          },
+          "position": {
+            "x": 9,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false,
+          "parasitics": {
+            "esr": 0.005,
+            "esl": 2e-8
+          }
+        },
+        {
+          "name": "C2",
+          "kind": "capacitor",
+          "params": {
+            "c": 1e-6,
+            "v0": 392.0
+          },
+          "position": {
+            "x": 13,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false,
+          "parasitics": {
+            "esr": 0.02,
+            "esl": 1e-8
+          }
+        },
+        {
+          "name": "C3",
+          "kind": "capacitor",
+          "params": {
+            "c": 4.7e-9,
+            "v0": 196.0
+          },
+          "position": {
+            "x": 17,
+            "y": -3
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "C4",
+          "kind": "capacitor",
+          "params": {
+            "c": 4.7e-9,
+            "v0": 196.0
+          },
+          "position": {
+            "x": 17,
+            "y": 3
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "Q1",
+          "kind": "mosfet",
+          "params": {
+            "r_on": 0.04,
+            "r_off": 100000000.0,
+            "gate": {
+              "f_sw": 100000.0,
+              "duty": 0.5,
+              "phase": 0.0,
+              "t_dead": 2e-7,
+              "complementary": false
+            },
+            "body_diode": {
+              "r_on": 0.02,
+              "v_f0": 2.5
+            }
+          },
+          "position": {
+            "x": 24,
+            "y": -3
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "Q2",
+          "kind": "mosfet",
+          "params": {
+            "r_on": 0.04,
+            "r_off": 100000000.0,
+            "gate": {
+              "f_sw": 100000.0,
+              "duty": 0.5,
+              "phase": 0.0,
+              "t_dead": 2e-7,
+              "complementary": true
+            },
+            "body_diode": {
+              "r_on": 0.02,
+              "v_f0": 2.5
+            }
+          },
+          "position": {
+            "x": 24,
+            "y": 3
+          },
+          "rotation": 0,
+          "mirror": false,
+          "parasitics": {
+            "c_case": 1e-10
+          }
+        },
+        {
+          "name": "I1",
+          "kind": "current_source",
+          "params": {
+            "waveform": {
+              "Dc": {
+                "value": 15.0
+              }
+            }
+          },
+          "position": {
+            "x": 30,
+            "y": 3
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "ground",
+          "position": {
+            "x": -70,
+            "y": 6
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "ground",
+          "position": {
+            "x": 19,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "sw"
+          },
+          "position": {
+            "x": 28,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "line_1"
+          },
+          "position": {
+            "x": 3,
+            "y": -2
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "line_2"
+          },
+          "position": {
+            "x": 3,
+            "y": 2
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "C5",
+          "kind": "capacitor",
+          "params": {
+            "c": 1e-6,
+            "v0": 400.0
+          },
+          "position": {
+            "x": -61,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false,
+          "parasitics": {
+            "esr": 0.01,
+            "esl": 1.5e-8
+          }
+        },
+        {
+          "name": "L1",
+          "kind": "inductor",
+          "params": {
+            "l": 1.5e-6,
+            "i0": 7.24
+          },
+          "position": {
+            "x": -55,
+            "y": -2
+          },
+          "rotation": 270,
+          "mirror": false,
+          "parasitics": {
+            "c_par": 2e-11,
+            "r_par": 2700.0
+          }
+        },
+        {
+          "name": "L2",
+          "kind": "inductor",
+          "params": {
+            "l": 1.5e-6,
+            "i0": -7.24
+          },
+          "position": {
+            "x": -55,
+            "y": 2
+          },
+          "rotation": 270,
+          "mirror": false,
+          "parasitics": {
+            "c_par": 2e-11,
+            "r_par": 2700.0
+          }
+        },
+        {
+          "name": "L3",
+          "kind": "cm_choke",
+          "params": {
+            "l_m": 0.00014925,
+            "l_leak": 7.5e-7,
+            "r": 0.005,
+            "permeability": [
+              {
+                "f": 10000.0,
+                "mu_re": 5000.0,
+                "mu_im": 50.0
+              },
+              {
+                "f": 12589.0,
+                "mu_re": 4999.0,
+                "mu_im": 62.94
+              },
+              {
+                "f": 15849.0,
+                "mu_re": 4999.0,
+                "mu_im": 79.23
+              },
+              {
+                "f": 19953.0,
+                "mu_re": 4998.0,
+                "mu_im": 99.73
+              },
+              {
+                "f": 25119.0,
+                "mu_re": 4997.0,
+                "mu_im": 125.5
+              },
+              {
+                "f": 31623.0,
+                "mu_re": 4995.0,
+                "mu_im": 158.0
+              },
+              {
+                "f": 39811.0,
+                "mu_re": 4992.0,
+                "mu_im": 198.7
+              },
+              {
+                "f": 50119.0,
+                "mu_re": 4987.0,
+                "mu_im": 250.0
+              },
+              {
+                "f": 63096.0,
+                "mu_re": 4980.0,
+                "mu_im": 314.2
+              },
+              {
+                "f": 79433.0,
+                "mu_re": 4969.0,
+                "mu_im": 394.7
+              },
+              {
+                "f": 100000.0,
+                "mu_re": 4950.0,
+                "mu_im": 495.0
+              },
+              {
+                "f": 125893.0,
+                "mu_re": 4922.0,
+                "mu_im": 619.6
+              },
+              {
+                "f": 158489.0,
+                "mu_re": 4877.0,
+                "mu_im": 773.0
+              },
+              {
+                "f": 199526.0,
+                "mu_re": 4809.0,
+                "mu_im": 959.4
+              },
+              {
+                "f": 251189.0,
+                "mu_re": 4703.0,
+                "mu_im": 1181.0
+              },
+              {
+                "f": 316228.0,
+                "mu_re": 4545.0,
+                "mu_im": 1437.0
+              },
+              {
+                "f": 398107.0,
+                "mu_re": 4316.0,
+                "mu_im": 1718.0
+              },
+              {
+                "f": 501187.0,
+                "mu_re": 3996.0,
+                "mu_im": 2003.0
+              },
+              {
+                "f": 630957.0,
+                "mu_re": 3576.0,
+                "mu_im": 2256.0
+              },
+              {
+                "f": 794328.0,
+                "mu_re": 3066.0,
+                "mu_im": 2435.0
+              },
+              {
+                "f": 1000000.0,
+                "mu_re": 2500.0,
+                "mu_im": 2500.0
+              },
+              {
+                "f": 1258925.0,
+                "mu_re": 1934.0,
+                "mu_im": 2435.0
+              },
+              {
+                "f": 1584893.0,
+                "mu_re": 1424.0,
+                "mu_im": 2256.0
+              },
+              {
+                "f": 1995262.0,
+                "mu_re": 1004.0,
+                "mu_im": 2003.0
+              },
+              {
+                "f": 2511886.0,
+                "mu_re": 684.0,
+                "mu_im": 1718.0
+              },
+              {
+                "f": 3162278.0,
+                "mu_re": 454.5,
+                "mu_im": 1437.0
+              },
+              {
+                "f": 3981072.0,
+                "mu_re": 296.8,
+                "mu_im": 1181.0
+              },
+              {
+                "f": 5011872.0,
+                "mu_re": 191.4,
+                "mu_im": 959.4
+              },
+              {
+                "f": 6309573.0,
+                "mu_re": 122.5,
+                "mu_im": 773.0
+              },
+              {
+                "f": 7943282.0,
+                "mu_re": 78.01,
+                "mu_im": 619.6
+              },
+              {
+                "f": 10000000.0,
+                "mu_re": 49.5,
+                "mu_im": 495.0
+              },
+              {
+                "f": 12589254.0,
+                "mu_re": 31.35,
+                "mu_im": 394.7
+              },
+              {
+                "f": 15848932.0,
+                "mu_re": 19.83,
+                "mu_im": 314.2
+              },
+              {
+                "f": 19952623.0,
+                "mu_re": 12.53,
+                "mu_im": 250.0
+              },
+              {
+                "f": 25118864.0,
+                "mu_re": 7.912,
+                "mu_im": 198.7
+              },
+              {
+                "f": 31622777.0,
+                "mu_re": 4.995,
+                "mu_im": 158.0
+              },
+              {
+                "f": 39810717.0,
+                "mu_re": 3.153,
+                "mu_im": 125.5
+              },
+              {
+                "f": 50118723.0,
+                "mu_re": 1.99,
+                "mu_im": 99.72
+              },
+              {
+                "f": 63095734.0,
+                "mu_re": 1.256,
+                "mu_im": 79.22
+              },
+              {
+                "f": 79432823.0,
+                "mu_re": 0.7923,
+                "mu_im": 62.94
+              },
+              {
+                "f": 100000000.0,
+                "mu_re": 0.5,
+                "mu_im": 50.0
+              }
+            ]
+          },
+          "position": {
+            "x": -49,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false,
+          "parasitics": {
+            "c_par": 2e-11
+          }
+        },
+        {
+          "name": "C6",
+          "kind": "capacitor",
+          "params": {
+            "c": 2.2e-8,
+            "v0": 200.0
+          },
+          "position": {
+            "x": -43,
+            "y": -4
+          },
+          "rotation": 180,
+          "mirror": false,
+          "parasitics": {
+            "esr": 0.05,
+            "esl": 8e-9
+          }
+        },
+        {
+          "name": "",
+          "kind": "ground",
+          "position": {
+            "x": -43,
+            "y": -6
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "C7",
+          "kind": "capacitor",
+          "params": {
+            "c": 2.2e-8,
+            "v0": -200.0
+          },
+          "position": {
+            "x": -43,
+            "y": 4
+          },
+          "rotation": 0,
+          "mirror": false,
+          "parasitics": {
+            "esr": 0.05,
+            "esl": 8e-9
+          }
+        },
+        {
+          "name": "",
+          "kind": "ground",
+          "position": {
+            "x": -43,
+            "y": 6
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "C8",
+          "kind": "capacitor",
+          "params": {
+            "c": 1e-6,
+            "v0": 400.0
+          },
+          "position": {
+            "x": -37,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false,
+          "parasitics": {
+            "esr": 0.01,
+            "esl": 1.5e-8
+          }
+        },
+        {
+          "name": "L4",
+          "kind": "inductor",
+          "params": {
+            "l": 1.5e-6,
+            "i0": 7.24
+          },
+          "position": {
+            "x": -31,
+            "y": -2
+          },
+          "rotation": 270,
+          "mirror": false,
+          "parasitics": {
+            "c_par": 2e-11,
+            "r_par": 2700.0
+          }
+        },
+        {
+          "name": "L5",
+          "kind": "inductor",
+          "params": {
+            "l": 1.5e-6,
+            "i0": -7.24
+          },
+          "position": {
+            "x": -31,
+            "y": 2
+          },
+          "rotation": 270,
+          "mirror": false,
+          "parasitics": {
+            "c_par": 2e-11,
+            "r_par": 2700.0
+          }
+        },
+        {
+          "name": "L6",
+          "kind": "cm_choke",
+          "params": {
+            "l_m": 0.00014925,
+            "l_leak": 7.5e-7,
+            "r": 0.005,
+            "permeability": [
+              {
+                "f": 10000.0,
+                "mu_re": 5000.0,
+                "mu_im": 50.0
+              },
+              {
+                "f": 12589.0,
+                "mu_re": 4999.0,
+                "mu_im": 62.94
+              },
+              {
+                "f": 15849.0,
+                "mu_re": 4999.0,
+                "mu_im": 79.23
+              },
+              {
+                "f": 19953.0,
+                "mu_re": 4998.0,
+                "mu_im": 99.73
+              },
+              {
+                "f": 25119.0,
+                "mu_re": 4997.0,
+                "mu_im": 125.5
+              },
+              {
+                "f": 31623.0,
+                "mu_re": 4995.0,
+                "mu_im": 158.0
+              },
+              {
+                "f": 39811.0,
+                "mu_re": 4992.0,
+                "mu_im": 198.7
+              },
+              {
+                "f": 50119.0,
+                "mu_re": 4987.0,
+                "mu_im": 250.0
+              },
+              {
+                "f": 63096.0,
+                "mu_re": 4980.0,
+                "mu_im": 314.2
+              },
+              {
+                "f": 79433.0,
+                "mu_re": 4969.0,
+                "mu_im": 394.7
+              },
+              {
+                "f": 100000.0,
+                "mu_re": 4950.0,
+                "mu_im": 495.0
+              },
+              {
+                "f": 125893.0,
+                "mu_re": 4922.0,
+                "mu_im": 619.6
+              },
+              {
+                "f": 158489.0,
+                "mu_re": 4877.0,
+                "mu_im": 773.0
+              },
+              {
+                "f": 199526.0,
+                "mu_re": 4809.0,
+                "mu_im": 959.4
+              },
+              {
+                "f": 251189.0,
+                "mu_re": 4703.0,
+                "mu_im": 1181.0
+              },
+              {
+                "f": 316228.0,
+                "mu_re": 4545.0,
+                "mu_im": 1437.0
+              },
+              {
+                "f": 398107.0,
+                "mu_re": 4316.0,
+                "mu_im": 1718.0
+              },
+              {
+                "f": 501187.0,
+                "mu_re": 3996.0,
+                "mu_im": 2003.0
+              },
+              {
+                "f": 630957.0,
+                "mu_re": 3576.0,
+                "mu_im": 2256.0
+              },
+              {
+                "f": 794328.0,
+                "mu_re": 3066.0,
+                "mu_im": 2435.0
+              },
+              {
+                "f": 1000000.0,
+                "mu_re": 2500.0,
+                "mu_im": 2500.0
+              },
+              {
+                "f": 1258925.0,
+                "mu_re": 1934.0,
+                "mu_im": 2435.0
+              },
+              {
+                "f": 1584893.0,
+                "mu_re": 1424.0,
+                "mu_im": 2256.0
+              },
+              {
+                "f": 1995262.0,
+                "mu_re": 1004.0,
+                "mu_im": 2003.0
+              },
+              {
+                "f": 2511886.0,
+                "mu_re": 684.0,
+                "mu_im": 1718.0
+              },
+              {
+                "f": 3162278.0,
+                "mu_re": 454.5,
+                "mu_im": 1437.0
+              },
+              {
+                "f": 3981072.0,
+                "mu_re": 296.8,
+                "mu_im": 1181.0
+              },
+              {
+                "f": 5011872.0,
+                "mu_re": 191.4,
+                "mu_im": 959.4
+              },
+              {
+                "f": 6309573.0,
+                "mu_re": 122.5,
+                "mu_im": 773.0
+              },
+              {
+                "f": 7943282.0,
+                "mu_re": 78.01,
+                "mu_im": 619.6
+              },
+              {
+                "f": 10000000.0,
+                "mu_re": 49.5,
+                "mu_im": 495.0
+              },
+              {
+                "f": 12589254.0,
+                "mu_re": 31.35,
+                "mu_im": 394.7
+              },
+              {
+                "f": 15848932.0,
+                "mu_re": 19.83,
+                "mu_im": 314.2
+              },
+              {
+                "f": 19952623.0,
+                "mu_re": 12.53,
+                "mu_im": 250.0
+              },
+              {
+                "f": 25118864.0,
+                "mu_re": 7.912,
+                "mu_im": 198.7
+              },
+              {
+                "f": 31622777.0,
+                "mu_re": 4.995,
+                "mu_im": 158.0
+              },
+              {
+                "f": 39810717.0,
+                "mu_re": 3.153,
+                "mu_im": 125.5
+              },
+              {
+                "f": 50118723.0,
+                "mu_re": 1.99,
+                "mu_im": 99.72
+              },
+              {
+                "f": 63095734.0,
+                "mu_re": 1.256,
+                "mu_im": 79.22
+              },
+              {
+                "f": 79432823.0,
+                "mu_re": 0.7923,
+                "mu_im": 62.94
+              },
+              {
+                "f": 100000000.0,
+                "mu_re": 0.5,
+                "mu_im": 50.0
+              }
+            ]
+          },
+          "position": {
+            "x": -25,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false,
+          "parasitics": {
+            "c_par": 2e-11
+          }
+        },
+        {
+          "name": "C9",
+          "kind": "capacitor",
+          "params": {
+            "c": 2.2e-8,
+            "v0": 200.0
+          },
+          "position": {
+            "x": -19,
+            "y": -4
+          },
+          "rotation": 180,
+          "mirror": false,
+          "parasitics": {
+            "esr": 0.05,
+            "esl": 8e-9
+          }
+        },
+        {
+          "name": "",
+          "kind": "ground",
+          "position": {
+            "x": -19,
+            "y": -6
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "C10",
+          "kind": "capacitor",
+          "params": {
+            "c": 2.2e-8,
+            "v0": -200.0
+          },
+          "position": {
+            "x": -19,
+            "y": 4
+          },
+          "rotation": 0,
+          "mirror": false,
+          "parasitics": {
+            "esr": 0.05,
+            "esl": 8e-9
+          }
+        },
+        {
+          "name": "",
+          "kind": "ground",
+          "position": {
+            "x": -19,
+            "y": 6
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "R2",
+          "kind": "resistor",
+          "params": {
+            "r": 2.2
+          },
+          "position": {
+            "x": -13,
+            "y": -4
+          },
+          "rotation": 180,
+          "mirror": false
+        },
+        {
+          "name": "C11",
+          "kind": "capacitor",
+          "params": {
+            "c": 5.6e-6,
+            "v0": 400.0
+          },
+          "position": {
+            "x": -7,
+            "y": -4
+          },
+          "rotation": 0,
+          "mirror": false,
+          "parasitics": {
+            "esl": 1.5e-8
+          }
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "line_1"
+          },
+          "position": {
+            "x": -9,
+            "y": -2
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "line_2"
+          },
+          "position": {
+            "x": -7,
+            "y": 2
+          },
+          "rotation": 0,
+          "mirror": false
+        }
+      ],
+      "wires": [
+        {
+          "points": [
+            {
+              "x": -84,
+              "y": -2
+            },
+            {
+              "x": -80,
+              "y": -2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -76,
+              "y": -2
+            },
+            {
+              "x": -73,
+              "y": -2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -84,
+              "y": 2
+            },
+            {
+              "x": -73,
+              "y": 2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -70,
+              "y": 4
+            },
+            {
+              "x": -70,
+              "y": 6
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 3,
+              "y": -2
+            },
+            {
+              "x": 5,
+              "y": -2
+            },
+            {
+              "x": 5,
+              "y": -6
+            },
+            {
+              "x": 24,
+              "y": -6
+            },
+            {
+              "x": 24,
+              "y": -5
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 3,
+              "y": 2
+            },
+            {
+              "x": 5,
+              "y": 2
+            },
+            {
+              "x": 5,
+              "y": 6
+            },
+            {
+              "x": 30,
+              "y": 6
+            },
+            {
+              "x": 30,
+              "y": 5
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 9,
+              "y": -6
+            },
+            {
+              "x": 9,
+              "y": -2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 9,
+              "y": 2
+            },
+            {
+              "x": 9,
+              "y": 6
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 13,
+              "y": -6
+            },
+            {
+              "x": 13,
+              "y": -2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 13,
+              "y": 2
+            },
+            {
+              "x": 13,
+              "y": 6
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 17,
+              "y": -6
+            },
+            {
+              "x": 17,
+              "y": -5
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 17,
+              "y": 5
+            },
+            {
+              "x": 17,
+              "y": 6
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 17,
+              "y": -1
+            },
+            {
+              "x": 17,
+              "y": 1
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 17,
+              "y": 0
+            },
+            {
+              "x": 19,
+              "y": 0
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 24,
+              "y": -1
+            },
+            {
+              "x": 24,
+              "y": 1
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 24,
+              "y": 0
+            },
+            {
+              "x": 30,
+              "y": 0
+            },
+            {
+              "x": 30,
+              "y": 1
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 24,
+              "y": 5
+            },
+            {
+              "x": 24,
+              "y": 6
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -67,
+              "y": -2
+            },
+            {
+              "x": -61,
+              "y": -2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -67,
+              "y": 2
+            },
+            {
+              "x": -61,
+              "y": 2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -61,
+              "y": -2
+            },
+            {
+              "x": -57,
+              "y": -2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -61,
+              "y": 2
+            },
+            {
+              "x": -57,
+              "y": 2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -53,
+              "y": -2
+            },
+            {
+              "x": -51,
+              "y": -2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -53,
+              "y": 2
+            },
+            {
+              "x": -51,
+              "y": 2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -47,
+              "y": -2
+            },
+            {
+              "x": -43,
+              "y": -2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -47,
+              "y": 2
+            },
+            {
+              "x": -43,
+              "y": 2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -43,
+              "y": -2
+            },
+            {
+              "x": -37,
+              "y": -2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -43,
+              "y": 2
+            },
+            {
+              "x": -37,
+              "y": 2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -37,
+              "y": -2
+            },
+            {
+              "x": -33,
+              "y": -2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -37,
+              "y": 2
+            },
+            {
+              "x": -33,
+              "y": 2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -29,
+              "y": -2
+            },
+            {
+              "x": -27,
+              "y": -2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -29,
+              "y": 2
+            },
+            {
+              "x": -27,
+              "y": 2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -23,
+              "y": -2
+            },
+            {
+              "x": -19,
+              "y": -2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -23,
+              "y": 2
+            },
+            {
+              "x": -19,
+              "y": 2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -19,
+              "y": -2
+            },
+            {
+              "x": -13,
+              "y": -2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -19,
+              "y": 2
+            },
+            {
+              "x": -7,
+              "y": 2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -13,
+              "y": -6
+            },
+            {
+              "x": -7,
+              "y": -6
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -7,
+              "y": -2
+            },
+            {
+              "x": -7,
+              "y": 2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": -13,
+              "y": -2
+            },
+            {
+              "x": -9,
+              "y": -2
+            }
+          ]
+        }
+      ],
+      "junctions": [
+        {
+          "x": 9,
+          "y": -6
+        },
+        {
+          "x": 13,
+          "y": -6
+        },
+        {
+          "x": 17,
+          "y": -6
+        },
+        {
+          "x": 9,
+          "y": 6
+        },
+        {
+          "x": 13,
+          "y": 6
+        },
+        {
+          "x": 17,
+          "y": 6
+        },
+        {
+          "x": 24,
+          "y": 6
+        },
+        {
+          "x": 17,
+          "y": 0
+        },
+        {
+          "x": 24,
+          "y": 0
+        }
+      ]
+    },
+    "analysis": {
+      "mode": "transient",
+      "t_stop": 0.001,
+      "h_max": 1e-7,
+      "dc_start": false,
+      "emc": {
+        "limits": [
+          "cispr11-group1-class-a"
+        ],
+        "edges": {
+          "t_dead": 0.0,
+          "t_j": 25.0,
+          "l_stray": 1e-8,
+          "drive": {
+            "v_on": 15.0,
+            "v_off": -4.0,
+            "r_g_on": 10.0,
+            "r_g_off": 10.0,
+            "t_edge": 5e-9
+          },
+          "device": {
+            "id": "example-detailed-sic-1200v",
+            "description": "Generic 1200 V, 40 mΩ SiC MOSFET with detailed edges (example values)",
+            "v_ds_max": 1200.0,
+            "transfer": [
+              {
+                "v_gs": 8.0,
+                "i_d": 35.0
+              },
+              {
+                "v_gs": 11.0,
+                "i_d": 105.0
+              }
+            ],
+            "alpha": 1.6,
+            "v_th_tc": -0.008,
+            "mobility_exp": 0.5,
+            "lambda": 0.0,
+            "dibl": 0.0,
+            "v_gs_on": 15.0,
+            "r_ds_on_25": 0.04,
+            "r_ds_on_tc": 0.005,
+            "capacitances": [
+              {
+                "v_ds": 0.0,
+                "c_iss": 2.4e-9,
+                "c_oss": 1.9e-9,
+                "c_rss": 4e-10
+              },
+              {
+                "v_ds": 10.0,
+                "c_iss": 2.1e-9,
+                "c_oss": 9e-10,
+                "c_rss": 1e-10
+              },
+              {
+                "v_ds": 50.0,
+                "c_iss": 2.025e-9,
+                "c_oss": 3.5e-10,
+                "c_rss": 2.5e-11
+              },
+              {
+                "v_ds": 200.0,
+                "c_iss": 2.015e-9,
+                "c_oss": 1.6e-10,
+                "c_rss": 1.5e-11
+              },
+              {
+                "v_ds": 800.0,
+                "c_iss": 2.01e-9,
+                "c_oss": 9e-11,
+                "c_rss": 1e-11
+              }
+            ],
+            "r_g_int": 2.0,
+            "body": {
+              "v_f0": 2.5,
+              "v_f0_tc": -0.002,
+              "r_f": 0.02,
+              "r_f_tc": 0.0,
+              "recovery": {
+                "i_f": 30.0,
+                "di_dt": 2000000000.0,
+                "q_rr": 1e-7,
+                "i_rm": 12.0
+              }
+            },
+            "package": {
+              "l_d": 3e-9,
+              "l_s": 5e-9,
+              "l_g": 5e-9,
+              "kelvin_source": true
+            },
+            "source": {
+              "kind": "example",
+              "note": "Illustrative values for demos and tests; not taken from any datasheet."
+            }
+          }
+        },
+        "settle_periods": 2,
+        "filter": {
+          "converter": [
+            "line_1",
+            "line_2"
+          ],
+          "terminations": {
+            "source_cm": {
+              "r": 50.0,
+              "l": 0.0,
+              "c": null
+            },
+            "load_cm": {
+              "r": 50.0,
+              "l": 0.0,
+              "c": null
+            },
+            "source_dm": {
+              "r": 50.0,
+              "l": 0.0,
+              "c": null
+            },
+            "load_dm": {
+              "r": 50.0,
+              "l": 0.0,
+              "c": null
+            }
+          },
+          "supply": {
+            "r": 0.0,
+            "l": 0.0,
+            "c": null
+          }
+        }
+      },
+      "passives": [
+        {
+          "symbol": "L3",
+          "type": "choke",
+          "r_th": 15.0
+        },
+        {
+          "symbol": "L6",
+          "type": "choke",
+          "r_th": 15.0
+        },
+        {
+          "symbol": "C5",
+          "type": "capacitor",
+          "esr": 0.01,
+          "r_th": 25.0
+        },
+        {
+          "symbol": "C8",
+          "type": "capacitor",
+          "esr": 0.01,
+          "r_th": 25.0
+        }
+      ]
+    }
+  },
+  "simulation": {
+    "mode": "analytic"
+  }
+}

@@ -7,6 +7,8 @@
 //! `jouleon-library`. [`read_measurement`] reads a measured curve from a CSV file, and
 //! [`emission_netlist`] writes the circuit as a SPICE netlist.
 //!
+//! [`analyse_radiated`] estimates the field strength of cables and loops from 30 MHz on, without a schematic.
+//!
 //! This module maps data; the calculation is in `jouleon-core`. The result carries [`EmissionNote`]s
 //! about what it does not contain. It never says that a limit is met: that is for a measurement.
 
@@ -15,6 +17,7 @@ mod chain;
 mod filter;
 mod insert;
 mod measurement;
+mod radiated;
 mod tradeoff;
 
 use jouleon_core::circuit::detailed::{GateDrive, WindowIgbt};
@@ -33,7 +36,15 @@ pub use assistant::{
 };
 pub use filter::{analyse_filter, FilterAnalysis, FilterSettings, STABILITY_RESERVE};
 pub use insert::insert_network;
-pub use measurement::{limit_from_csv, read_measurement, MeasuredCurve, Measurement};
+pub use measurement::{
+    limit_from_csv, radiated_limit_from_csv, read_current, read_measurement, MeasuredCurve,
+    Measurement,
+};
+pub use radiated::{
+    analyse_radiated, current_from_curve, AllowedResult, CurrentCurve, CurrentDetector,
+    RadiatedAnalysis, RadiatedLimitResult, RadiatedNote, RadiatedSettings, RadiatedSource,
+    SetupResult, SourceResult, SourceShape, MAX_CURRENT_POINTS, MAX_SETUPS, MAX_SOURCES,
+};
 pub use tradeoff::{
     apply_trade_off, apply_trade_off_to_circuit, trade_off, trade_off_project, TradeOffPoint,
     TradeOffResult, TradeOffSettings, MAX_TRADE_OFF_POINTS,
@@ -145,6 +156,9 @@ pub struct EmcSettings {
     /// The filter to evaluate, since format version 17; `None`: no filter was marked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter: Option<FilterSettings>,
+    /// Estimate of the radiated emission, since format version 18; `None`: not used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radiated: Option<RadiatedSettings>,
 }
 
 impl Default for EmcSettings {
@@ -156,6 +170,7 @@ impl Default for EmcSettings {
             edges: None,
             settle_periods: default_settle(),
             filter: None,
+            radiated: None,
         }
     }
 }
@@ -191,6 +206,9 @@ impl EmcSettings {
         }
         if let Some(f) = &self.filter {
             f.validate()?;
+        }
+        if let Some(r) = &self.radiated {
+            r.validate().map_err(|e| format!("emc.radiated: {e}"))?;
         }
         Ok(())
     }

@@ -1,7 +1,8 @@
-//! Measured disturbance voltage and limit tables from CSV files.
+//! Measured disturbance voltage or cable current and limit tables from CSV files.
 
+use jouleon_core::emc::radiated::AntennaSetup;
 use jouleon_core::emc::{LimitLine, LimitPoint};
-use jouleon_library::EmissionLimit;
+use jouleon_library::{EmissionLimit, RadiatedLimit};
 use serde::{Deserialize, Serialize};
 
 /// Level in dBµV of 1 mW into 50 Ω: 10·lg(1 mW · 50 Ω / (1 µV)²).
@@ -14,8 +15,39 @@ pub struct MeasuredCurve {
     pub name: String,
     /// Frequencies in Hz, ascending.
     pub f: Vec<f64>,
-    /// Levels in dBµV.
+    /// Levels in dBµV ([`read_measurement`]) or dBµA ([`read_current`]).
     pub level: Vec<f64>,
+}
+
+/// What the levels of a file are.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Quantity {
+    /// Voltage at 50 Ω, in dBµV.
+    Voltage,
+    /// Current in dBµA; with the transfer impedance of the probe in dBΩ also from a voltage.
+    Current(Option<f64>),
+    /// Field strength in dBµV/m.
+    Field,
+}
+
+impl Quantity {
+    /// Error text for the unit in `text`.
+    fn wrong(self, text: &str) -> String {
+        let wanted = match self {
+            Self::Voltage => "a disturbance voltage in dBµV, dBmV or dBm (at 50 Ω)",
+            Self::Current(_) => "a current in dBµA or dBmA",
+            Self::Field => "a field strength in dBµV/m",
+        };
+        format!("\"{}\" is not {wanted}", text.trim())
+    }
+
+    /// Offset of a level without a unit.
+    fn plain(self) -> f64 {
+        match self {
+            Self::Current(Some(z)) => -z,
+            _ => 0.0,
+        }
+    }
 }
 
 /// Content of a measurement file.
@@ -56,17 +88,9 @@ fn frequency_unit(text: &str) -> Option<f64> {
         .map(|(_, k)| k)
 }
 
-/// Error text for a unit that is not a voltage level.
-fn not_a_level(text: &str) -> String {
-    format!(
-        "\"{}\" is not a disturbance voltage in dBµV, dBmV or dBm (at 50 Ω)",
-        text.trim()
-    )
-}
-
-/// Offset to dBµV of the level unit named in `text`: `Ok(None)` for none, an error for another
-/// unit in dB. "dB(µV)", "dB [µV]" and "dBµV" are the same.
-fn level_unit(text: &str) -> Result<Option<f64>, String> {
+/// Offset to the unit of `quantity` of the level unit named in `text`: `Ok(None)` for none, an error for
+/// another unit in dB. "dB(µV)", "dB [µV]" and "dBµV" are the same.
+fn level_unit(text: &str, quantity: Quantity) -> Result<Option<f64>, String> {
     let t = text.to_lowercase().replace(['µ', 'μ'], "u");
     let Some(rest) = t.match_indices("db").find_map(|(k, _)| {
         let word = t[..k].ends_with(char::is_alphabetic);
@@ -88,22 +112,42 @@ fn level_unit(text: &str) -> Result<Option<f64>, String> {
     let per = behind
         .trim_start_matches([')', ']', '}'])
         .starts_with(['/', '·']);
-    match unit {
-        "" => Ok(None),
-        _ if per => Err(not_a_level(text)),
-        "uv" => Ok(Some(0.0)),
-        "mv" => Ok(Some(60.0)),
-        "m" | "mw" => Ok(Some(DBM_50_OHM)),
-        _ => Err(not_a_level(text)),
-    }
+    let voltage = match unit {
+        "" => return Ok(None),
+        "uv" => Some(0.0),
+        "mv" => Some(60.0),
+        "m" | "mw" => Some(DBM_50_OHM),
+        _ => None,
+    };
+    let offset = match quantity {
+        Quantity::Field if per && unit == "uv" => Some(0.0),
+        Quantity::Field => None,
+        _ if per => None,
+        Quantity::Voltage => voltage,
+        Quantity::Current(probe) => match unit {
+            "ua" => Some(0.0),
+            "ma" => Some(60.0),
+            _ => match (voltage, probe) {
+                (Some(v), Some(z)) => Some(v - z),
+                (Some(_), None) => {
+                    return Err(format!(
+                    "\"{}\" is a voltage: enter the transfer impedance of the current probe in dBΩ",
+                    text.trim()
+                ))
+                }
+                _ => None,
+            },
+        },
+    };
+    offset.map(Some).ok_or_else(|| quantity.wrong(text))
 }
 
-/// Whether the column title `cell` names a voltage that is not a level, e.g. "V (mV)".
-fn in_volts(cell: &str) -> bool {
+/// Whether the column title `cell` names a value that is not a level, e.g. "V (mV)".
+fn not_in_db(cell: &str) -> bool {
     let t = cell.to_lowercase().replace(['µ', 'μ'], "u");
     t.split(['(', '[', '/', ')', ']'])
         .skip(1)
-        .any(|u| ["v", "mv", "uv"].contains(&u.trim()))
+        .any(|u| ["v", "mv", "uv", "a", "ma", "ua"].contains(&u.trim()))
 }
 
 /// Column title without a unit in brackets.
@@ -128,6 +172,28 @@ fn title(cell: &str) -> String {
 /// Errors (text for the user): no values, a frequency without a unit, frequencies that do not
 /// ascend or are not > 0 Hz, a unit that is not a voltage.
 pub fn read_measurement(text: &str, f_unit: Option<f64>) -> Result<Measurement, String> {
+    read_levels(text, f_unit, Quantity::Voltage)
+}
+
+/// Reads the current of a cable from a file in the format of [`read_measurement`], in dBµA (also from dBmA).
+///
+/// With `probe`, the transfer impedance of the current probe in dBΩ (dB over 1 Ω), the file may hold the voltage of
+/// the probe at 50 Ω instead: I in dBµA = V in dBµV − Z_T in dBΩ. A column without a unit then is a voltage in
+/// dBµV, else a current in dBµA.
+///
+/// Errors: those of [`read_measurement`], a voltage without `probe`.
+pub fn read_current(
+    text: &str,
+    f_unit: Option<f64>,
+    probe: Option<f64>,
+) -> Result<Measurement, String> {
+    if probe.is_some_and(|z| !z.is_finite()) {
+        return Err("the transfer impedance of the probe must be finite".into());
+    }
+    read_levels(text, f_unit, Quantity::Current(probe))
+}
+
+fn read_levels(text: &str, f_unit: Option<f64>, quantity: Quantity) -> Result<Measurement, String> {
     crate::check_file_size(text.len() as u64).map_err(|e| e.to_string())?;
     if f_unit.is_some_and(|k| !(k.is_finite() && k > 0.0)) {
         return Err("the frequency unit must be > 0 Hz".into());
@@ -200,7 +266,7 @@ pub fn read_measurement(text: &str, f_unit: Option<f64>) -> Result<Measurement, 
         .iter()
         .rev()
         .filter(|l| no_setting(l))
-        .map(|l| level_unit(l))
+        .map(|l| level_unit(l, quantity))
         .find(|u| !matches!(u, Ok(None)))
         .unwrap_or(Ok(None));
     let f: Vec<f64> = rows.iter().map(|r| r[0] * k_f).collect();
@@ -210,10 +276,10 @@ pub fn read_measurement(text: &str, f_unit: Option<f64>) -> Result<Measurement, 
     let mut curves = Vec::new();
     for k in 1..columns {
         let cell = in_front(k).unwrap_or_default();
-        let offset = match level_unit(cell)? {
+        let offset = match level_unit(cell, quantity)? {
             Some(x) => x,
-            None if in_volts(cell) => return Err(not_a_level(cell)),
-            None => any.clone()?.unwrap_or(0.0),
+            None if not_in_db(cell) => return Err(quantity.wrong(cell)),
+            None => any.clone()?.unwrap_or(quantity.plain()),
         };
         let name = title(cell);
         curves.push(MeasuredCurve {
@@ -243,7 +309,45 @@ pub fn limit_from_csv(
     name: &str,
     f_unit: Option<f64>,
 ) -> Result<EmissionLimit, String> {
-    let m = read_measurement(text, f_unit)?;
+    let [quasi_peak, average] = limit_lines(&read_measurement(text, f_unit)?)?;
+    let limit = EmissionLimit {
+        id: own_id(name),
+        name: name.trim().to_string(),
+        quasi_peak,
+        average,
+        network_l: None,
+        note: String::new(),
+        source: None,
+    };
+    limit.validate().map_err(|e| e.to_string())?;
+    Ok(limit)
+}
+
+/// Own limit `name` of the field strength in dBµV/m at `setup`, from a table as for [`limit_from_csv`].
+///
+/// Errors: those of [`limit_from_csv`]; a unit other than dBµV/m.
+pub fn radiated_limit_from_csv(
+    text: &str,
+    name: &str,
+    setup: AntennaSetup,
+    f_unit: Option<f64>,
+) -> Result<RadiatedLimit, String> {
+    let [quasi_peak, average] = limit_lines(&read_levels(text, f_unit, Quantity::Field)?)?;
+    let limit = RadiatedLimit {
+        id: own_id(name),
+        name: name.trim().to_string(),
+        setup,
+        quasi_peak,
+        average,
+        note: String::new(),
+        source: None,
+    };
+    limit.validate().map_err(|e| e.to_string())?;
+    Ok(limit)
+}
+
+/// Quasi-peak and average line of a limit table.
+fn limit_lines(m: &Measurement) -> Result<[Option<LimitLine>; 2], String> {
     if m.curves.len() > 2 {
         return Err("a limit table has a frequency and one or two limits".into());
     }
@@ -268,23 +372,18 @@ pub fn limit_from_csv(
             quasi_peak = line;
         }
     }
+    Ok([quasi_peak, average])
+}
+
+/// Id of the own limit `name`.
+fn own_id(name: &str) -> String {
     let slug: String = name
         .to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .collect::<Vec<_>>()
         .join("-");
-    let limit = EmissionLimit {
-        id: format!("own-{slug}"),
-        name: name.trim().to_string(),
-        quasi_peak,
-        average,
-        network_l: None,
-        note: String::new(),
-        source: None,
-    };
-    limit.validate().map_err(|e| e.to_string())?;
-    Ok(limit)
+    format!("own-{slug}")
 }
 
 #[cfg(test)]
@@ -382,6 +481,54 @@ mod tests {
             (m.curves[0].name.as_str(), m.curves[0].f[1]),
             ("column 2", 30e6)
         );
+    }
+
+    /// A probe of 0 dBΩ (1 Ω) gives 1 µV per µA; one of 20 dBΩ (10 Ω) gives ten times as much.
+    #[test]
+    fn currents_of_a_probe() {
+        let file = |unit: &str| format!("f (MHz),x ({unit})\n30,40\n100,50\n");
+        let level =
+            |unit: &str, probe| read_current(&file(unit), None, probe).unwrap().curves[0].level[0];
+        for probe in [None, Some(20.0)] {
+            assert_eq!(level("dBµA", probe), 40.0);
+            assert_eq!(level("dB(uA)", probe), 40.0);
+            assert_eq!(level("dBmA", probe), 100.0);
+        }
+        assert_eq!(level("dBµV", Some(0.0)), 40.0);
+        assert_eq!(level("dBµV", Some(20.0)), 20.0);
+        assert_eq!(level("dBmV", Some(20.0)), 80.0);
+        assert!((level("dBm", Some(0.0)) - 146.99).abs() < 0.01);
+        let e = read_current(&file("dBµV"), None, None).unwrap_err();
+        assert!(e.contains("transfer impedance"), "{e}");
+        for unit in ["dBµV/m", "dBµA/m", "mA", "A", "dBV"] {
+            assert!(
+                read_current(&file(unit), None, Some(0.0)).is_err(),
+                "{unit}"
+            );
+        }
+        assert!(read_current(&file("dBµA"), None, Some(f64::NAN)).is_err());
+        let bare = "f (Hz),Peak\n30e6,40\n40e6,40\n";
+        let one = |probe| read_current(bare, None, probe).unwrap().curves[0].level[0];
+        assert_eq!((one(None), one(Some(10.0))), (40.0, 30.0));
+    }
+
+    #[test]
+    fn own_limits_of_the_field_strength() {
+        let t = "f (MHz),QP (dBµV/m),AV (dB(µV/m))\n30,50,40\n300,60,50\n";
+        let l =
+            radiated_limit_from_csv(t, "CISPR 25 class 3", AntennaSetup::BENCH_1_M, None).unwrap();
+        assert_eq!(
+            (l.id.as_str(), l.setup.distance),
+            ("own-cispr-25-class-3", 1.0)
+        );
+        assert_eq!(l.average.unwrap().level_at(30e6), Some(40.0));
+        for unit in ["dBµV", "dBµA/m", "dBmV/m"] {
+            let t = format!("f (MHz),QP ({unit})\n30,50\n300,60\n");
+            assert!(
+                radiated_limit_from_csv(&t, "x", AntennaSetup::BENCH_1_M, None).is_err(),
+                "{unit}"
+            );
+        }
     }
 
     #[test]
