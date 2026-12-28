@@ -9,7 +9,8 @@ use crate::schematic::{GridPoint, Rotation, Schematic, Symbol, SymbolData, Wire}
 /// Net of the reference (protective earth) of an inserted network.
 const REFERENCE: &str = "PE";
 
-/// Moves the DC voltage source `source` (default: the only one of the circuit) to the left of the
+/// Moves the supply `source`, a DC or sine voltage source (default: the only DC voltage source of the
+/// circuit, else the only sine one), to the left of the
 /// circuit and connects it to the nets where it was through a new artificial network with the
 /// values `network`. Returns the name of the new symbol.
 ///
@@ -19,7 +20,7 @@ const REFERENCE: &str = "PE";
 /// reference with this label.
 ///
 /// Errors (text for the user; `schematic` is unchanged): the schematic is not valid, already has a
-/// network, or has no DC voltage source of this name (or not exactly one without a name).
+/// network, or has no such voltage source of this name (or not exactly one without a name).
 pub fn insert_network(
     schematic: &mut Schematic,
     source: Option<&str>,
@@ -30,23 +31,28 @@ pub fn insert_network(
         return Err("the schematic already has an artificial network".into());
     }
     let n = schematic.to_circuit().map_err(|e| e.to_string())?;
-    let is_dc = |s: &Symbol| {
-        matches!(
-            s.data,
-            SymbolData::VoltageSource {
-                waveform: Waveform::Dc { .. }
-            }
-        ) && source.is_none_or(|name| s.name == name)
+    let sources = |sine: bool| -> Vec<usize> {
+        let fits = |s: &Symbol| match &s.data {
+            SymbolData::VoltageSource { waveform } => match waveform {
+                Waveform::Dc { .. } => !sine,
+                Waveform::Sine { .. } => sine,
+                _ => false,
+            },
+            _ => false,
+        } && source.is_none_or(|name| s.name == name);
+        let all = schematic.symbols.iter().enumerate();
+        all.filter(|(_, s)| fits(s)).map(|(k, _)| k).collect()
     };
-    let found: Vec<usize> = (0..schematic.symbols.len())
-        .filter(|&k| is_dc(&schematic.symbols[k]))
-        .collect();
+    let mut found = sources(false);
+    if found.is_empty() {
+        found = sources(true);
+    }
     let &[k] = found.as_slice() else {
         return Err(match (source, found.len()) {
-            (Some(name), _) => format!("the circuit has no DC voltage source \"{name}\""),
-            (None, 0) => "the circuit has no DC voltage source as supply".into(),
+            (Some(name), _) => format!("the circuit has no DC or sine voltage source \"{name}\""),
+            (None, 0) => "the circuit has no DC or sine voltage source as supply".into(),
             (None, _) => format!(
-                "the circuit has several DC voltage sources ({}): name the supply",
+                "the circuit has several voltage sources ({}): name the supply",
                 found
                     .iter()
                     .map(|&k| schematic.symbols[k].name.as_str())

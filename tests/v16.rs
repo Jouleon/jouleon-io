@@ -493,3 +493,23 @@ fn insert_network_names_the_supply() {
     assert_eq!(find("LISN1.2.L").a, find("V2").b);
     assert_eq!(find("LISN1.2.L").b, find("V1").b);
 }
+
+/// Without a DC source the sine source of the mains is the supply; a DC source has precedence.
+#[test]
+fn insert_network_takes_the_mains_as_supply() {
+    let an = ArtificialNetwork::LINE_50_UH;
+    let mains = "mains\nV1 a 0 SIN(0 325 50)\nR1 a 0 100\n.end\n";
+    let mut s = Schematic::from_spice(mains).unwrap();
+    insert_network(&mut s, None, an).unwrap();
+    let c = s.to_circuit().unwrap().circuit;
+    let find = |n: &str| c.elements.iter().find(|e| e.name == n).unwrap();
+    assert_eq!(find("LISN1.1.L").a, find("V1").a);
+    assert_eq!(find("LISN1.1.L").b, find("R1").a);
+
+    let both = "both\nV1 a 0 SIN(0 325 50)\nV2 b 0 5\nR1 a b 100\n.end\n";
+    let mut s = Schematic::from_spice(both).unwrap();
+    insert_network(&mut s, None, an).unwrap();
+    let c = s.to_circuit().unwrap().circuit;
+    let find = |n: &str| c.elements.iter().find(|e| e.name == n).unwrap();
+    assert_eq!(find("LISN1.1.L").a, find("V2").a);
+}
