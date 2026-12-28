@@ -464,7 +464,7 @@ fn drawn_c_y(schematic: &Schematic) -> Result<DrawnY, CircuitRunError> {
             // The supply side of the network is not part of the converter.
             SymbolData::Lisn(_) => {}
             SymbolData::Transformer { .. } | SymbolData::CmChoke(_) => {
-                any.extend(pins.chunks_exact(2).map(|w| (w[0], w[1])));
+                any.extend(pins.as_chunks().0.iter().map(|[a, b]| (*a, *b)));
             }
             _ if s.kind().is_element() => any.extend(pins.windows(2).map(|w| (w[0], w[1]))),
             _ => {}
