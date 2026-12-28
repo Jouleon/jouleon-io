@@ -28,6 +28,20 @@ All notable changes to `jouleon-io` are listed here. The format follows
 - The EMC analysis takes a non-linear inductor or capacitor with its value at the steady state and says so.
 - Pin jouleon-core 3.13.0.
 
+## [10.0.2] - 2026-12-28
+
+### Changed
+
+- Pin jouleon-fem2d 3.1.3.
+
+## [10.0.1] - 2026-12-28
+
+### Fixed
+
+- SPICE import: the Greek letter mu (`10μF`, U+03BC) is micro like the micro sign, no longer a factor of 1 (#21).
+- Readable diff and conflicts: volumes are shown in m³ (#22), and two values that differ also look different,
+  with as many digits as that takes (#23).
+
 ## [10.0.0] - 2026-12-28
 
 ### Added

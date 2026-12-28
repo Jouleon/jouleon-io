@@ -20,7 +20,7 @@
 //! # Numbers
 //!
 //! A number with an optional scale suffix (case-insensitive): `f` 1e-15, `p` 1e-12, `n` 1e-9,
-//! `u` (or `µ`) 1e-6, `m` 1e-3, `k` 1e3, `meg` 1e6, `g` 1e9, `t` 1e12, followed by optional
+//! `u` (or `µ`, also as the Greek letter) 1e-6, `m` 1e-3, `k` 1e3, `meg` 1e6, `g` 1e9, `t` 1e12, followed by optional
 //! letters that are ignored as units: `10uF` = 1e-5, `2.2mH` = 2.2e-3, `1kOhm` = 1e3,
 //! `5V` = 5. As in SPICE, `M` is milli and `F` is femto: `1F` = 1e-15, `1M` = 1e-3. `mil` is
 //! rejected (SPICE reads it as 25.4e-6 m, a length unit with no place in a netlist here).
@@ -279,7 +279,8 @@ pub fn parse_value(s: &str) -> Option<f64> {
         (6, u)
     } else if rest.starts_with("mil") {
         return None;
-    } else if let Some(u) = rest.strip_prefix('µ') {
+    } else if let Some(u) = rest.strip_prefix(['µ', 'μ']) {
+        // The micro sign U+00B5 and the Greek letter U+03BC look the same.
         (-6, u)
     } else {
         let scale = match rest.chars().next() {

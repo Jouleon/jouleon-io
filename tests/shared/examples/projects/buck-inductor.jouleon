@@ -41,8 +41,8 @@
     "low_side": "low_side",
     "inductor": {
       "l": 0.00001125,
-      "v_e": 3e-6,
-      "a_e": 0.00005,
+      "v_e": 6.142e-6,
+      "a_e": 0.000083,
       "turns": 10,
       "core": {
         "type": "library",

@@ -29,6 +29,9 @@ fn suffix_table() {
         ("1n", 1e-9),
         ("1u", 1e-6),
         ("1µ", 1e-6),
+        // The Greek letter U+03BC instead of the micro sign U+00B5.
+        ("10\u{3bc}F", 1e-5),
+        ("10\u{b5}F", 1e-5),
         ("1m", 1e-3),
         ("1k", 1e3),
         ("1meg", 1e6),
