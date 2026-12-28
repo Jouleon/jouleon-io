@@ -4,6 +4,22 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [10.0.0] - 2026-12-28
+
+### Added
+
+- Estimate of the radiated emission with currents from the schematic (jouleon/jouleon#453):
+  `RadiatedSource::circuit` takes the common-mode current of the supply cable or the current of a part,
+  `analyse_radiated_circuit` and `analyse_project_radiated` calculate it up to 300 MHz with real switching
+  edges. `SourceResult` holds the current as `calculated` and the field of its average reading.
+
+### Changed
+
+- **Breaking:** `RadiatedSource` has the new field `circuit`, `SourceResult` the new fields `average_field` and
+  `calculated`, `RadiatedAnalysis` the new field `circuit_notes`.
+- Project file format 19: `study.analysis.emc.radiated.sources[].circuit`. Older files open unchanged.
+- Pin jouleon-core 3.12.0, jouleon-library 3.8.1 and jouleon-fem2d 3.1.2.
+
 ## [9.0.0] - 2026-12-28
 
 ### Added
