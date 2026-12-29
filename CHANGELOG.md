@@ -12,6 +12,10 @@ All notable changes to `jouleon-io` are listed here. The format follows
   (`JOULEON_THREADS`), with progress and cancel.
 - `parallel::map_observed`: `map_points` for any progress type.
 
+### Changed
+
+- Pin jouleon-core 3.13.1, jouleon-library 3.8.3 and jouleon-fem2d 3.2.0.
+
 ## [11.0.0] - 2026-12-28
 
 ### Added
