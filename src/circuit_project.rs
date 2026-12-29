@@ -46,7 +46,7 @@ use jouleon_core::circuit::losses::{DeviceSpec, ElementLosses, SwitchModel};
 use jouleon_core::circuit::thermal_run::{
     periodic_junction_temperature, ThermalRunOptions, ThermalStart, ThermalTrace,
 };
-use jouleon_core::circuit::{Circuit, Control, Progress, SwitchingResult};
+use jouleon_core::circuit::{Circuit, Control, ElementKind, Progress, SwitchingResult};
 use jouleon_core::losses::{DiodeParams, EnergyScaling};
 use jouleon_core::thermal::Foster;
 use jouleon_library::datasheet::LibraryRecord;
@@ -288,6 +288,7 @@ fn expected_kind(s: &Symbol) -> Option<PartKind> {
         SymbolData::Mosfet { .. } => Some(PartKind::Mosfet),
         SymbolData::Igbt { .. } => Some(PartKind::Igbt),
         SymbolData::Diode { .. } => Some(PartKind::Diode),
+        SymbolData::Thyristor { .. } => Some(PartKind::Thyristor),
         _ => None,
     }
 }
@@ -304,7 +305,7 @@ pub(crate) fn devices(
         let label = s.label();
         let kind = expected_kind(s).ok_or_else(|| {
             setup(format!(
-                "{label}: only diode, MOSFET and IGBT symbols can use a library part"
+                "{label}: only diode, thyristor, MOSFET and IGBT symbols can use a library part"
             ))
         })?;
         let p: &PartRef = project
@@ -315,6 +316,29 @@ pub(crate) fn devices(
                 "{label}: part \"{id}\" is of kind {:?}, the symbol needs {kind:?}",
                 p.kind
             )));
+        }
+        if kind == PartKind::Thyristor {
+            let r = jouleon_library::find_thyristor(&p.library_id).ok_or_else(|| {
+                setup(format!(
+                    "{label}: part \"{id}\": unknown thyristor \"{}\"",
+                    p.library_id
+                ))
+            })?;
+            out.push(Device {
+                spec: DeviceSpec {
+                    name: s.name.clone(),
+                    switch: None,
+                    diode: Some((s.name.clone(), r.conduction_params())),
+                    v_commutation: None,
+                    c_oss: 0.0,
+                },
+                symbol: k,
+                part: id.clone(),
+                library_id: p.library_id.clone(),
+                z_th_jc: r.z_th_jc,
+                use_override: true,
+            });
+            continue;
         }
         let record = resolve_component(components, &p.library_id)
             .map(|c| c.record)
@@ -537,10 +561,19 @@ pub fn simulate_circuit_project(
     observer: &mut dyn FnMut(Progress) -> Control,
 ) -> Result<CircuitProjectRun, CircuitRunError> {
     let (schematic, analysis, t_j_fixed) = circuit_study(project)?;
-    let netlist = schematic.to_circuit().map_err(CircuitRunError::Schematic)?;
+    let mut netlist = schematic.to_circuit().map_err(CircuitRunError::Schematic)?;
     let plan = Plan::new(analysis, schematic, &netlist)?;
     let devs = devices(project, components, schematic)?;
     let specs: Vec<DeviceSpec> = devs.iter().map(|d| d.spec.clone()).collect();
+    // The turn-off time of the part replaces the drawn one.
+    for d in &devs {
+        let e = (netlist.circuit.elements.iter_mut()).find(|e| e.name == d.spec.name);
+        if let Some(ElementKind::Thyristor { t_q, .. }) = e.map(|e| &mut e.kind) {
+            if let Some(r) = jouleon_library::find_thyristor(&d.library_id) {
+                *t_q = r.t_q;
+            }
+        }
+    }
     if let Some(t) = t_j_fixed.filter(|t| !t.is_finite()) {
         return Err(setup(format!(
             "junction_temperature = {t} °C is not finite"

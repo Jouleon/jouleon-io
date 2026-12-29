@@ -266,7 +266,11 @@ pub(super) fn extract(s: &Schematic, nets: &Nets) -> (ThermalNetlist, Vec<Proble
                 let kind = target.map(|t| &t.data);
                 let known = match kind {
                     Some(SymbolData::Igbt { diode: d, .. }) => !diode || d.is_some(),
-                    Some(SymbolData::Mosfet { .. } | SymbolData::Diode { .. }) => !diode,
+                    Some(
+                        SymbolData::Mosfet { .. }
+                        | SymbolData::Diode { .. }
+                        | SymbolData::Thyristor { .. },
+                    ) => !diode,
                     _ => false,
                 };
                 if !known {

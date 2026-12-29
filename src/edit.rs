@@ -43,6 +43,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use jouleon_core::circuit::ComparatorEdge;
 use jouleon_library::datasheet::LibraryRecord;
 use jouleon_library::Library;
 
@@ -55,10 +56,10 @@ use crate::workspace::format_quantity;
 use crate::{
     controller_gates, new_controller, set_parameter, set_template_choice, set_template_value,
     template_choice, template_default_project, template_parts, template_value, tunable_controller,
-    CircuitAnalysis, CircuitAnalysisMode, CircuitController, ControllerInput, ControllerOutput,
-    ControllerParameter, ControllerTemplate, IoError, JunctionCase, JunctionStart, PartKind,
-    Project, ProjectDocument, ProjectParameter, Simulation, SimulationMode, Study,
-    TemplateTopology, ThermalSetup, UnitSystem,
+    CircuitAnalysis, CircuitAnalysisMode, CircuitController, ControllerComparator, ControllerInput,
+    ControllerOutput, ControllerParameter, ControllerTemplate, IoError, JunctionCase,
+    JunctionStart, OutputKind, PartKind, Project, ProjectDocument, ProjectParameter, Simulation,
+    SimulationMode, Study, TemplateTopology, ThermalSetup, Threshold, UnitSystem,
 };
 
 /// Largest number of edits of one [`apply_edits`] call (count).
@@ -242,6 +243,8 @@ enum ControllerTarget {
     Script,
     Inputs,
     Outputs,
+    Comparators,
+    ComparatorDelay,
     Sample,
     Offset,
     Delay,
@@ -509,7 +512,11 @@ fn controller_atoms(c: Option<&CircuitController>, out: &mut Vec<Atom>) {
         choices.extend(["on", "off"]);
     }
     choices.extend(ControllerTemplate::ALL.map(ControllerTemplate::key));
-    choices.extend(ControllerTemplate::ALL.map(ControllerTemplate::tune_key));
+    choices.extend(
+        ControllerTemplate::ALL
+            .into_iter()
+            .filter_map(ControllerTemplate::tune_key),
+    );
     let target = Target::Controller;
     out.push(Atom {
         choices,
@@ -528,7 +535,8 @@ fn controller_atoms(c: Option<&CircuitController>, out: &mut Vec<Atom>) {
     let outputs = c
         .outputs
         .iter()
-        .map(|o| format!("{} = {}", o.name, o.gates.join(" + ")));
+        .map(|o| format!("{} = {}", o.name, output_text(o)));
+    let comparators = c.comparators.iter().map(comparator_text);
     out.push(Atom::text(
         "controller.inputs",
         join(inputs.collect()),
@@ -538,6 +546,11 @@ fn controller_atoms(c: Option<&CircuitController>, out: &mut Vec<Atom>) {
         "controller.outputs",
         join(outputs.collect()),
         target(ControllerTarget::Outputs),
+    ));
+    out.push(Atom::text(
+        "controller.comparators",
+        join(comparators.collect()),
+        target(ControllerTarget::Comparators),
     ));
     for (key, range, value, t) in [
         (
@@ -557,6 +570,12 @@ fn controller_atoms(c: Option<&CircuitController>, out: &mut Vec<Atom>) {
             NON_NEGATIVE,
             c.t_delay,
             ControllerTarget::Delay,
+        ),
+        (
+            "controller.t_comparator",
+            NON_NEGATIVE,
+            Some(c.t_comparator),
+            ControllerTarget::ComparatorDelay,
         ),
     ] {
         out.push(Atom::number(key, "s", range, value, target(t)));
@@ -1153,6 +1172,106 @@ fn pairs<'a>(key: &str, text: &'a str) -> Result<Vec<(&'a str, &'a str)>, IoErro
     .collect()
 }
 
+/// An output as text: `S1 + S2` for a duty cycle, `frequency(S1 + S2, 5e4, 2e5)`,
+/// `phase(S3 + S4, -0.25, 0.25)`, `state(S1)` or `level()`.
+fn output_text(o: &ControllerOutput) -> String {
+    let gates = o.gates.join(" + ");
+    match o.kind {
+        OutputKind::Duty => gates,
+        OutputKind::Frequency { min, max } => format!("frequency({gates}, {min}, {max})"),
+        OutputKind::Phase { min, max } => format!("phase({gates}, {min}, {max})"),
+        OutputKind::State => format!("state({gates})"),
+        OutputKind::Level => "level()".into(),
+    }
+}
+
+/// Kind and switches of an output from its text ([`output_text`]).
+fn parse_output<'a>(key: &str, text: &'a str) -> Result<(OutputKind, &'a str), IoError> {
+    let inner = |head: &str| {
+        let rest = text.strip_prefix(head)?.trim_start();
+        rest.strip_prefix('(')?.strip_suffix(')').map(str::trim)
+    };
+    if inner("level") == Some("") {
+        return Ok((OutputKind::Level, ""));
+    }
+    if let Some(gates) = inner("state") {
+        return Ok((OutputKind::State, gates));
+    }
+    for (head, frequency) in [("frequency", true), ("phase", false)] {
+        let Some(args) = inner(head) else { continue };
+        // A name may contain a comma, the two limits are the last ones.
+        let mut parts = args.rsplitn(3, ',').map(str::trim);
+        let mut limit = || parts.next().and_then(|x| x.parse::<f64>().ok());
+        let (max, min) = (limit(), limit());
+        let (Some(min), Some(max), Some(gates)) = (min, max, parts.next()) else {
+            return Err(IoError::Invalid(format!(
+                "{key}: \"{text}\" needs the form {head}(S1 + S2, lowest, highest)"
+            )));
+        };
+        return Ok(match frequency {
+            true => (OutputKind::Frequency { min, max }, gates),
+            false => (OutputKind::Phase { min, max }, gates),
+        });
+    }
+    Ok((OutputKind::Duty, text))
+}
+
+/// A comparator as text: `upper = i(L1) > i_max`, `<` for a falling signal, `<>` for both, and
+/// `slope -1e5` at the end for a threshold with a slope.
+fn comparator_text(c: &ControllerComparator) -> String {
+    let edge = match c.edge {
+        ComparatorEdge::Rising => ">",
+        ComparatorEdge::Falling => "<",
+        ComparatorEdge::Both => "<>",
+    };
+    let level = match &c.level {
+        Threshold::Value(x) => x.to_string(),
+        Threshold::Output(name) => name.clone(),
+    };
+    let slope = match c.slope {
+        0.0 => String::new(),
+        s => format!(" slope {s}"),
+    };
+    format!("{} = {} {edge} {level}{slope}", c.name, c.signal)
+}
+
+/// A comparator from its text ([`comparator_text`]).
+fn parse_comparator(key: &str, name: &str, text: &str) -> Result<ControllerComparator, IoError> {
+    let bad = || {
+        IoError::Invalid(format!(
+            "{key}: \"{text}\" needs the form signal > threshold, e.g. i(L1) > i_max or v(out) < 5"
+        ))
+    };
+    // The names of nets may contain the signs, the signal ends with a bracket.
+    let end = text.rfind(')').ok_or_else(bad)? + 1;
+    let (signal, rest) = (text[..end].trim(), text[end..].trim());
+    let (edge, rest) = [
+        ("<>", ComparatorEdge::Both),
+        (">", ComparatorEdge::Rising),
+        ("<", ComparatorEdge::Falling),
+    ]
+    .into_iter()
+    .find_map(|(sign, edge)| Some((edge, rest.strip_prefix(sign)?.trim())))
+    .ok_or_else(bad)?;
+    let (level, slope) = match rest.split_once(" slope ") {
+        Some((level, s)) => (level.trim(), s.trim().parse().map_err(|_| bad())?),
+        None => (rest, 0.0),
+    };
+    if level.is_empty() {
+        return Err(bad());
+    }
+    Ok(ControllerComparator {
+        name: name.into(),
+        signal: signal.into(),
+        level: match level.parse() {
+            Ok(x) => Threshold::Value(x),
+            Err(_) => Threshold::Output(level.into()),
+        },
+        slope,
+        edge,
+    })
+}
+
 /// The switches of an output, joined by `+`. A name may contain a `+` itself (`P_a+`), so the
 /// names of the drawing (`known`) decide where to split: at ` + ` with spaces, as the text is
 /// written, unless only the split at every `+` gives names that exist.
@@ -1198,7 +1317,7 @@ fn set_controller_text(
             _ => {
                 let tune = ControllerTemplate::ALL
                     .into_iter()
-                    .find(|t| t.tune_key() == text);
+                    .find(|t| t.tune_key() == Some(text));
                 if let Some(t) = ControllerTemplate::from_key(text) {
                     analysis.controller = Some(new_controller(schematic, t));
                 } else if let Some(t) = tune {
@@ -1231,19 +1350,31 @@ fn set_controller_text(
         }
         ControllerTarget::Outputs => {
             let known = controller_gates(schematic);
-            // An output keeps its initial duty cycle.
+            // An output keeps its initial value.
             let old = std::mem::take(&mut c.outputs);
             c.outputs = pairs(key, text)?
                 .into_iter()
-                .map(|(name, gates)| ControllerOutput {
-                    name: name.into(),
-                    gates: gate_names(gates, &known),
-                    initial: old
-                        .iter()
-                        .find(|o| o.name == name)
-                        .map_or(Some(0.0), |o| o.initial),
+                .map(|(name, text)| {
+                    let (kind, gates) = parse_output(key, text)?;
+                    let duty = kind == OutputKind::Duty;
+                    let same = |o: &&ControllerOutput| {
+                        o.name == name
+                            && std::mem::discriminant(&o.kind) == std::mem::discriminant(&kind)
+                    };
+                    Ok(ControllerOutput {
+                        name: name.into(),
+                        kind,
+                        gates: gate_names(gates, &known),
+                        initial: (old.iter().find(same)).map_or(duty.then_some(0.0), |o| o.initial),
+                    })
                 })
-                .collect();
+                .collect::<Result<_, IoError>>()?;
+        }
+        ControllerTarget::Comparators => {
+            c.comparators = pairs(key, text)?
+                .into_iter()
+                .map(|(name, text)| parse_comparator(key, name, text))
+                .collect::<Result<_, _>>()?;
         }
         _ => unreachable!("number values of the controller are written by set"),
     }
@@ -1455,6 +1586,7 @@ fn set(
                     ControllerTarget::Sample => c.t_sample = Some(x),
                     ControllerTarget::Offset => c.t_offset = x,
                     ControllerTarget::Delay => c.t_delay = Some(x),
+                    ControllerTarget::ComparatorDelay => c.t_comparator = x,
                     ControllerTarget::Parameter(name) => {
                         match c.parameters.iter_mut().find(|p| p.name == *name) {
                             Some(p) => p.value = x,
@@ -1565,6 +1697,22 @@ fn use_part(
     kinds: &[PartKind],
     library: &Library,
 ) -> Result<(), IoError> {
+    let thyristor = jouleon_library::find_thyristor(library_id).is_some();
+    let part = doc.project.parts.iter_mut().find(|p| p.id == id);
+    if let Some(p) = part.filter(|p| p.kind == PartKind::Thyristor || thyristor) {
+        if p.kind != PartKind::Thyristor || !thyristor {
+            return Err(IoError::Invalid(format!(
+                "{key}: \"{library_id}\" does not fit this position: a thyristor needs a thyristor of the \
+                 built-in library, and no other part takes one"
+            )));
+        }
+        let other = p.library_id != library_id;
+        p.library_id = library_id.into();
+        if other {
+            drop_junction_case(&mut doc.project.thermal, id);
+        }
+        return Ok(());
+    }
     let builtin = crate::resolve_component(&Library::default(), library_id).is_some();
     let stays_builtin = builtin
         && (jouleon_library::is_example_id(library_id)
@@ -1606,18 +1754,23 @@ fn use_part(
     part.library_id = library_id.into();
     part.kind = kind;
     if other {
-        match &mut doc.project.thermal {
-            ThermalSetup::PerDevice { devices, .. } => {
-                for d in devices.iter_mut().filter(|d| d.part == id) {
-                    d.junction_case = None;
-                }
+        drop_junction_case(&mut doc.project.thermal, id);
+    }
+    Ok(())
+}
+
+/// Removes the junction-to-case model of placement `id`: it belonged to the part before.
+fn drop_junction_case(thermal: &mut ThermalSetup, id: &str) {
+    match thermal {
+        ThermalSetup::PerDevice { devices, .. } => {
+            for d in devices.iter_mut().filter(|d| d.part == id) {
+                d.junction_case = None;
             }
-            ThermalSetup::SharedHeatsink { devices, .. } => {
-                for d in devices.iter_mut().filter(|d| d.part == id) {
-                    d.junction_case = None;
-                }
+        }
+        ThermalSetup::SharedHeatsink { devices, .. } => {
+            for d in devices.iter_mut().filter(|d| d.part == id) {
+                d.junction_case = None;
             }
         }
     }
-    Ok(())
 }

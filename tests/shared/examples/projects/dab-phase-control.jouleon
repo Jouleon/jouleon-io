@@ -1,0 +1,825 @@
+{
+  "format_version": 21,
+  "name": "Dual active bridge with phase control",
+  "units": "si",
+  "parts": [
+    {
+      "id": "primary_a_upper",
+      "library_id": "example-sic-1200v",
+      "kind": "mosfet"
+    },
+    {
+      "id": "primary_a_lower",
+      "library_id": "example-sic-1200v",
+      "kind": "mosfet"
+    },
+    {
+      "id": "primary_b_upper",
+      "library_id": "example-sic-1200v",
+      "kind": "mosfet"
+    },
+    {
+      "id": "primary_b_lower",
+      "library_id": "example-sic-1200v",
+      "kind": "mosfet"
+    },
+    {
+      "id": "secondary_a_upper",
+      "library_id": "example-gan-650v",
+      "kind": "mosfet"
+    },
+    {
+      "id": "secondary_a_lower",
+      "library_id": "example-gan-650v",
+      "kind": "mosfet"
+    },
+    {
+      "id": "secondary_b_upper",
+      "library_id": "example-gan-650v",
+      "kind": "mosfet"
+    },
+    {
+      "id": "secondary_b_lower",
+      "library_id": "example-gan-650v",
+      "kind": "mosfet"
+    }
+  ],
+  "thermal": {
+    "type": "per_device",
+    "t_ambient": 40.0,
+    "devices": [
+      {
+        "part": "primary_a_upper",
+        "r_case_ambient": 2.0
+      },
+      {
+        "part": "primary_a_lower",
+        "r_case_ambient": 2.0
+      },
+      {
+        "part": "primary_b_upper",
+        "r_case_ambient": 2.0
+      },
+      {
+        "part": "primary_b_lower",
+        "r_case_ambient": 2.0
+      },
+      {
+        "part": "secondary_a_upper",
+        "r_case_ambient": 2.0
+      },
+      {
+        "part": "secondary_a_lower",
+        "r_case_ambient": 2.0
+      },
+      {
+        "part": "secondary_b_upper",
+        "r_case_ambient": 2.0
+      },
+      {
+        "part": "secondary_b_lower",
+        "r_case_ambient": 2.0
+      }
+    ]
+  },
+  "study": {
+    "type": "circuit",
+    "schematic": {
+      "title": "Dual active bridge (single phase shift)",
+      "symbols": [
+        {
+          "name": "V_1",
+          "kind": "voltage_source",
+          "params": {
+            "waveform": {
+              "Dc": {
+                "value": 800.0
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 7
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "P_a+",
+          "kind": "mosfet",
+          "params": {
+            "r_on": 0.0,
+            "r_off": 1000000000.0,
+            "gate": {
+              "f_sw": 100000.0,
+              "duty": 0.5,
+              "phase": 0.0,
+              "t_dead": 0.0,
+              "complementary": false
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2
+          },
+          "rotation": 0,
+          "mirror": false,
+          "part": "primary_a_upper"
+        },
+        {
+          "name": "P_a-",
+          "kind": "mosfet",
+          "params": {
+            "r_on": 0.0,
+            "r_off": 1000000000.0,
+            "gate": {
+              "f_sw": 100000.0,
+              "duty": 0.5,
+              "phase": 0.0,
+              "t_dead": 0.0,
+              "complementary": true
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 12
+          },
+          "rotation": 0,
+          "mirror": false,
+          "part": "primary_a_lower"
+        },
+        {
+          "name": "P_b+",
+          "kind": "mosfet",
+          "params": {
+            "r_on": 0.0,
+            "r_off": 1000000000.0,
+            "gate": {
+              "f_sw": 100000.0,
+              "duty": 0.5,
+              "phase": 0.0,
+              "t_dead": 0.0,
+              "complementary": true
+            }
+          },
+          "position": {
+            "x": 10,
+            "y": 2
+          },
+          "rotation": 0,
+          "mirror": false,
+          "part": "primary_b_upper"
+        },
+        {
+          "name": "P_b-",
+          "kind": "mosfet",
+          "params": {
+            "r_on": 0.0,
+            "r_off": 1000000000.0,
+            "gate": {
+              "f_sw": 100000.0,
+              "duty": 0.5,
+              "phase": 0.0,
+              "t_dead": 0.0,
+              "complementary": false
+            }
+          },
+          "position": {
+            "x": 10,
+            "y": 12
+          },
+          "rotation": 0,
+          "mirror": false,
+          "part": "primary_b_lower"
+        },
+        {
+          "name": "T",
+          "kind": "transformer",
+          "params": {
+            "l_m": 0.060000000000000005,
+            "windings": [
+              {
+                "turns": 2.0,
+                "r": 0.0,
+                "l_leak": 0.00003,
+                "i0": 0.0
+              },
+              {
+                "turns": 1.0,
+                "r": 0.0,
+                "l_leak": 7.5e-6,
+                "i0": 0.0
+              }
+            ]
+          },
+          "position": {
+            "x": 16,
+            "y": 7
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "S_c+",
+          "kind": "mosfet",
+          "params": {
+            "r_on": 0.0,
+            "r_off": 1000000000.0,
+            "gate": {
+              "f_sw": 100000.0,
+              "duty": 0.5,
+              "phase": 0.0,
+              "t_dead": 0.0,
+              "complementary": false
+            }
+          },
+          "position": {
+            "x": 22,
+            "y": 2
+          },
+          "rotation": 0,
+          "mirror": false,
+          "part": "secondary_a_upper"
+        },
+        {
+          "name": "S_c-",
+          "kind": "mosfet",
+          "params": {
+            "r_on": 0.0,
+            "r_off": 1000000000.0,
+            "gate": {
+              "f_sw": 100000.0,
+              "duty": 0.5,
+              "phase": 0.0,
+              "t_dead": 0.0,
+              "complementary": true
+            }
+          },
+          "position": {
+            "x": 22,
+            "y": 12
+          },
+          "rotation": 0,
+          "mirror": false,
+          "part": "secondary_a_lower"
+        },
+        {
+          "name": "S_d+",
+          "kind": "mosfet",
+          "params": {
+            "r_on": 0.0,
+            "r_off": 1000000000.0,
+            "gate": {
+              "f_sw": 100000.0,
+              "duty": 0.5,
+              "phase": 0.0,
+              "t_dead": 0.0,
+              "complementary": true
+            }
+          },
+          "position": {
+            "x": 26,
+            "y": 2
+          },
+          "rotation": 0,
+          "mirror": false,
+          "part": "secondary_b_upper"
+        },
+        {
+          "name": "S_d-",
+          "kind": "mosfet",
+          "params": {
+            "r_on": 0.0,
+            "r_off": 1000000000.0,
+            "gate": {
+              "f_sw": 100000.0,
+              "duty": 0.5,
+              "phase": 0.0,
+              "t_dead": 0.0,
+              "complementary": false
+            }
+          },
+          "position": {
+            "x": 26,
+            "y": 12
+          },
+          "rotation": 0,
+          "mirror": false,
+          "part": "secondary_b_lower"
+        },
+        {
+          "name": "C_out",
+          "kind": "capacitor",
+          "params": {
+            "c": 0.0001,
+            "v0": 400.0
+          },
+          "position": {
+            "x": 30,
+            "y": 7
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "R_load",
+          "kind": "resistor",
+          "params": {
+            "r": 25.0
+          },
+          "position": {
+            "x": 34,
+            "y": 7
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "R_step",
+          "kind": "resistor",
+          "params": {
+            "r": 50.0
+          },
+          "position": {
+            "x": 38,
+            "y": 5
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "S_step",
+          "kind": "switch",
+          "params": {
+            "r_on": 0.001,
+            "r_off": 1000000.0,
+            "gate": {
+              "f_sw": 250.0,
+              "duty": 0.5,
+              "phase": 0.5,
+              "t_dead": 0.0,
+              "complementary": false
+            }
+          },
+          "position": {
+            "x": 38,
+            "y": 9
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "ground",
+          "position": {
+            "x": 2,
+            "y": 14
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "in"
+          },
+          "position": {
+            "x": 3,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "a"
+          },
+          "position": {
+            "x": 12,
+            "y": 5
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "b"
+          },
+          "position": {
+            "x": 12,
+            "y": 9
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "c"
+          },
+          "position": {
+            "x": 20,
+            "y": 5
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "d"
+          },
+          "position": {
+            "x": 20,
+            "y": 9
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "out"
+          },
+          "position": {
+            "x": 28,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "out_n"
+          },
+          "position": {
+            "x": 28,
+            "y": 14
+          },
+          "rotation": 0,
+          "mirror": false
+        }
+      ],
+      "wires": [
+        {
+          "points": [
+            {
+              "x": 0,
+              "y": 5
+            },
+            {
+              "x": 0,
+              "y": 0
+            },
+            {
+              "x": 10,
+              "y": 0
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 0,
+              "y": 9
+            },
+            {
+              "x": 0,
+              "y": 14
+            },
+            {
+              "x": 10,
+              "y": 14
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 6,
+              "y": 4
+            },
+            {
+              "x": 6,
+              "y": 10
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 10,
+              "y": 4
+            },
+            {
+              "x": 10,
+              "y": 10
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 6,
+              "y": 5
+            },
+            {
+              "x": 14,
+              "y": 5
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 10,
+              "y": 9
+            },
+            {
+              "x": 14,
+              "y": 9
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 18,
+              "y": 5
+            },
+            {
+              "x": 22,
+              "y": 5
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 18,
+              "y": 9
+            },
+            {
+              "x": 26,
+              "y": 9
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 22,
+              "y": 4
+            },
+            {
+              "x": 22,
+              "y": 10
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 26,
+              "y": 4
+            },
+            {
+              "x": 26,
+              "y": 10
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 22,
+              "y": 0
+            },
+            {
+              "x": 38,
+              "y": 0
+            },
+            {
+              "x": 38,
+              "y": 3
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 22,
+              "y": 14
+            },
+            {
+              "x": 38,
+              "y": 14
+            },
+            {
+              "x": 38,
+              "y": 11
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 30,
+              "y": 0
+            },
+            {
+              "x": 30,
+              "y": 5
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 30,
+              "y": 9
+            },
+            {
+              "x": 30,
+              "y": 14
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 34,
+              "y": 0
+            },
+            {
+              "x": 34,
+              "y": 5
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 34,
+              "y": 9
+            },
+            {
+              "x": 34,
+              "y": 14
+            }
+          ]
+        }
+      ],
+      "junctions": [
+        {
+          "x": 6,
+          "y": 0
+        },
+        {
+          "x": 6,
+          "y": 14
+        },
+        {
+          "x": 6,
+          "y": 5
+        },
+        {
+          "x": 10,
+          "y": 9
+        },
+        {
+          "x": 22,
+          "y": 5
+        },
+        {
+          "x": 26,
+          "y": 9
+        },
+        {
+          "x": 26,
+          "y": 0
+        },
+        {
+          "x": 26,
+          "y": 14
+        },
+        {
+          "x": 30,
+          "y": 0
+        },
+        {
+          "x": 34,
+          "y": 0
+        },
+        {
+          "x": 30,
+          "y": 14
+        },
+        {
+          "x": 34,
+          "y": 14
+        }
+      ]
+    },
+    "analysis": {
+      "mode": "transient",
+      "t_stop": 0.004,
+      "h_max": 1e-7,
+      "dc_start": false,
+      "controller": {
+        "enabled": true,
+        "t_offset": 0.0,
+        "inputs": [
+          {
+            "name": "v_out",
+            "signal": "v(out, out_n)"
+          }
+        ],
+        "outputs": [
+          {
+            "name": "shift",
+            "kind": {
+              "type": "phase",
+              "min": -0.25,
+              "max": 0.25
+            },
+            "gates": [
+              "S_c+",
+              "S_c-",
+              "S_d+",
+              "S_d-"
+            ],
+            "initial": 0.06
+          }
+        ],
+        "parameters": [
+          {
+            "name": "v_ref",
+            "value": 400.0
+          },
+          {
+            "name": "kp",
+            "value": 0.002
+          },
+          {
+            "name": "ki",
+            "value": 4.0
+          },
+          {
+            "name": "ph_min",
+            "value": 0.0
+          },
+          {
+            "name": "ph_max",
+            "value": 0.25
+          },
+          {
+            "name": "ph_start",
+            "value": 0.06
+          }
+        ],
+        "script": [
+          "// PI controller of the output voltage that sets the phase shift between two bridges, e.g. of a dual",
+          "// active bridge: a larger shift transfers more power.",
+          "//",
+          "// control() runs once per sample.",
+          "//   m     measured values: m.v_out in V, m.t in s",
+          "//   p     parameters from the table, and p.t_s, the sampling period in s",
+          "//   this  the controller's memory from sample to sample",
+          "// It returns the phase shift in periods (0.25 is 90 degrees), added to the phase drawn at the switches.",
+          "",
+          "fn init(p) {",
+          "    // The run starts near the operating point (400 V, 16 A).",
+          "    #{ integral: p.ph_start }",
+          "}",
+          "",
+          "fn control(m, p) {",
+          "    let e = p.v_ref - m.v_out;",
+          "",
+          "    // Integral part, limited to the range of the phase shift (anti-windup).",
+          "    this.integral = clamp(this.integral + p.ki * p.t_s * e, p.ph_min, p.ph_max);",
+          "",
+          "    #{",
+          "        shift: clamp(this.integral + p.kp * e, p.ph_min, p.ph_max),",
+          "        error: e",
+          "    }",
+          "}",
+          ""
+        ]
+      }
+    }
+  },
+  "simulation": {
+    "mode": "analytic"
+  }
+}

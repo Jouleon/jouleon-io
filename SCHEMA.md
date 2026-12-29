@@ -1,6 +1,6 @@
 # `.jouleon` project file schema
 
-The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, version 12 the v2.10.0 transformer and lifetime keys, version 13 the multi-parameter sweep, version 14 the controller script of an own circuit, version 15 the inductor of every topology with a filter inductor and the ESR of the output capacitor, version 16 the EMC analysis, version 17 the common-mode choke, the losses of passive parts and the EMC filter, version 18 the estimate of the radiated emission, version 19 its currents from the schematic, and version 20 non-linear inductors and capacitors, the drawn thermal network and temperatures over time, below), every field with units and the compatibility promise:
+The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, version 12 the v2.10.0 transformer and lifetime keys, version 13 the multi-parameter sweep, version 14 the controller script of an own circuit, version 15 the inductor of every topology with a filter inductor and the ESR of the output capacitor, version 16 the EMC analysis, version 17 the common-mode choke, the losses of passive parts and the EMC filter, version 18 the estimate of the radiated emission, version 19 its currents from the schematic, version 20 non-linear inductors and capacitors, the drawn thermal network and temperatures over time, and version 21 further outputs of the controller, the thyristor and the frequency response, below), every field with units and the compatibility promise:
 [`docs/project-format.md`](https://github.com/jouleon/jouleon/blob/main/docs/project-format.md). This file is the development
 history of each version.
 
@@ -23,7 +23,61 @@ Rules for every version:
   `jouleon-library`; since version 7 a project may embed further component records (with
   their provenance) in `components`.
 
-## Version 20 (current)
+## Version 21 (current)
+
+Version 21 is version 20 plus outputs of the controller for more than duty cycles, the thyristor and the
+frequency response of an own circuit. Everything in it is optional. A file of version 1 to 20 that has one of
+these inputs is `IoError::Invalid` ("… added in version 21; set format_version to 21 to keep it"). Migration of
+a version-20 file: nothing but the version.
+
+**Controller** (jouleon/jouleon#425): `kind` of an output, `comparators` that call the script between the
+samples, their delay, and the signal `t(<symbol>)`.
+
+```jsonc
+"controller": {
+  "inputs": [ { "name": "t_j", "signal": "t(Q1)" } ],       // °C, needs a library part and junction_over_time
+  "outputs": [
+    { "name": "duty", "gates": ["Q1", "Q2"] },                // no kind: duty cycle
+    { "name": "f", "kind": { "type": "frequency", "min": 1e5, "max": 2.5e5 }, "gates": ["Q1", "Q2"] },  // Hz
+    { "name": "ph", "kind": { "type": "phase", "min": 0, "max": 0.25 }, "gates": ["Q3", "Q4"] },  // periods
+    { "name": "on", "kind": { "type": "state" }, "gates": ["Q1", "Q2"] },   // 1 on, 0 off
+    { "name": "i_max", "kind": { "type": "level" }, "gates": [] } ],        // threshold, unit of the signal
+  "comparators": [
+    { "name": "upper", "signal": "i(L1)", "level": "i_max",   // name of a level, or a number
+      "slope": -1e5,                                          // per s from each sample on; absent: 0
+      "edge": "rising" } ],                                   // or "falling", "both"
+  "t_comparator": 5e-8 }                                      // s until the result acts; absent: 0
+```
+
+A phase shift is added to the drawn phase; at a thyristor it is α/2π.
+
+**Thyristor** (jouleon/jouleon#426), pins `anode` and `cathode`; library parts: `find_thyristor` of
+`jouleon-library`.
+
+```jsonc
+{ "kind": "thyristor", "params": {
+    "r_on": 0.006, "r_off": 1e6, "v_t0": 0.85,                // Ω, Ω, V
+    "t_q": 1.5e-4,                                            // s; 0: no check of the turn-off time
+    "firing": { "f_line": 50, "natural": 0,                   // Hz; rad, natural commutation point
+                "alpha": 0.785, "width": 2.09,                // rad, firing angle and pulse width
+                "follows": "T1" } } }                         // f_line, alpha and width of T1; absent: its own
+```
+
+**Frequency response** (jouleon/jouleon#427): `study.analysis.frequency_response`.
+
+```jsonc
+"frequency_response": { "f_min": 100, "f_max": 1e5, "points": 100,   // Hz
+  "quantity": <one of> }
+{ "type": "response", "input": <signal>, "outputs": ["v(out)", "i(L1)"] }
+{ "type": "input_impedance", "source": "V1" }
+{ "type": "output_impedance", "at": "v(out)" }
+{ "type": "loop_gain", "output": "duty", "amplitude": 0.002, "t_settle": 1e-3 } // unit of the output, s
+// <signal>
+{ "type": "source", "symbol": "V1" }
+{ "type": "duty", "gates": ["Q1", "Q2"] }                    // also "phase" and "frequency"
+```
+
+## Version 20
 
 Version 20 is version 19 plus non-linear inductors and capacitors, a thermal network in the schematic,
 junction temperatures over time and the load profile of an own circuit.

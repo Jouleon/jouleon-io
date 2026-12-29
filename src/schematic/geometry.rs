@@ -23,6 +23,8 @@ pub enum SymbolKind {
     Switch,
     /// Diode (`ElementKind::Diode`).
     Diode,
+    /// Thyristor (anode, cathode) with firing pulses.
+    Thyristor,
     /// MOSFET: a switch plus an optional antiparallel body diode (`Circuit::mosfet`).
     Mosfet,
     /// IGBT (`ElementKind::Igbt`) plus an optional antiparallel diode (`Circuit::igbt`).
@@ -68,7 +70,7 @@ pub enum SymbolKind {
 
 impl SymbolKind {
     /// Every symbol kind, in the order of this enum.
-    pub const ALL: [SymbolKind; 24] = [
+    pub const ALL: [SymbolKind; 25] = [
         SymbolKind::Resistor,
         SymbolKind::Capacitor,
         SymbolKind::Inductor,
@@ -76,6 +78,7 @@ impl SymbolKind {
         SymbolKind::CurrentSource,
         SymbolKind::Switch,
         SymbolKind::Diode,
+        SymbolKind::Thyristor,
         SymbolKind::Mosfet,
         SymbolKind::Igbt,
         SymbolKind::Transformer,
@@ -235,7 +238,7 @@ const DEVICE_HEAT: [PinDef; 1] = [pin("t", 0, 2)];
 /// | resistor, capacitor, inductor, switch | `a` | `b` |
 /// | voltage source (v_a − v_b = w(t)) | `plus` | `minus` |
 /// | current source (w(t) flows a → b through the source; arrow points to `b`) | `a` | `b` |
-/// | diode | `anode` | `cathode` |
+/// | diode, thyristor | `anode` | `cathode` |
 /// | MOSFET (body diode anode at `source`) | `drain` | `source` |
 /// | IGBT (diode anode at `emitter`) | `collector` | `emitter` |
 ///
@@ -256,7 +259,7 @@ const DEVICE_HEAT: [PinDef; 1] = [pin("t", 0, 2)];
 /// k runs from the dotted end `a_k` to `b_k`.
 ///
 /// Ground (`gnd`), net label (`net`) and probe (`p`) have one pin at (0, 0). The gate of a
-/// switch, MOSFET or IGBT is a PWM parameter, not a pin.
+/// switch, MOSFET, IGBT or thyristor is a PWM parameter, not a pin.
 ///
 /// The thermal resistance has the pins `a` and `b` of a resistor. The other thermal kinds have the pin
 /// `t`: at (0, −2) for a heat capacity, heat source and fixed temperature, at (0, 0) for ambient, at
@@ -280,7 +283,7 @@ pub fn pin_offsets(kind: SymbolKind) -> &'static [PinDef] {
         | SymbolKind::Switch
         | SymbolKind::ThermalResistor => &TWO_PIN_AB,
         SymbolKind::VoltageSource => &SOURCE_V,
-        SymbolKind::Diode => &DIODE,
+        SymbolKind::Diode | SymbolKind::Thyristor => &DIODE,
         SymbolKind::Mosfet => &MOSFET,
         SymbolKind::Igbt => &IGBT,
         SymbolKind::Transformer => &TRANSFORMER_2,

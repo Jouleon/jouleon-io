@@ -15,6 +15,7 @@ use jouleon_core::circuit::signal_expr::{evaluate, SignalRef};
 use jouleon_core::circuit::thermal_run::{
     switching_transient_thermal, ThermalRun, ThermalRunOptions, ThermalTrace,
 };
+use jouleon_core::circuit::thyristor::turn_offs;
 use jouleon_core::circuit::{
     periodic_steady_state_observed, Circuit, Control, PeriodicMode, PeriodicOptions, Progress,
     SwitchingOptions, SwitchingResult,
@@ -25,6 +26,7 @@ use jouleon_core::Error;
 
 use crate::controller::{CircuitController, ControllerError, ControllerTrace, ScriptController};
 use crate::emc::EmcSettings;
+use crate::frequency::FrequencyAnalysis;
 use crate::passive_loss::PassivePart;
 use crate::schematic::{Schematic, SchematicError, SchematicNetlist};
 
@@ -76,6 +78,10 @@ pub struct CircuitAnalysis {
     /// of the mean losses. Needs library parts and no fixed junction temperature, else it has no effect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub junction_over_time: Option<JunctionOverTime>,
+    /// Settings of the frequency response ([`crate::analyse_frequency`], since format version 21). The
+    /// other analyses do not use them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequency_response: Option<FrequencyAnalysis>,
 }
 
 /// Settings of a transient that calculates the junction temperatures while the circuit runs
@@ -144,6 +150,7 @@ impl Default for CircuitAnalysis {
             emc: None,
             passives: Vec::new(),
             junction_over_time: None,
+            frequency_response: None,
         }
     }
 }
@@ -167,6 +174,9 @@ impl CircuitAnalysis {
         }
         if let Some(j) = &self.junction_over_time {
             j.validate()?;
+        }
+        if let Some(f) = &self.frequency_response {
+            f.validate()?;
         }
         for (k, p) in self.passives.iter().enumerate() {
             p.validate()?;
@@ -216,8 +226,59 @@ pub struct CircuitRun {
     /// [`JunctionOverTime`], and of a periodic steady state with thermal coupling, where they repeat
     /// with the period. `None` for the other runs.
     pub thermal: Option<ThermalTrace>,
+    /// Hold-off time of every thyristor that turned off (since format version 21), in element order.
+    pub thyristors: Vec<ThyristorHoldOff>,
     /// Names of [`ThermalTrace::nodes`]: nets and probes of the drawn thermal network and `sink`.
     pub thermal_names: Vec<String>,
+}
+
+/// Shortest hold-off time of a thyristor in a run: the time from the end of its current until it gets
+/// forward voltage again ([`jouleon_core::circuit::thyristor::turn_offs`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThyristorHoldOff {
+    /// Name of the symbol.
+    pub name: String,
+    /// Shortest hold-off time in s; `None` if no forward voltage returned within the waveforms.
+    pub hold_off: Option<f64>,
+    /// End of the current in s before it.
+    pub t: f64,
+    /// Turn-off time t_q in s, 0 if it is not known.
+    pub t_q: f64,
+    /// Number of turn-offs with a hold-off time below t_q (count): a real thyristor would conduct again
+    /// there (commutation failure), the simulated one blocks.
+    pub violations: usize,
+}
+
+/// The [`ThyristorHoldOff`] of every thyristor of `c` that turned off in `w`.
+pub fn thyristor_hold_offs(
+    c: &Circuit,
+    w: &SwitchingResult,
+    periodic: bool,
+) -> jouleon_core::Result<Vec<ThyristorHoldOff>> {
+    let mut out: Vec<(usize, ThyristorHoldOff)> = Vec::new();
+    for e in turn_offs(c, w, periodic)? {
+        let k = out
+            .iter()
+            .position(|o| o.0 == e.element)
+            .unwrap_or_else(|| {
+                let first = ThyristorHoldOff {
+                    name: c.elements[e.element].name.clone(),
+                    hold_off: None,
+                    t: e.t,
+                    t_q: e.t_q,
+                    violations: 0,
+                };
+                out.push((e.element, first));
+                out.len() - 1
+            });
+        let o = &mut out[k].1;
+        o.violations += usize::from(e.violated);
+        if let Some(h) = e.hold_off.filter(|h| o.hold_off.is_none_or(|x| *h < x)) {
+            (o.hold_off, o.t) = (Some(h), e.t);
+        }
+    }
+    out.sort_by_key(|o| o.0);
+    Ok(out.into_iter().map(|o| o.1).collect())
 }
 
 /// Error of [`simulate_schematic`].
@@ -304,6 +365,14 @@ impl Plan {
             return Err(CircuitRunError::Settings(
                 "a controller only runs in the transient analysis: choose the transient, or \
                  switch the controller off"
+                    .into(),
+            ));
+        }
+        if controller.is_some_and(|c| c.reads_temperature())
+            && settings.junction_over_time.is_none()
+        {
+            return Err(CircuitRunError::Settings(
+                "the controller reads a junction temperature: switch on the junction temperatures over time"
                     .into(),
             ));
         }
@@ -529,7 +598,11 @@ impl CircuitRun {
     ) -> Result<Self, CircuitRunError> {
         let element_power =
             element_power(schematic, &netlist.circuit, &waveforms, window.0, window.1)?;
+        let thyristors =
+            thyristor_hold_offs(&netlist.circuit, &waveforms, extra.residual.is_some())
+                .map_err(CircuitRunError::Solver)?;
         Ok(CircuitRun {
+            thyristors,
             netlist,
             waveforms,
             t_end: extra.t_end,

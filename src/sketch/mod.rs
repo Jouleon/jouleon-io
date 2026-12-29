@@ -29,8 +29,8 @@ pub use value::{hand_value_unit, parse_hand_value, parse_turns};
 
 use crate::recognise::SymbolParameter;
 use crate::schematic::{
-    pin_offsets, transform, transformer_pin_offsets, ChokeData, GridPoint, PinDef, Rotation,
-    Schematic, SymbolData, SymbolKind, SymbolWinding,
+    pin_offsets, transform, transformer_pin_offsets, ChokeData, Firing, GridPoint, PinDef,
+    Rotation, Schematic, SymbolData, SymbolKind, SymbolWinding,
 };
 
 /// Most parts a draft may hold.
@@ -484,6 +484,7 @@ fn directed(kind: SymbolKind) -> bool {
         SymbolKind::VoltageSource
             | SymbolKind::CurrentSource
             | SymbolKind::Diode
+            | SymbolKind::Thyristor
             | SymbolKind::Mosfet
             | SymbolKind::Igbt
     )
@@ -493,7 +494,7 @@ fn directed(kind: SymbolKind) -> bool {
 fn gated(kind: SymbolKind) -> bool {
     matches!(
         kind,
-        SymbolKind::Mosfet | SymbolKind::Igbt | SymbolKind::Switch
+        SymbolKind::Mosfet | SymbolKind::Igbt | SymbolKind::Switch | SymbolKind::Thyristor
     )
 }
 
@@ -789,6 +790,19 @@ fn default_data(kind: SymbolKind, windings: usize) -> Option<SymbolData> {
             r_off: 1e6,
             v_f0: 0.7,
         },
+        SymbolKind::Thyristor => SymbolData::Thyristor {
+            r_on: 0.01,
+            r_off: 1e6,
+            v_t0: 1.0,
+            t_q: 0.0,
+            firing: Firing {
+                f_line: 50.0,
+                natural: 0.0,
+                alpha: 0.0,
+                width: std::f64::consts::FRAC_PI_3,
+                follows: None,
+            },
+        },
         SymbolKind::Mosfet => SymbolData::Mosfet {
             r_on: 0.01,
             r_off: 1e6,
@@ -1011,7 +1025,7 @@ pub fn review(draft: &SketchDraft, trace: Option<&Trace>) -> SketchReview {
             )),
             // Without wires the direction says nothing yet.
             Some(IssueCode::Polarity) => Some(match p.kind {
-                Some(SymbolKind::Diode) => {
+                Some(SymbolKind::Diode | SymbolKind::Thyristor) => {
                     format!("{}: which end is the cathode (the bar)?", p.name)
                 }
                 Some(SymbolKind::Mosfet) => format!("{}: which end is the drain?", p.name),

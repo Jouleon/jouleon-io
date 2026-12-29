@@ -97,7 +97,11 @@ fn the_template_is_connected_to_the_drawing() {
     for x in ["v(out)", "v(in)", "i(L1)", "i(Vin)"] {
         assert!(signals.iter().any(|s| s == x), "{x} in {signals:?}");
     }
-    for t in ControllerTemplate::ALL {
+    // The templates that also measure the current; the others are in tests/v21.rs.
+    for t in ControllerTemplate::TUNABLE
+        .into_iter()
+        .chain([ControllerTemplate::Hysteresis])
+    {
         let c = new_controller(&s, t);
         assert_eq!(c.inputs[0].signal, "v(out)");
         assert_eq!(c.inputs[1].signal, "i(L1)");
@@ -412,6 +416,7 @@ fn a_bare_number_two_outputs_and_whole_numbers_work() {
         .zip(["S1", "S2"])
         .map(|(n, g)| ControllerOutput {
             name: n.to_string(),
+            kind: Default::default(),
             gates: vec![g.into()],
             initial: None,
         })
@@ -799,7 +804,7 @@ fn a_controller_round_trips_and_needs_version_14() {
     assert_eq!(back.to_json().unwrap(), text);
     // One line of the script is one line of the file.
     assert!(text.contains("\"fn control(m, p) {\",\n"), "{text}");
-    let old = text.replacen("\"format_version\": 20,", "\"format_version\": 13,", 1);
+    let old = text.replacen("\"format_version\": 21,", "\"format_version\": 13,", 1);
     let e = ProjectDocument::from_json(&old).unwrap_err().to_string();
     assert!(e.contains("added in version 14"), "{e}");
     // The script as one text is read as well, e.g. from an assistant.
@@ -882,8 +887,9 @@ fn edits_put_in_change_and_remove_a_controller() {
         let value: EditValue = match name {
             "inputs" => "w = v(in)".into(),
             "outputs" => "d = S1".into(),
+            "comparators" => "u = v(in) > 1".into(),
             "script" => "fn control(m, p) { 0.5 }".into(),
-            "t_sample" | "t_offset" | "t_delay" => 1e-6.into(),
+            "t_sample" | "t_offset" | "t_delay" | "t_comparator" => 1e-6.into(),
             _ => 0.5.into(),
         };
         let (_, changes) = edit(&new, &[(&p.key, value)]).unwrap();
@@ -1077,7 +1083,7 @@ fn a_switch_may_have_a_plus_in_its_name() {
 #[test]
 fn a_stored_v13_file_opens_and_is_written_in_the_current_version() {
     let text = include_str!("data/v13_boost.jouleon");
-    let current = text.replacen("\"format_version\": 13,", "\"format_version\": 20,", 1);
+    let current = text.replacen("\"format_version\": 13,", "\"format_version\": 21,", 1);
     assert_ne!(current, text);
     let doc = ProjectDocument::from_json(text).unwrap();
     assert_eq!(doc.to_json().unwrap(), current);

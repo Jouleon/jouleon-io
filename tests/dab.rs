@@ -178,6 +178,7 @@ fn stored_schematic_has_the_template_losses() {
                 emc: None,
                 passives: Vec::new(),
                 junction_over_time: None,
+                frequency_response: None,
             },
             junction_temperature: Some(25.0),
         },

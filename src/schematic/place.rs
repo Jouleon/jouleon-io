@@ -1,12 +1,13 @@
 //! Automatic placement of a circuit on the grid ([`super::Schematic::from_circuit`]).
 
 use std::collections::BTreeMap;
+use std::f64::consts::TAU;
 
 use jouleon_core::circuit::{Circuit, Element, ElementKind, NodeId};
 
 use super::{
-    AntiparallelDiode, CapacitorBias, GridPoint, Rotation, Saturation, Schematic, SchematicError,
-    Symbol, SymbolData, SymbolWinding, Wire,
+    AntiparallelDiode, CapacitorBias, Firing, GridPoint, Rotation, Saturation, Schematic,
+    SchematicError, Symbol, SymbolData, SymbolWinding, Wire,
 };
 
 /// Grid columns per element (a transformer takes one per winding).
@@ -106,6 +107,36 @@ pub(super) fn next_symbol(els: &[Element]) -> Result<(SymbolData, usize), Schema
             },
             1,
         ),
+        ElementKind::Thyristor {
+            r_on,
+            r_off,
+            v_t0,
+            t_q,
+            gate,
+        } => {
+            if gate.sine.is_some() || gate.complementary || gate.t_dead != 0.0 {
+                return Err(SchematicError::Unsupported(format!(
+                    "{}: a thyristor symbol has one firing pulse per period, no other gate signal",
+                    e.name
+                )));
+            }
+            (
+                SymbolData::Thyristor {
+                    r_on: *r_on,
+                    r_off: *r_off,
+                    v_t0: *v_t0,
+                    t_q: *t_q,
+                    firing: Firing {
+                        f_line: gate.f_sw,
+                        natural: gate.phase * TAU,
+                        alpha: 0.0,
+                        width: gate.duty * TAU,
+                        follows: None,
+                    },
+                },
+                1,
+            )
+        }
         ElementKind::Igbt {
             r_on,
             r_off,

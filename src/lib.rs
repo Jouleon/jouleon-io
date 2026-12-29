@@ -5,7 +5,7 @@
 //! older versions are migrated on load, newer ones are rejected with a clear error.
 //!
 //! The schema of the 1.x format (version 7) is specified in `docs/project-format.md`; the
-//! current version ([`FORMAT_VERSION`] = 20) adds optional sections (8), the own-circuit
+//! current version ([`FORMAT_VERSION`] = 21) adds optional sections (8), the own-circuit
 //! study (9, [`Study::Circuit`], run by [`simulate_schematic`]), library parts in the
 //! schematic (10), the v2.3.0 converter templates with a stored schematic on every
 //! template study (11, [`registry`]) and the transformer, core-material and lifetime keys
@@ -15,7 +15,8 @@
 //! [`Simulation::esr`]) and the artificial network, parasitics and settings of the EMC analysis
 //! (16, [`emc`]), the common-mode choke, the losses of passive parts and the EMC filter (17), the estimate of
 //! the radiated emission (18), its currents from the schematic (19) and non-linear inductors and
-//! capacitors, a drawn thermal network and temperatures over time (20); the
+//! capacitors, a drawn thermal network and temperatures over time (20) and further outputs and comparators of the
+//! controller, the thyristor and the frequency response (21, [`analyse_frequency`]); the
 //! migration history is in `SCHEMA.md`. This crate only stores data: it holds no
 //! physics and checks only structure (finite numbers, unique and resolvable ids), never
 //! physical validity, which `jouleon-core` checks when it calculates.
@@ -73,6 +74,7 @@ mod edit;
 pub mod emc;
 mod evaluate;
 pub mod field;
+mod frequency;
 mod inductor;
 mod isolated;
 mod magnetics;
@@ -101,8 +103,9 @@ mod v4;
 pub mod workspace;
 
 pub use circuit::{
-    simulate_schematic, CircuitAnalysis, CircuitAnalysisMode, CircuitElementPower, CircuitRun,
-    CircuitRunError, JunctionOverTime, JunctionStart,
+    simulate_schematic, thyristor_hold_offs, CircuitAnalysis, CircuitAnalysisMode,
+    CircuitElementPower, CircuitRun, CircuitRunError, JunctionOverTime, JunctionStart,
+    ThyristorHoldOff,
 };
 pub use circuit_project::{
     check_circuit_sweep, circuit_sweep_of, simulate_circuit_document, simulate_circuit_project,
@@ -112,9 +115,10 @@ pub use circuit_project::{
 };
 pub use controller::{
     controller_gates, controller_signals, controller_steps, new_controller, simulate_controlled,
-    tunable_controller, CircuitController, ControllerError, ControllerInput, ControllerOutput,
-    ControllerParameter, ControllerSeries, ControllerStep, ControllerTemplate, ControllerTrace,
-    MAX_CONTROLLER_ENTRIES, MAX_OPERATIONS, MAX_SCRIPT_BYTES,
+    tunable_controller, CircuitController, ControllerComparator, ControllerError, ControllerInput,
+    ControllerOutput, ControllerParameter, ControllerSeries, ControllerStep, ControllerTemplate,
+    ControllerTrace, OutputKind, Threshold, MAX_CONTROLLER_ENTRIES, MAX_OPERATIONS,
+    MAX_SCRIPT_BYTES,
 };
 pub use document::{
     resolve_component, validate_components, ComponentOrigin, ProjectDocument, ResolvedComponent,
@@ -132,6 +136,11 @@ pub use evaluate::{
     inductor_params, inductor_saturation_warnings, junction_limits, loss_warning_json,
     loss_warning_message, part_t_j_max, periodic_inputs, DeviceResult, Evaluation, InductorResult,
     PeriodicStats, ProjectResult,
+};
+pub use frequency::{
+    analyse_document_frequency, analyse_frequency, new_frequency_analysis, FrequencyAnalysis,
+    FrequencyCurve, FrequencyNote, FrequencyQuantity, FrequencyRun, SmallSignal,
+    MAX_FREQUENCY_POINTS,
 };
 pub use inductor::{
     AcFactor, CoreMaterial, Fem2dAcFactor, Fem2dWindingModel, Inductor, InductorDesign,
@@ -185,7 +194,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Current project format version, written by [`ProjectFile::to_json`] and [`Project::to_json`].
-pub const FORMAT_VERSION: u32 = 20;
+pub const FORMAT_VERSION: u32 = 21;
 
 /// Oldest project format version that [`Project::from_json`] can still open (and migrate).
 pub const OLDEST_SUPPORTED_VERSION: u32 = 1;
@@ -213,7 +222,7 @@ pub fn check_file_size(bytes: u64) -> Result<(), IoError> {
     }
 }
 
-/// A Jouleon project (format version 20): parts, thermal setup, study, simulation settings and
+/// A Jouleon project (format version 21): parts, thermal setup, study, simulation settings and
 /// the optional load profile and optimizer settings.
 ///
 /// The format version is not a field: it is written by [`Project::to_json`] and checked by
@@ -277,6 +286,9 @@ pub enum PartKind {
     Igbt,
     /// Diode (free-wheeling or rectifier).
     Diode,
+    /// Thyristor (since format version 21), a part of the built-in library
+    /// ([`jouleon_library::find_thyristor`]).
+    Thyristor,
 }
 
 /// One placement of a library part in the project.
@@ -921,6 +933,39 @@ pub(crate) fn write_json(
     })?)
 }
 
+/// The first version-21 feature the project uses, for messages; `None` if it uses none.
+fn v21_feature(p: &Project) -> Option<&'static str> {
+    if p.parts.iter().any(|x| x.kind == PartKind::Thyristor) {
+        return Some("parts of kind \"thyristor\"");
+    }
+    let schematic = match &p.study {
+        Study::Circuit {
+            schematic,
+            analysis,
+            ..
+        } => {
+            if analysis.frequency_response.is_some() {
+                return Some("study.analysis.frequency_response");
+            }
+            if let Some(c) = &analysis.controller {
+                if c.outputs.iter().any(|o| o.kind != OutputKind::Duty) {
+                    return Some("controller outputs with a \"kind\"");
+                }
+                if !c.comparators.is_empty() || c.t_comparator != 0.0 {
+                    return Some("comparators of the controller");
+                }
+                if c.reads_temperature() {
+                    return Some("junction temperature as a signal of the controller");
+                }
+            }
+            schematic
+        }
+        s => s.template_schematic()?,
+    };
+    let thyristor = |s: &schematic::Symbol| s.kind() == schematic::SymbolKind::Thyristor;
+    (schematic.symbols.iter().any(thyristor)).then_some("schematic symbol \"thyristor\"")
+}
+
 /// The first version-20 feature the project uses, for messages; `None` if it uses none.
 fn v20_feature(p: &Project) -> Option<&'static str> {
     use schematic::SymbolData as D;
@@ -1260,9 +1305,20 @@ pub(crate) fn read_document(s: &str) -> Result<(Project, Library), IoError> {
         // Version 20 adds `saturation` of an inductor and `bias` of a capacitor symbol, the thermal
         // symbols, `study.analysis.junction_over_time` and `load_profile.circuit_channels` (migration
         // v19 → v20: nothing but the version).
-        9..=20 => serde_json::from_value::<Project>(value)?,
+        // Version 21 adds `kind` of an output, `comparators` and `t_comparator` of the controller, the
+        // symbol and part `thyristor` and `study.analysis.frequency_response` (migration v20 → v21:
+        // nothing but the version).
+        9..=21 => serde_json::from_value::<Project>(value)?,
         v => return Err(IoError::UnsupportedVersion(v)),
     };
+    if version < 21 {
+        if let Some(what) = v21_feature(&project) {
+            return Err(IoError::Invalid(format!(
+                "format version {version} has no {what} (added in version 21); set \
+                 format_version to 21 to keep it"
+            )));
+        }
+    }
     if version < 20 {
         if let Some(what) = v20_feature(&project) {
             return Err(IoError::Invalid(format!(
@@ -1744,7 +1800,7 @@ mod tests {
     fn round_trip_is_lossless() {
         let p = full_project();
         let s = p.to_json().unwrap();
-        assert!(s.trim_start().starts_with("{\n  \"format_version\": 20,"));
+        assert!(s.trim_start().starts_with("{\n  \"format_version\": 21,"));
         let q = Project::from_json(&s).unwrap();
         assert_eq!(q, p);
         // Writing again gives the identical text.
@@ -1779,9 +1835,9 @@ mod tests {
 
     #[test]
     fn newer_version_is_rejected_with_clear_message() {
-        let s = edit(|v| v["format_version"] = 21.into());
+        let s = edit(|v| v["format_version"] = 22.into());
         let e = Project::from_json(&s).unwrap_err();
-        assert!(matches!(e, IoError::UnsupportedVersion(21)));
+        assert!(matches!(e, IoError::UnsupportedVersion(22)));
         assert!(e.is_newer_version());
         assert!(e.to_string().contains("newer"), "{e}");
         assert!(e.to_string().contains("update Jouleon"), "{e}");
