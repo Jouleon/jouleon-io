@@ -21,7 +21,8 @@
 //! ```
 //!
 //! - `m`: the measured values, one entry per [`ControllerInput`] (V, A or °C), `m.t` (s) and `m.event`: the
-//!   name of the [`ControllerComparator`] that calls, an empty text at a sample.
+//!   name of the [`ControllerComparator`] that calls, an empty text at a sample. Without comparators an input
+//!   may have the name `event`, and `m.event` is its value.
 //! - `p`: the [`ControllerParameter`]s, and `p.t_s`, the sampling period (s).
 //! - `this`: the state, named values kept from sample to sample (`this.integral = 0.0`).
 //! - Result: a map with one number per [`ControllerOutput`] (a duty cycle, limited to 0 … 1, or what its
@@ -60,7 +61,7 @@ use jouleon_core::circuit::{
 };
 use jouleon_core::circuit::{
     Comparator, ComparatorEdge, ComparatorLevel, ControlLoop, ControlSample, ControlSignal,
-    Controller, DriveKind, DriveOutput, DutyOutput, Pwm,
+    Controller, DriveKind, DriveOutput, DutyOutput, Pwm, MAX_PERIODS_PER_SAMPLE,
 };
 use rhai::packages::{
     ArithmeticPackage, BasicIteratorPackage, BasicMathPackage, BasicStringPackage, LogicPackage,
@@ -833,10 +834,15 @@ impl CircuitController {
             }
             Ok(())
         };
+        // Files before version 21 may have an input `event`: only comparators need the name.
+        let taken: &[&str] = match self.comparators.is_empty() {
+            true => &["t"],
+            false => &["t", "event"],
+        };
         names(
             "input",
             self.inputs.iter().map(|x| x.name.as_str()).collect(),
-            &["t", "event"],
+            taken,
         )?;
         names(
             "output",
@@ -851,14 +857,13 @@ impl CircuitController {
         names(
             "parameter",
             self.parameters.iter().map(|x| x.name.as_str()).collect(),
-            // `t_s` is in `p` anyway; the others are keys of `crate::edit`.
+            // `t_s` is in `p` anyway; the others are keys of `crate::edit`. Its keys `comparators` and
+            // `t_comparator` are not here, since files before version 21 may have such a parameter.
             &[
                 "t_s",
                 "script",
                 "inputs",
                 "outputs",
-                "comparators",
-                "t_comparator",
                 "t_sample",
                 "t_delay",
                 "t_offset",
@@ -880,6 +885,12 @@ impl CircuitController {
                     if !(min > 0.0 && min <= max && max.is_finite()) {
                         return bad(format!(
                             "output {n}: the frequency limits {min} and {max} Hz need 0 < min <= max"
+                        ));
+                    }
+                    if let Some(t) = self.t_sample.filter(|t| max * t > MAX_PERIODS_PER_SAMPLE) {
+                        return bad(format!(
+                            "output {n}: the upper frequency limit {max} Hz has more than \
+                             {MAX_PERIODS_PER_SAMPLE} switching periods per sampling period of {t} s"
                         ));
                     }
                     (Some((min, max)), " Hz")
@@ -1928,7 +1939,9 @@ impl ScriptRun<'_> {
             .collect();
         m.insert("t".into(), Dynamic::from_float(s.t));
         let event = s.event.map(|k| self.c.names_event[k].clone());
-        m.insert("event".into(), event.unwrap_or_default().into());
+        // An input of this name, possible without comparators, keeps its value.
+        m.entry("event".into())
+            .or_insert_with(|| event.unwrap_or_default().into());
         let r = self
             .c
             .engine
