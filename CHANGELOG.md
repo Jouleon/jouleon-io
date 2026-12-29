@@ -4,6 +4,27 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [12.0.0] - 2026-12-29
+
+### Added
+
+- The controller of an own circuit sets switching frequencies, phase shifts, switch states and thresholds
+  (`OutputKind`), and comparators call its script between the samples (`ControllerComparator`), for hysteresis,
+  peak current and zero-current control; `t(<device>)` measures a junction temperature. Templates `Hysteresis`,
+  `Frequency` and `Phase` (jouleon/jouleon#425).
+- Thyristor in the schematic with firing angle, library part and conduction loss; `CircuitRun::thyristors` compares
+  the hold-off times with t_q (jouleon/jouleon#426).
+- `analyse_frequency`: frequency response, input and output impedance and loop gain with margins of an own circuit,
+  with CSV export (`FrequencyAnalysis`, `FrequencyRun`; jouleon/jouleon#427). `new_frequency_analysis` and
+  `new_loop_frequencies` propose the settings.
+
+### Changed
+
+- **Breaking:** project format 21 (see SCHEMA.md); new variants and fields for the above in `SymbolData`, `SymbolKind`,
+  `PartKind`, `ControllerTemplate`, `CircuitAnalysis`, `CircuitController`, `ControllerOutput`, `ControllerTrace` and
+  `CircuitRun`. `ControllerTemplate::tune_key` returns an `Option`.
+- Pin jouleon-core 3.15.0, jouleon-library 3.9.0 and jouleon-fem2d 3.2.2.
+
 ## [11.1.1] - 2026-12-29
 
 ### Changed

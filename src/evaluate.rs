@@ -290,11 +290,12 @@ pub fn loss_warning_json(w: &LossWarning) -> serde_json::Value {
 }
 
 /// Maximum junction temperature T_j,max in °C of the component `library_id` (project
-/// component first, then built-in; MOSFET or IGBT record), `None` when unknown or not stated.
+/// component first, then built-in; MOSFET, IGBT or thyristor record), `None` when unknown or not stated.
 pub fn part_t_j_max(components: &Library, library_id: &str) -> Option<f64> {
-    match resolve_component(components, library_id)?.record {
-        LibraryRecord::Mosfet(s) => s.t_j_max,
-        LibraryRecord::Igbt(r) => r.t_j_max,
+    match resolve_component(components, library_id).map(|c| c.record) {
+        Some(LibraryRecord::Mosfet(s)) => s.t_j_max,
+        Some(LibraryRecord::Igbt(r)) => r.t_j_max,
+        None => jouleon_library::find_thyristor(library_id)?.t_j_max,
     }
 }
 

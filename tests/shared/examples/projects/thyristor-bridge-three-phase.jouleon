@@ -1,0 +1,637 @@
+{
+  "format_version": 21,
+  "name": "Three-phase thyristor bridge",
+  "units": "si",
+  "parts": [
+    {
+      "id": "t1",
+      "library_id": "example-thyristor-1200v-50a",
+      "kind": "thyristor"
+    },
+    {
+      "id": "t2",
+      "library_id": "example-thyristor-1200v-50a",
+      "kind": "thyristor"
+    },
+    {
+      "id": "t3",
+      "library_id": "example-thyristor-1200v-50a",
+      "kind": "thyristor"
+    },
+    {
+      "id": "t4",
+      "library_id": "example-thyristor-1200v-50a",
+      "kind": "thyristor"
+    },
+    {
+      "id": "t5",
+      "library_id": "example-thyristor-1200v-50a",
+      "kind": "thyristor"
+    },
+    {
+      "id": "t6",
+      "library_id": "example-thyristor-1200v-50a",
+      "kind": "thyristor"
+    }
+  ],
+  "thermal": {
+    "type": "shared_heatsink",
+    "t_ambient": 40.0,
+    "r_sink_ambient": 0.1,
+    "devices": [
+      {
+        "part": "t1",
+        "r_case_sink": 0.1
+      },
+      {
+        "part": "t2",
+        "r_case_sink": 0.1
+      },
+      {
+        "part": "t3",
+        "r_case_sink": 0.1
+      },
+      {
+        "part": "t4",
+        "r_case_sink": 0.1
+      },
+      {
+        "part": "t5",
+        "r_case_sink": 0.1
+      },
+      {
+        "part": "t6",
+        "r_case_sink": 0.1
+      }
+    ]
+  },
+  "study": {
+    "type": "circuit",
+    "schematic": {
+      "title": "Three-phase thyristor bridge",
+      "symbols": [
+        {
+          "name": "V_a",
+          "kind": "voltage_source",
+          "params": {
+            "waveform": {
+              "Sine": {
+                "offset": 0.0,
+                "amplitude": 325.27,
+                "f": 50.0,
+                "phase": 0.0
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": -6
+          },
+          "rotation": 90,
+          "mirror": false
+        },
+        {
+          "name": "L_a",
+          "kind": "inductor",
+          "params": {
+            "l": 0.0003,
+            "i0": 0.0
+          },
+          "position": {
+            "x": 8,
+            "y": -6
+          },
+          "rotation": 270,
+          "mirror": false
+        },
+        {
+          "name": "V_b",
+          "kind": "voltage_source",
+          "params": {
+            "waveform": {
+              "Sine": {
+                "offset": 0.0,
+                "amplitude": 325.27,
+                "f": 50.0,
+                "phase": -2.0943951023931953
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 0
+          },
+          "rotation": 90,
+          "mirror": false
+        },
+        {
+          "name": "L_b",
+          "kind": "inductor",
+          "params": {
+            "l": 0.0003,
+            "i0": 0.0
+          },
+          "position": {
+            "x": 8,
+            "y": 0
+          },
+          "rotation": 270,
+          "mirror": false
+        },
+        {
+          "name": "V_c",
+          "kind": "voltage_source",
+          "params": {
+            "waveform": {
+              "Sine": {
+                "offset": 0.0,
+                "amplitude": 325.27,
+                "f": 50.0,
+                "phase": 2.0943951023931953
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 6
+          },
+          "rotation": 90,
+          "mirror": false
+        },
+        {
+          "name": "L_c",
+          "kind": "inductor",
+          "params": {
+            "l": 0.0003,
+            "i0": 0.0
+          },
+          "position": {
+            "x": 8,
+            "y": 6
+          },
+          "rotation": 270,
+          "mirror": false
+        },
+        {
+          "name": "T1",
+          "kind": "thyristor",
+          "params": {
+            "r_on": 0.006,
+            "r_off": 1000000.0,
+            "v_t0": 0.85,
+            "t_q": 0.00015,
+            "firing": {
+              "f_line": 50.0,
+              "natural": 0.5235987755982988,
+              "alpha": 0.5235987755982988,
+              "width": 1.2
+            }
+          },
+          "position": {
+            "x": 14,
+            "y": -12
+          },
+          "rotation": 180,
+          "mirror": false,
+          "part": "t1"
+        },
+        {
+          "name": "T4",
+          "kind": "thyristor",
+          "params": {
+            "r_on": 0.006,
+            "r_off": 1000000.0,
+            "v_t0": 0.85,
+            "t_q": 0.00015,
+            "firing": {
+              "f_line": 50.0,
+              "natural": 3.665191429188092,
+              "alpha": 0.5235987755982988,
+              "width": 1.2,
+              "follows": "T1"
+            }
+          },
+          "position": {
+            "x": 14,
+            "y": 12
+          },
+          "rotation": 180,
+          "mirror": false,
+          "part": "t4"
+        },
+        {
+          "name": "T3",
+          "kind": "thyristor",
+          "params": {
+            "r_on": 0.006,
+            "r_off": 1000000.0,
+            "v_t0": 0.85,
+            "t_q": 0.00015,
+            "firing": {
+              "f_line": 50.0,
+              "natural": 2.617993877991494,
+              "alpha": 0.5235987755982988,
+              "width": 1.2,
+              "follows": "T1"
+            }
+          },
+          "position": {
+            "x": 18,
+            "y": -12
+          },
+          "rotation": 180,
+          "mirror": false,
+          "part": "t3"
+        },
+        {
+          "name": "T6",
+          "kind": "thyristor",
+          "params": {
+            "r_on": 0.006,
+            "r_off": 1000000.0,
+            "v_t0": 0.85,
+            "t_q": 0.00015,
+            "firing": {
+              "f_line": 50.0,
+              "natural": 5.759586531581287,
+              "alpha": 0.5235987755982988,
+              "width": 1.2,
+              "follows": "T1"
+            }
+          },
+          "position": {
+            "x": 18,
+            "y": 12
+          },
+          "rotation": 180,
+          "mirror": false,
+          "part": "t6"
+        },
+        {
+          "name": "T5",
+          "kind": "thyristor",
+          "params": {
+            "r_on": 0.006,
+            "r_off": 1000000.0,
+            "v_t0": 0.85,
+            "t_q": 0.00015,
+            "firing": {
+              "f_line": 50.0,
+              "natural": 4.71238898038469,
+              "alpha": 0.5235987755982988,
+              "width": 1.2,
+              "follows": "T1"
+            }
+          },
+          "position": {
+            "x": 22,
+            "y": -12
+          },
+          "rotation": 180,
+          "mirror": false,
+          "part": "t5"
+        },
+        {
+          "name": "T2",
+          "kind": "thyristor",
+          "params": {
+            "r_on": 0.006,
+            "r_off": 1000000.0,
+            "v_t0": 0.85,
+            "t_q": 0.00015,
+            "firing": {
+              "f_line": 50.0,
+              "natural": 1.5707963267948966,
+              "alpha": 0.5235987755982988,
+              "width": 1.2,
+              "follows": "T1"
+            }
+          },
+          "position": {
+            "x": 22,
+            "y": 12
+          },
+          "rotation": 180,
+          "mirror": false,
+          "part": "t2"
+        },
+        {
+          "name": "L_d",
+          "kind": "inductor",
+          "params": {
+            "l": 0.02,
+            "i0": 0.0
+          },
+          "position": {
+            "x": 29,
+            "y": -14
+          },
+          "rotation": 270,
+          "mirror": false
+        },
+        {
+          "name": "R_d",
+          "kind": "resistor",
+          "params": {
+            "r": 10.0
+          },
+          "position": {
+            "x": 34,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "ground",
+          "position": {
+            "x": 0,
+            "y": 8
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "a"
+          },
+          "position": {
+            "x": 12,
+            "y": -6
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "b"
+          },
+          "position": {
+            "x": 12,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "c"
+          },
+          "position": {
+            "x": 12,
+            "y": 6
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "p"
+          },
+          "position": {
+            "x": 24,
+            "y": -14
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "m"
+          },
+          "position": {
+            "x": 28,
+            "y": 14
+          },
+          "rotation": 0,
+          "mirror": false
+        }
+      ],
+      "wires": [
+        {
+          "points": [
+            {
+              "x": 4,
+              "y": -6
+            },
+            {
+              "x": 6,
+              "y": -6
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 10,
+              "y": -6
+            },
+            {
+              "x": 14,
+              "y": -6
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 4,
+              "y": 0
+            },
+            {
+              "x": 6,
+              "y": 0
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 10,
+              "y": 0
+            },
+            {
+              "x": 18,
+              "y": 0
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 4,
+              "y": 6
+            },
+            {
+              "x": 6,
+              "y": 6
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 10,
+              "y": 6
+            },
+            {
+              "x": 22,
+              "y": 6
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 0,
+              "y": -6
+            },
+            {
+              "x": 0,
+              "y": 8
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 14,
+              "y": -10
+            },
+            {
+              "x": 14,
+              "y": 10
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 18,
+              "y": -10
+            },
+            {
+              "x": 18,
+              "y": 10
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 22,
+              "y": -10
+            },
+            {
+              "x": 22,
+              "y": 10
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 14,
+              "y": -14
+            },
+            {
+              "x": 27,
+              "y": -14
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 31,
+              "y": -14
+            },
+            {
+              "x": 34,
+              "y": -14
+            },
+            {
+              "x": 34,
+              "y": -2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 14,
+              "y": 14
+            },
+            {
+              "x": 34,
+              "y": 14
+            },
+            {
+              "x": 34,
+              "y": 2
+            }
+          ]
+        }
+      ],
+      "junctions": [
+        {
+          "x": 14,
+          "y": -6
+        },
+        {
+          "x": 18,
+          "y": 0
+        },
+        {
+          "x": 22,
+          "y": 6
+        },
+        {
+          "x": 0,
+          "y": 0
+        },
+        {
+          "x": 0,
+          "y": 6
+        },
+        {
+          "x": 18,
+          "y": -14
+        },
+        {
+          "x": 22,
+          "y": -14
+        },
+        {
+          "x": 18,
+          "y": 14
+        },
+        {
+          "x": 22,
+          "y": 14
+        }
+      ]
+    },
+    "analysis": {
+      "mode": "periodic_shooting",
+      "t_stop": 0.2,
+      "h_max": 0.00002,
+      "period": 0.02,
+      "dc_start": false
+    }
+  },
+  "simulation": {
+    "mode": "analytic"
+  }
+}

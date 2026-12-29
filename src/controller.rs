@@ -20,11 +20,13 @@
 //! }
 //! ```
 //!
-//! - `m`: the measured values, one entry per [`ControllerInput`] (V or A), and `m.t` (s).
+//! - `m`: the measured values, one entry per [`ControllerInput`] (V, A or °C), `m.t` (s) and `m.event`: the
+//!   name of the [`ControllerComparator`] that calls, an empty text at a sample. Without comparators an input
+//!   may have the name `event`, and `m.event` is its value.
 //! - `p`: the [`ControllerParameter`]s, and `p.t_s`, the sampling period (s).
 //! - `this`: the state, named values kept from sample to sample (`this.integral = 0.0`).
-//! - Result: a map with one number per [`ControllerOutput`] (duty cycle, limited to 0 … 1), or
-//!   the bare number if there is one output. Every other number in the map is recorded as a
+//! - Result: a map with one number per [`ControllerOutput`] (a duty cycle, limited to 0 … 1, or what its
+//!   [`OutputKind`] says), or the bare number if there is one output. Every other number in the map is recorded as a
 //!   signal of the controller, to be plotted.
 //! - Rhai's functions for numbers and texts (`abs`, `min`, `max`, `sqrt`, `sin`, …), and
 //!   `clamp(x, lo, hi)`. Arrays have `zeros(n)`, `len`, `push`, `pop`, `shift`, `insert`, `remove`
@@ -57,7 +59,10 @@ use jouleon_core::circuit::{
     step_response, Circuit, Control, ControlTrace, NodeId, Progress, StepFigures, StepWindow,
     SwitchingOptions, SwitchingResult, Waveform,
 };
-use jouleon_core::circuit::{ControlLoop, ControlSample, ControlSignal, Controller, DutyOutput};
+use jouleon_core::circuit::{
+    Comparator, ComparatorEdge, ComparatorLevel, ControlLoop, ControlSample, ControlSignal,
+    Controller, DriveKind, DriveOutput, DutyOutput, Pwm, MAX_PERIODS_PER_SAMPLE,
+};
 use rhai::packages::{
     ArithmeticPackage, BasicIteratorPackage, BasicMathPackage, BasicStringPackage, LogicPackage,
     Package,
@@ -69,7 +74,7 @@ use rhai::{
 use serde::{Deserialize, Serialize};
 
 use crate::circuit::CircuitRunError;
-use crate::schematic::{Schematic, SchematicNetlist, Symbol, SymbolData};
+use crate::schematic::{resolved_firing, Schematic, SchematicNetlist, Symbol, SymbolData};
 
 /// Largest number of Rhai operations of one call of `init` or `control` (count).
 pub const MAX_OPERATIONS: u64 = 50_000;
@@ -110,20 +115,104 @@ pub struct ControllerInput {
     pub name: String,
     /// The signal: `v(out)` (node against ground), `v(a, b)` (between two nodes) in V, or
     /// `i(L1)` (element current from its first to its second pin) in A. A node is named by a net
-    /// label or a probe on it; `0` and `gnd` are ground.
+    /// label or a probe on it; `0` and `gnd` are ground. `t(Q1)` is the junction temperature in °C of a
+    /// semiconductor with a library part (`t(Q1.diode)`: of the diode of an IGBT), in a run with
+    /// [`crate::JunctionOverTime`] (since format version 21).
     pub signal: String,
 }
 
-/// A duty cycle that the controller sets.
+/// What an output of the controller sets (since format version 21); before, every output was a duty
+/// cycle. The core defines how each one acts ([`jouleon_core::circuit::control`]).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum OutputKind {
+    /// Duty cycle (1), limited to 0 … 1.
+    #[default]
+    Duty,
+    /// Switching frequency in Hz, limited to `min` … `max` (0 < min ≤ max).
+    Frequency {
+        /// Lowest frequency in Hz.
+        min: f64,
+        /// Highest frequency in Hz.
+        max: f64,
+    },
+    /// Phase shift in periods (1), added to the phase drawn at the switches and limited to `min` … `max`
+    /// (−1 ≤ min ≤ max ≤ 1). At a thyristor it is added to the drawn firing angle: Δα/2π.
+    Phase {
+        /// Smallest shift in periods.
+        min: f64,
+        /// Largest shift in periods.
+        max: f64,
+    },
+    /// State of the switches: above 0.5 on, else off (1). The frequency drawn at the switch sets the
+    /// resolution of the switching instants, so draw the expected one.
+    State,
+    /// Threshold of a [`ControllerComparator`] in the unit of its signal; it has no switches.
+    Level,
+}
+
+impl OutputKind {
+    fn is_duty(&self) -> bool {
+        *self == OutputKind::Duty
+    }
+
+    fn drive(self) -> Option<DriveKind> {
+        Some(match self {
+            OutputKind::Duty => return None,
+            OutputKind::Frequency { min, max } => DriveKind::Frequency { min, max },
+            OutputKind::Phase { min, max } => DriveKind::Phase { min, max },
+            OutputKind::State => DriveKind::State,
+            OutputKind::Level => DriveKind::Level,
+        })
+    }
+}
+
+/// Threshold of a [`ControllerComparator`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Threshold {
+    /// Fixed value in the unit of the signal (V, A or °C; finite).
+    Value(f64),
+    /// Name of a [`ControllerOutput`] of the kind [`OutputKind::Level`].
+    Output(String),
+}
+
+/// A comparator that calls the script between the samples, at the instant at which its signal crosses the
+/// threshold (since format version 21): for hysteresis control, a peak current or a current zero.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ControllerComparator {
+    /// Name in `m.event`.
+    pub name: String,
+    /// The signal, as [`ControllerInput::signal`].
+    pub signal: String,
+    /// Threshold right after a sample.
+    pub level: Threshold,
+    /// Slope of the threshold from each sample on, in the unit of the signal per s (finite), as for the
+    /// slope compensation of a peak current control.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub slope: f64,
+    /// Which crossings call.
+    pub edge: ComparatorEdge,
+}
+
+fn is_zero(x: &f64) -> bool {
+    *x == 0.0
+}
+
+/// A value that the controller sets: a duty cycle, or what `kind` says.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ControllerOutput {
     /// Name in the map that the script returns.
     pub name: String,
-    /// Names of the switch, MOSFET or IGBT symbols that follow this duty cycle: one switch or
-    /// the whole phase leg (a complementary gate is on for the rest of the period).
+    /// What it sets.
+    #[serde(default, skip_serializing_if = "OutputKind::is_duty")]
+    pub kind: OutputKind,
+    /// Names of the switch, MOSFET, IGBT or thyristor symbols that follow it: one switch or
+    /// the whole phase leg (a complementary gate is on for the rest of the period). Empty for a level.
+    #[serde(default)]
     pub gates: Vec<String>,
-    /// Duty cycle (1, 0 to 1) until the first result of the controller acts; `None` takes the
-    /// duty cycle drawn at the symbol.
+    /// Value until the first result of the controller acts; `None` takes the duty cycle or frequency
+    /// drawn at the symbol, and 0 for a phase shift, a state (off) and a level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial: Option<f64>,
 }
@@ -161,8 +250,15 @@ pub struct CircuitController {
     pub t_delay: Option<f64>,
     /// Measured signals.
     pub inputs: Vec<ControllerInput>,
-    /// Duty cycles.
+    /// What the controller sets.
     pub outputs: Vec<ControllerOutput>,
+    /// Comparators that call the script between the samples (since format version 21).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comparators: Vec<ControllerComparator>,
+    /// Time in s (≥ 0) from the change of a comparator until the result of the script acts: comparator
+    /// and gate driver (since format version 21).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub t_comparator: f64,
     /// Parameters of the script.
     #[serde(default)]
     pub parameters: Vec<ControllerParameter>,
@@ -240,8 +336,8 @@ impl std::error::Error for ControllerError {}
 pub struct ControllerSeries {
     /// Name in the script.
     pub name: String,
-    /// SI unit: `V` or `A` of an input, `1` of a duty cycle, empty for a recorded signal of the
-    /// script.
+    /// SI unit: `V`, `A` or `°C` of an input and of a threshold, `Hz` of a frequency, `1` of a duty
+    /// cycle, a phase shift and a state, empty for a recorded signal of the script.
     pub unit: String,
     /// Values at [`ControllerTrace::times`].
     pub values: Vec<f64>,
@@ -250,11 +346,14 @@ pub struct ControllerSeries {
 /// What the controller measured and set in a run.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ControllerTrace {
-    /// Sampling instants in s.
+    /// Instants in s of the calls of the script: the samples and the changes of comparators.
     pub times: Vec<f64>,
+    /// What called at each of `times`: the index in [`CircuitController::comparators`], `None` for a
+    /// sample.
+    pub events: Vec<Option<usize>>,
     /// Measured signals.
     pub inputs: Vec<ControllerSeries>,
-    /// Duty cycles computed from each sample (they act after the delay).
+    /// Values of the outputs from each call (they act after the delay).
     pub outputs: Vec<ControllerSeries>,
     /// Further numbers that the script returned.
     pub signals: Vec<ControllerSeries>,
@@ -268,20 +367,42 @@ pub enum ControllerTemplate {
     Pi,
     /// PID controller of the output voltage with a filtered derivative.
     Pid,
+    /// Hysteresis control of the inductor current with a voltage controller around it (since format
+    /// version 21).
+    Hysteresis,
+    /// PI controller of the output voltage that sets the switching frequency (since format version 21).
+    Frequency,
+    /// PI controller of the output voltage that sets a phase shift (since format version 21).
+    Phase,
 }
 
 const PI_SCRIPT: &str = include_str!("controller/pi.rhai");
 const PID_SCRIPT: &str = include_str!("controller/pid.rhai");
+const HYSTERESIS_SCRIPT: &str = include_str!("controller/hysteresis.rhai");
+const FREQUENCY_SCRIPT: &str = include_str!("controller/frequency.rhai");
+const PHASE_SCRIPT: &str = include_str!("controller/phase.rhai");
 
 impl ControllerTemplate {
     /// All templates.
-    pub const ALL: [ControllerTemplate; 2] = [ControllerTemplate::Pi, ControllerTemplate::Pid];
+    pub const ALL: [ControllerTemplate; 5] = [
+        ControllerTemplate::Pi,
+        ControllerTemplate::Pid,
+        ControllerTemplate::Hysteresis,
+        ControllerTemplate::Frequency,
+        ControllerTemplate::Phase,
+    ];
 
-    /// Key of the template: `pi` or `pid`.
+    /// The templates whose gains [`jouleon_core::circuit::control_design`] finds: they set a duty cycle.
+    pub const TUNABLE: [ControllerTemplate; 2] = [ControllerTemplate::Pi, ControllerTemplate::Pid];
+
+    /// Key of the template: `pi`, `pid`, `hysteresis`, `frequency` or `phase`.
     pub fn key(self) -> &'static str {
         match self {
             ControllerTemplate::Pi => "pi",
             ControllerTemplate::Pid => "pid",
+            ControllerTemplate::Hysteresis => "hysteresis",
+            ControllerTemplate::Frequency => "frequency",
+            ControllerTemplate::Phase => "phase",
         }
     }
 
@@ -291,11 +412,12 @@ impl ControllerTemplate {
     }
 
     /// Value `tune_pi` or `tune_pid` of the editable parameter `controller`
-    /// ([`tunable_controller`]).
-    pub fn tune_key(self) -> &'static str {
+    /// ([`tunable_controller`]); `None` for a template that is not [`Self::TUNABLE`].
+    pub fn tune_key(self) -> Option<&'static str> {
         match self {
-            ControllerTemplate::Pi => "tune_pi",
-            ControllerTemplate::Pid => "tune_pid",
+            ControllerTemplate::Pi => Some("tune_pi"),
+            ControllerTemplate::Pid => Some("tune_pid"),
+            _ => None,
         }
     }
 
@@ -304,6 +426,9 @@ impl ControllerTemplate {
         match self {
             ControllerTemplate::Pi => PI_SCRIPT,
             ControllerTemplate::Pid => PID_SCRIPT,
+            ControllerTemplate::Hysteresis => HYSTERESIS_SCRIPT,
+            ControllerTemplate::Frequency => FREQUENCY_SCRIPT,
+            ControllerTemplate::Phase => PHASE_SCRIPT,
         }
     }
 
@@ -324,6 +449,29 @@ impl ControllerTemplate {
                 ("t_f", 2e-6),
                 ("d_max", 0.9),
             ],
+            // The same buck: a band of 10 A gives about 190 kHz, the voltage loop crosses 0 dB at 4 kHz.
+            ControllerTemplate::Hysteresis => &[
+                ("v_ref", 12.0),
+                ("kp", 5.0),
+                ("ki", 2e4),
+                ("i_lim", 40.0),
+                ("band", 10.0),
+            ],
+            // `new_controller` takes the limits from the drawn frequency.
+            ControllerTemplate::Frequency => &[
+                ("v_ref", 12.0),
+                ("kp", 0.0),
+                ("ki", 1e7),
+                ("f_min", 50e3),
+                ("f_max", 200e3),
+            ],
+            ControllerTemplate::Phase => &[
+                ("v_ref", 400.0),
+                ("kp", 0.0),
+                ("ki", 5.0),
+                ("ph_min", 0.0),
+                ("ph_max", 0.25),
+            ],
         };
         values
             .iter()
@@ -335,33 +483,39 @@ impl ControllerTemplate {
     }
 }
 
-/// Whether the controller can set the gate of this symbol: a switch, IGBT or MOSFET that is not
-/// an ideal synchronous rectifier and has no sine modulation.
-fn free_gate(s: &Symbol) -> Option<&jouleon_core::circuit::Pwm> {
-    match &s.data {
+/// The gate signal of symbol `k` if the controller can set it: a switch, IGBT, thyristor or MOSFET that is
+/// not an ideal synchronous rectifier and has no sine modulation.
+fn free_gate(schematic: &Schematic, k: usize) -> Option<Pwm> {
+    let s = &schematic.symbols[k];
+    let gate = match &s.data {
         SymbolData::Switch { gate, .. }
         | SymbolData::Igbt { gate, .. }
         | SymbolData::Mosfet {
             gate,
             synchronous_rectifier: false,
             ..
-        } => Some(gate).filter(|g| g.sine.is_none() && !s.name.is_empty()),
-        _ => None,
-    }
+        } => gate.clone(),
+        SymbolData::Thyristor { .. } => resolved_firing(schematic, k).ok()??.gate(),
+        _ => return None,
+    };
+    (gate.sine.is_none() && !s.name.is_empty()).then_some(gate)
+}
+
+/// Names and gate signals of the symbols whose gate a controller can set, in symbol order.
+fn free_gates(schematic: &Schematic) -> Vec<(String, Pwm)> {
+    (schematic.symbols.iter().enumerate())
+        .filter_map(|(k, s)| Some((s.name.clone(), free_gate(schematic, k)?)))
+        .collect()
 }
 
 /// Names of the symbols whose gate a controller can set, in symbol order.
 pub fn controller_gates(schematic: &Schematic) -> Vec<String> {
-    schematic
-        .symbols
-        .iter()
-        .filter(|s| free_gate(s).is_some())
-        .map(|s| s.name.clone())
-        .collect()
+    free_gates(schematic).into_iter().map(|g| g.0).collect()
 }
 
 /// The signals that can be named in [`ControllerInput::signal`] without knowing the netlist: the
-/// voltages of labelled and probed nets, then the element currents. Empty names are left out, and
+/// voltages of labelled and probed nets, the element currents, then the junction temperatures of the
+/// semiconductors with a library part. Empty names are left out, and
 /// nets with a comma, which separates the two nets of a differential voltage.
 pub fn controller_signals(schematic: &Schematic) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -389,7 +543,28 @@ pub fn controller_signals(schematic: &Schematic) -> Vec<String> {
             add(format!("i({})", s.name));
         }
     }
+    for name in schematic.symbols.iter().flat_map(devices_of) {
+        add(format!("t({name})"));
+    }
     out
+}
+
+/// Names of the devices of a symbol with a library part: it, and the diode of an IGBT.
+fn devices_of(s: &Symbol) -> Vec<String> {
+    let known = matches!(
+        s.data,
+        SymbolData::Mosfet { .. }
+            | SymbolData::Igbt { .. }
+            | SymbolData::Diode { .. }
+            | SymbolData::Thyristor { .. }
+    );
+    if !known || s.part.is_none() || s.name.is_empty() {
+        return Vec::new();
+    }
+    let diode = matches!(s.data, SymbolData::Igbt { diode: Some(_), .. });
+    let own = std::iter::once(s.name.clone());
+    own.chain(diode.then(|| format!("{}.diode", s.name)))
+        .collect()
 }
 
 fn is_ground(name: &str) -> bool {
@@ -399,8 +574,10 @@ fn is_ground(name: &str) -> bool {
 
 /// A controller for `schematic` from a template, connected as well as the drawing tells: the
 /// measured voltage is a probe or net called like an output (`out`, `v_out`, …), else the first
-/// one, the current that of the first inductor, and the duty cycle drives every gate with the
-/// PWM frequency and phase of the first one. What does not fit is for the user to change.
+/// one, the current that of the first inductor. A duty cycle or a state drives every gate with the
+/// PWM frequency and phase of the first one, a frequency every gate with that frequency, from half to
+/// twice the drawn one, and a phase shift the gates that are not in phase or opposite phase with the first
+/// one. What does not fit is for the user to change.
 pub fn new_controller(schematic: &Schematic, template: ControllerTemplate) -> CircuitController {
     let signals = controller_signals(schematic);
     let is_out = |s: &&String| {
@@ -414,42 +591,113 @@ pub fn new_controller(schematic: &Schematic, template: ControllerTemplate) -> Ci
     let inductor = schematic
         .symbols
         .iter()
-        .find(|s| matches!(s.data, SymbolData::Inductor { .. }) && !s.name.is_empty());
-    let mut inputs = vec![ControllerInput {
-        name: "v_out".into(),
-        signal: voltage.cloned().unwrap_or_else(|| "v(out)".into()),
-    }];
-    if let Some(l) = inductor {
-        inputs.push(ControllerInput {
-            name: "i_l".into(),
-            signal: format!("i({})", l.name),
-        });
-    }
-    let first = schematic.symbols.iter().find_map(free_gate);
-    let gates = schematic
-        .symbols
-        .iter()
-        .filter(|s| {
-            free_gate(s)
-                .zip(first)
-                .is_some_and(|(g, f)| g.f_sw == f.f_sw && g.phase == f.phase)
-        })
-        .map(|s| s.name.clone())
-        .collect();
-    CircuitController {
+        .find(|s| matches!(s.data, SymbolData::Inductor { .. }) && !s.name.is_empty())
+        .map(|l| format!("i({})", l.name));
+    let gates = free_gates(schematic);
+    let first = gates.first().map(|g| g.1.clone());
+    let chosen = |fits: &dyn Fn(&Pwm, &Pwm) -> bool| -> Vec<String> {
+        (gates.iter())
+            .filter(|(_, g)| {
+                first
+                    .as_ref()
+                    .is_some_and(|f| g.f_sw == f.f_sw && fits(g, f))
+            })
+            .map(|g| g.0.clone())
+            .collect()
+    };
+    let output = |name: &str, kind, gates, initial| ControllerOutput {
+        name: name.into(),
+        kind,
+        gates,
+        initial,
+    };
+    let in_phase = || chosen(&|g, f| g.phase == f.phase);
+    let mut c = CircuitController {
         enabled: true,
         t_sample: None,
         t_offset: 0.0,
         t_delay: None,
-        inputs,
-        outputs: vec![ControllerOutput {
-            name: "duty".into(),
-            gates,
-            initial: Some(0.0),
+        inputs: vec![ControllerInput {
+            name: "v_out".into(),
+            signal: voltage.cloned().unwrap_or_else(|| "v(out)".into()),
         }],
+        outputs: Vec::new(),
+        comparators: Vec::new(),
+        t_comparator: 0.0,
         parameters: template.parameters(),
         script: template.script().into(),
+    };
+    let needs_current = template == ControllerTemplate::Hysteresis;
+    let sets_duty = ControllerTemplate::TUNABLE.contains(&template);
+    let current = inductor.or_else(|| needs_current.then(|| "i(L1)".to_string()));
+    if let Some(signal) = current.clone().filter(|_| needs_current || sets_duty) {
+        c.inputs.push(ControllerInput {
+            name: "i_l".into(),
+            signal,
+        });
     }
+    match template {
+        ControllerTemplate::Pi | ControllerTemplate::Pid => {
+            (c.outputs).push(output("duty", OutputKind::Duty, in_phase(), Some(0.0)));
+        }
+        ControllerTemplate::Hysteresis => {
+            // The thresholds act at once, and a result of a sample is never older than one of a
+            // comparator.
+            c.t_delay = Some(0.0);
+            c.outputs = vec![
+                output("on", OutputKind::State, in_phase(), None),
+                output("i_max", OutputKind::Level, Vec::new(), None),
+                output("i_min", OutputKind::Level, Vec::new(), None),
+            ];
+            let comparator = |name: &str, level: &str, edge| ControllerComparator {
+                name: name.into(),
+                signal: current.clone().unwrap_or_default(),
+                level: Threshold::Output(level.into()),
+                slope: 0.0,
+                edge,
+            };
+            c.comparators = vec![
+                comparator("upper", "i_max", ComparatorEdge::Rising),
+                comparator("lower", "i_min", ComparatorEdge::Falling),
+            ];
+        }
+        ControllerTemplate::Frequency => {
+            if let Some(f) = &first {
+                for p in &mut c.parameters {
+                    match p.name.as_str() {
+                        "f_min" => p.value = 0.5 * f.f_sw,
+                        "f_max" => p.value = 2.0 * f.f_sw,
+                        _ => {}
+                    }
+                }
+            }
+            let value = |name: &str| {
+                let p = c.parameters.iter().find(|p| p.name == name);
+                p.map_or(1.0, |p| p.value)
+            };
+            let (min, max) = (value("f_min"), value("f_max"));
+            let kind = OutputKind::Frequency { min, max };
+            c.outputs = vec![output("f_sw", kind, chosen(&|_, _| true), Some(max))];
+        }
+        ControllerTemplate::Phase => {
+            let other = |g: &Pwm, f: &Pwm| {
+                let half = 2.0 * (g.phase - f.phase);
+                (half - half.round()).abs() > 1e-6
+            };
+            let mut shifted = chosen(&other);
+            if shifted.is_empty() {
+                // Nothing tells the bridges apart: the second half of the switches.
+                shifted = chosen(&|_, _| true);
+                shifted.drain(..shifted.len() / 2);
+            }
+            let kind = OutputKind::Phase {
+                min: -0.25,
+                max: 0.25,
+            };
+            c.outputs = vec![output("shift", kind, shifted, None)];
+        }
+    }
+    c
 }
 
 /// A controller for `schematic` that takes the gains of `template` (`kp`, `ki` and for the PID
@@ -460,28 +708,36 @@ pub fn new_controller(schematic: &Schematic, template: ControllerTemplate) -> Ci
 ///
 /// # Errors
 ///
-/// [`ControllerError`] when `old` has a script of its own without these parameters: it would be
-/// lost.
+/// [`ControllerError`] when `old` has a script without these parameters that is not one of the
+/// [`ControllerTemplate::TUNABLE`] templates: it would be lost. Also for a `template` that is none of them.
 pub fn tunable_controller(
     schematic: &Schematic,
     old: Option<CircuitController>,
     template: ControllerTemplate,
 ) -> Result<CircuitController, ControllerError> {
+    if !ControllerTemplate::TUNABLE.contains(&template) {
+        return Err(ControllerError::new(format!(
+            "the gains of the template {} cannot be calculated: it does not set a duty cycle",
+            template.key()
+        )));
+    }
     let Some(mut c) = old else {
         return Ok(new_controller(schematic, template));
     };
     let has = |c: &CircuitController, name: &str| c.parameters.iter().any(|p| p.name == name);
-    let fits = match template {
-        // A derivative part would stay with its old gain.
-        ControllerTemplate::Pi => {
-            ["v_ref", "kp", "ki"].iter().all(|n| has(&c, n)) && !has(&c, "kd")
-        }
-        ControllerTemplate::Pid => ["v_ref", "kp", "ki", "kd", "t_f"]
-            .iter()
-            .all(|n| has(&c, n)),
-    };
+    let sets_duty = c.outputs.iter().any(|o| o.kind.is_duty());
+    let fits = sets_duty
+        && match template {
+            // A derivative part would stay with its old gain.
+            ControllerTemplate::Pi => {
+                ["v_ref", "kp", "ki"].iter().all(|n| has(&c, n)) && !has(&c, "kd")
+            }
+            _ => ["v_ref", "kp", "ki", "kd", "t_f"]
+                .iter()
+                .all(|n| has(&c, n)),
+        };
     if !fits {
-        let ready_made = ControllerTemplate::ALL
+        let ready_made = ControllerTemplate::TUNABLE
             .iter()
             .any(|t| t.script().trim() == c.script.trim());
         if !ready_made {
@@ -494,7 +750,7 @@ pub fn tunable_controller(
         }
         c.script = template.script().into();
         let wanted = template.parameters();
-        for t in ControllerTemplate::ALL {
+        for t in ControllerTemplate::TUNABLE {
             // Parameters that only the script before used.
             c.parameters.retain(|p| {
                 wanted.iter().any(|w| w.name == p.name)
@@ -552,6 +808,12 @@ impl CircuitController {
                 return bad(format!("t_delay = {t} s must be finite and at least 0"));
             }
         }
+        if !(self.t_comparator.is_finite() && self.t_comparator >= 0.0) {
+            return bad(format!(
+                "t_comparator = {} s must be finite and at least 0",
+                self.t_comparator
+            ));
+        }
         if self.script.len() > MAX_SCRIPT_BYTES {
             return bad(format!(
                 "the script has {} bytes, at most {MAX_SCRIPT_BYTES} are allowed",
@@ -572,10 +834,15 @@ impl CircuitController {
             }
             Ok(())
         };
+        // Files before version 21 may have an input `event`: only comparators need the name.
+        let taken: &[&str] = match self.comparators.is_empty() {
+            true => &["t"],
+            false => &["t", "event"],
+        };
         names(
             "input",
             self.inputs.iter().map(|x| x.name.as_str()).collect(),
-            &["t"],
+            taken,
         )?;
         names(
             "output",
@@ -583,9 +850,15 @@ impl CircuitController {
             &[],
         )?;
         names(
+            "comparator",
+            self.comparators.iter().map(|x| x.name.as_str()).collect(),
+            &[],
+        )?;
+        names(
             "parameter",
             self.parameters.iter().map(|x| x.name.as_str()).collect(),
-            // `t_s` is in `p` anyway; the others are keys of `crate::edit`.
+            // `t_s` is in `p` anyway; the others are keys of `crate::edit`. Its keys `comparators` and
+            // `t_comparator` are not here, since files before version 21 may have such a parameter.
             &[
                 "t_s",
                 "script",
@@ -605,13 +878,70 @@ impl CircuitController {
             }
         }
         for o in &self.outputs {
-            if let Some(d) = o.initial {
-                if !(0.0..=1.0).contains(&d) {
+            let n = &o.name;
+            let (range, unit) = match o.kind {
+                OutputKind::Duty => (Some((0.0, 1.0)), ""),
+                OutputKind::Frequency { min, max } => {
+                    if !(min > 0.0 && min <= max && max.is_finite()) {
+                        return bad(format!(
+                            "output {n}: the frequency limits {min} and {max} Hz need 0 < min <= max"
+                        ));
+                    }
+                    if let Some(t) = self.t_sample.filter(|t| max * t > MAX_PERIODS_PER_SAMPLE) {
+                        return bad(format!(
+                            "output {n}: the upper frequency limit {max} Hz has more than \
+                             {MAX_PERIODS_PER_SAMPLE} switching periods per sampling period of {t} s"
+                        ));
+                    }
+                    (Some((min, max)), " Hz")
+                }
+                OutputKind::Phase { min, max } => {
+                    if !(-1.0 <= min && min <= max && max <= 1.0) {
+                        return bad(format!(
+                            "output {n}: the limits {min} and {max} periods of the phase shift need \
+                             -1 <= min <= max <= 1"
+                        ));
+                    }
+                    (Some((min, max)), " periods")
+                }
+                OutputKind::State => (Some((0.0, 1.0)), ""),
+                OutputKind::Level => (None, ""),
+            };
+            if let Some(x) = o.initial {
+                let (lo, hi) = range.unwrap_or((f64::MIN, f64::MAX));
+                if !(lo..=hi).contains(&x) {
+                    return bad(match o.kind {
+                        OutputKind::Duty => {
+                            format!("output {n}: initial duty {x} is not in 0 to 1")
+                        }
+                        _ => format!(
+                            "output {n}: the initial value {x}{unit} is not in {lo} to {hi}"
+                        ),
+                    });
+                }
+            }
+        }
+        for k in &self.comparators {
+            let n = &k.name;
+            if !k.slope.is_finite() {
+                return bad(format!(
+                    "comparator {n}: the slope {} is not finite",
+                    k.slope
+                ));
+            }
+            match &k.level {
+                Threshold::Value(x) if !x.is_finite() => {
+                    return bad(format!("comparator {n}: the threshold {x} is not finite"));
+                }
+                Threshold::Output(o)
+                    if !(self.outputs.iter())
+                        .any(|x| x.name == *o && x.kind == OutputKind::Level) =>
+                {
                     return bad(format!(
-                        "output {}: initial duty {d} is not in 0 to 1",
-                        o.name
+                        "comparator {n}: there is no output \"{o}\" of the kind level"
                     ));
                 }
+                _ => {}
             }
         }
         Ok(())
@@ -645,11 +975,14 @@ impl CircuitController {
         if let Ok(n) = schematic.to_circuit() {
             // Each connection alone, so that one fault does not hide the others.
             for i in &self.inputs {
-                add(input_signal(&n, i).map(|_| ()));
+                add(input_signal(schematic, &n, i).map(|_| ()));
+            }
+            for c in &self.comparators {
+                add(comparator_signal(schematic, &n, c).map(|_| ()));
             }
             let mut period = None;
             for o in &self.outputs {
-                add(output_period(schematic, o).map(|t| period = period.or(Some(t))));
+                add(output_period(schematic, o).map(|t| period = period.or(t)));
             }
             // The same for the times of the loop and for a switch in two outputs.
             if let Some(t_sample) = self.t_sample.or(period) {
@@ -660,7 +993,8 @@ impl CircuitController {
                 l.t_delay = self.t_delay.unwrap_or(t_sample);
                 add(loop_times(&l, &n));
             }
-            let gates: Vec<&String> = self.outputs.iter().flat_map(|o| &o.gates).collect();
+            let duties = self.outputs.iter().filter(|o| o.kind.is_duty());
+            let gates: Vec<&String> = duties.flat_map(|o| &o.gates).collect();
             for (k, g) in gates.iter().enumerate() {
                 if gates[..k].contains(g) {
                     add(Err(ControllerError::new(format!("{g} is set twice"))));
@@ -669,6 +1003,49 @@ impl CircuitController {
             add(self.connect(schematic, &n).map(|_| ()));
         }
         (script, others)
+    }
+
+    /// Whether an input or a comparator reads a junction temperature.
+    pub(crate) fn reads_temperature(&self) -> bool {
+        let inputs = self.inputs.iter().map(|i| &i.signal);
+        inputs
+            .chain(self.comparators.iter().map(|c| &c.signal))
+            .any(|s| argument(s.trim(), "t").is_some())
+    }
+
+    /// Place of each output in the values of the core: the duty cycles come first.
+    fn places(&self) -> Vec<usize> {
+        let duties = self.outputs.iter().filter(|o| o.kind.is_duty()).count();
+        let mut next = [0, duties];
+        (self.outputs.iter())
+            .map(|o| {
+                let n = &mut next[usize::from(!o.kind.is_duty())];
+                *n += 1;
+                *n - 1
+            })
+            .collect()
+    }
+
+    /// Units of the outputs in `schematic`; a threshold has that of the signal it is compared with.
+    fn output_units(&self) -> Vec<&'static str> {
+        let level = |name: &str| {
+            let c = (self.comparators.iter())
+                .find(|c| matches!(&c.level, Threshold::Output(o) if o == name));
+            c.map_or("", |c| {
+                let s = c.signal.trim();
+                [("v", "V"), ("i", "A"), ("t", "°C")]
+                    .into_iter()
+                    .find(|(head, _)| argument(s, head).is_some())
+                    .map_or("", |x| x.1)
+            })
+        };
+        (self.outputs.iter())
+            .map(|o| match o.kind {
+                OutputKind::Frequency { .. } => "Hz",
+                OutputKind::Level => level(&o.name),
+                _ => "1",
+            })
+            .collect()
     }
 
     /// The control loop of the core for `netlist`, and the unit of every input.
@@ -680,30 +1057,63 @@ impl CircuitController {
         let mut inputs = Vec::new();
         let mut units = Vec::new();
         for i in &self.inputs {
-            let (s, u) = input_signal(netlist, i)?;
+            let (s, u) = input_signal(schematic, netlist, i)?;
             inputs.push(s);
             units.push(u);
         }
-        let mut outputs = Vec::new();
+        let (mut outputs, mut drives) = (Vec::new(), Vec::new());
+        let mut levels = Vec::new();
         let mut period = None;
         for o in &self.outputs {
-            period = period.or(Some(output_period(schematic, o)?));
-            outputs.push(DutyOutput {
-                gates: o.gates.clone(),
-                initial: o.initial,
-            });
+            period = period.or(output_period(schematic, o)?);
+            match o.kind.drive() {
+                None => outputs.push(DutyOutput {
+                    gates: o.gates.clone(),
+                    initial: o.initial,
+                }),
+                Some(kind) => {
+                    if kind == DriveKind::Level {
+                        levels.push((o.name.as_str(), drives.len()));
+                    }
+                    let mut d = DriveOutput::new(kind, o.gates.clone());
+                    d.initial = o.initial;
+                    drives.push(d);
+                }
+            }
         }
         let Some(period) = period else {
             return Err(ControllerError::new(
-                "no output: the controller has to set the duty cycle of a switch",
+                "no output: the controller has to set the duty cycle, frequency, phase or state of a switch",
             ));
         };
+        let mut comparators = Vec::new();
+        for c in &self.comparators {
+            let level = match &c.level {
+                Threshold::Value(x) => ComparatorLevel::Value(*x),
+                Threshold::Output(name) => {
+                    let k = levels.iter().find(|l| l.0 == name).ok_or_else(|| {
+                        ControllerError::new(format!(
+                            "comparator {}: there is no output \"{name}\" of the kind level",
+                            c.name
+                        ))
+                    })?;
+                    ComparatorLevel::Output(k.1)
+                }
+            };
+            let signal = comparator_signal(schematic, netlist, c)?.0;
+            let mut x = Comparator::new(signal, level, c.edge);
+            x.slope = c.slope;
+            comparators.push(x);
+        }
         let t_sample = self.t_sample.unwrap_or(period);
         let mut l = ControlLoop::new(t_sample);
         l.t_offset = self.t_offset;
         l.t_delay = self.t_delay.unwrap_or(t_sample);
         l.inputs = inputs;
         l.outputs = outputs;
+        l.drives = drives;
+        l.comparators = comparators;
+        l.t_comparator = self.t_comparator;
         l.validate(&netlist.circuit).map_err(loop_error)?;
         Ok((l, units))
     }
@@ -730,45 +1140,78 @@ fn loop_times(l: &ControlLoop, n: &SchematicNetlist) -> Result<(), ControllerErr
 
 /// The signal of an input, and its unit.
 fn input_signal(
+    s: &Schematic,
     n: &SchematicNetlist,
     i: &ControllerInput,
 ) -> Result<(ControlSignal, &'static str), ControllerError> {
-    signal(n, &i.signal).map_err(|m| ControllerError::new(format!("input {}: {m}", i.name)))
+    parse_signal(s, n, &i.signal)
+        .map_err(|m| ControllerError::new(format!("input {}: {m}", i.name)))
 }
 
-/// Checks the switches of an output; the PWM period of the first one in s.
-fn output_period(schematic: &Schematic, o: &ControllerOutput) -> Result<f64, ControllerError> {
+/// The signal of a comparator, and its unit.
+fn comparator_signal(
+    s: &Schematic,
+    n: &SchematicNetlist,
+    c: &ControllerComparator,
+) -> Result<(ControlSignal, &'static str), ControllerError> {
+    parse_signal(s, n, &c.signal)
+        .map_err(|m| ControllerError::new(format!("comparator {}: {m}", c.name)))
+}
+
+/// Checks the switches of an output; the PWM period of the first one in s, `None` for a threshold.
+fn output_period(
+    schematic: &Schematic,
+    o: &ControllerOutput,
+) -> Result<Option<f64>, ControllerError> {
+    if o.kind == OutputKind::Level {
+        return match o.gates.is_empty() {
+            true => Ok(None),
+            false => Err(ControllerError::new(format!(
+                "output {}: a threshold sets no switch",
+                o.name
+            ))),
+        };
+    }
     let mut period = None;
     for g in &o.gates {
-        let pwm = schematic
-            .symbols
-            .iter()
-            .find(|s| s.name == *g)
-            .and_then(free_gate)
+        let pwm = (schematic.symbols.iter())
+            .position(|s| s.name == *g)
+            .and_then(|k| free_gate(schematic, k))
             .ok_or_else(|| {
                 ControllerError::new(format!(
-                    "output {}: {g} is not a switch whose duty cycle can be set (an ideal \
+                    "output {}: {g} is not a switch whose gate can be set (an ideal \
                      synchronous rectifier and a gate with sine modulation cannot)",
                     o.name
                 ))
             })?;
         period = period.or(Some(pwm.period()));
     }
-    period.ok_or_else(|| {
-        ControllerError::new(format!("output {}: choose at least one switch", o.name))
-    })
+    if period.is_none() {
+        return Err(ControllerError::new(format!(
+            "output {}: choose at least one switch",
+            o.name
+        )));
+    }
+    Ok(period)
 }
 
-/// `v(a)`, `v(a, b)` or `i(name)` as a signal of the core, and its unit.
-fn signal(n: &SchematicNetlist, text: &str) -> Result<(ControlSignal, &'static str), String> {
+/// The text between the brackets of `head(…)`.
+fn argument<'a>(t: &'a str, head: &str) -> Option<&'a str> {
+    t.get(..head.len())
+        .filter(|h| h.eq_ignore_ascii_case(head))
+        .and_then(|_| t[head.len()..].trim_start().strip_prefix('('))
+        .and_then(|r| r.strip_suffix(')'))
+        .map(str::trim)
+}
+
+/// `v(a)`, `v(a, b)`, `i(name)` or `t(name)` as a signal of the core, and its unit.
+pub(crate) fn parse_signal(
+    s: &Schematic,
+    n: &SchematicNetlist,
+    text: &str,
+) -> Result<(ControlSignal, &'static str), String> {
     let t = text.trim();
-    let inner = |head: &str| {
-        t.get(..head.len())
-            .filter(|h| h.eq_ignore_ascii_case(head))
-            .and_then(|_| t[head.len()..].trim_start().strip_prefix('('))
-            .and_then(|r| r.strip_suffix(')'))
-            .map(str::trim)
-    };
+    let inner = |head: &str| argument(t, head);
     let node = |name: &str| {
         let name = name.trim();
         if is_ground(name) {
@@ -797,8 +1240,21 @@ fn signal(n: &SchematicNetlist, text: &str) -> Result<(ControlSignal, &'static s
             "A",
         ));
     }
+    if let Some(name) = inner("t") {
+        if !(s.symbols.iter().flat_map(devices_of)).any(|d| d == name) {
+            return Err(format!(
+                "there is no semiconductor \"{name}\" with a library part, which a junction temperature needs"
+            ));
+        }
+        return Ok((
+            ControlSignal::JunctionTemperature {
+                device: name.into(),
+            },
+            "°C",
+        ));
+    }
     Err(format!(
-        "\"{t}\" is no signal; write v(net), v(net, net) or i(element)"
+        "\"{t}\" is no signal; write v(net), v(net, net), i(element) or t(semiconductor)"
     ))
 }
 
@@ -1115,6 +1571,11 @@ pub(crate) struct ScriptController {
     units: Vec<&'static str>,
     names_in: Vec<String>,
     names_out: Vec<String>,
+    units_out: Vec<&'static str>,
+    /// Place of each output in the values of the core.
+    places: Vec<usize>,
+    /// Names of the comparators.
+    names_event: Vec<ImmutableString>,
     engine: Engine,
     ast: AST,
     has_init: bool,
@@ -1126,6 +1587,7 @@ struct ScriptRun<'a> {
     c: &'a ScriptController,
     state: Dynamic,
     signals: Vec<ControllerSeries>,
+    events: Vec<Option<usize>>,
     error: &'a RefCell<Option<ControllerError>>,
 }
 
@@ -1151,6 +1613,13 @@ impl ScriptController {
             units,
             names_in: c.inputs.iter().map(|i| i.name.clone()).collect(),
             names_out: c.outputs.iter().map(|o| o.name.clone()).collect(),
+            units_out: c.output_units(),
+            places: c.places(),
+            names_event: c
+                .comparators
+                .iter()
+                .map(|k| k.name.as_str().into())
+                .collect(),
             engine,
             ast,
             has_init,
@@ -1187,6 +1656,20 @@ impl ScriptController {
         Ok((r, run.trace(trace)))
     }
 
+    /// The result of `simulate` with a fresh state of the script, without a record of it.
+    pub(crate) fn measure<T>(
+        &self,
+        error: &RefCell<Option<ControllerError>>,
+        simulate: impl FnOnce((&ControlLoop, &mut dyn Controller)) -> jouleon_core::Result<T>,
+    ) -> jouleon_core::Result<T> {
+        simulate((&self.control, &mut self.start(error)?))
+    }
+
+    /// Place of output `k` of the project in the values of the core.
+    pub(crate) fn place(&self, k: usize) -> usize {
+        self.places[k]
+    }
+
     /// Starts a run: calls `init`.
     fn start<'a>(
         &'a self,
@@ -1220,6 +1703,7 @@ impl ScriptController {
             c: self,
             state: Dynamic::from(state).into_read_only(),
             signals: Vec::new(),
+            events: Vec::new(),
             error,
         })
     }
@@ -1373,10 +1857,17 @@ pub fn controller_steps(
     controller: &CircuitController,
     trace: &ControllerTrace,
 ) -> Vec<ControllerStep> {
-    let (Some(first), Some(&last)) = (trace.times.first(), trace.times.last()) else {
+    let Some(&last) = trace.times.last() else {
         return Vec::new();
     };
-    let t_sample = (last - first) / (trace.times.len().max(2) - 1) as f64;
+    let samples: Vec<f64> = (trace.times.iter().zip(&trace.events))
+        .filter(|(_, e)| e.is_none())
+        .map(|(t, _)| *t)
+        .collect();
+    let t_sample = match samples.as_slice() {
+        [first, .., last] => (last - first) / (samples.len() - 1) as f64,
+        _ => 0.0,
+    };
     let mut changes: Vec<(f64, &str)> = Vec::new();
     for s in &schematic.symbols {
         if !controller.outputs.iter().any(|o| o.gates.contains(&s.name)) {
@@ -1447,6 +1938,10 @@ impl ScriptRun<'_> {
             .map(|(n, v)| (n.as_str().into(), Dynamic::from_float(*v)))
             .collect();
         m.insert("t".into(), Dynamic::from_float(s.t));
+        let event = s.event.map(|k| self.c.names_event[k].clone());
+        // An input of this name, possible without comparators, keeps its value.
+        m.entry("event".into())
+            .or_insert_with(|| event.unwrap_or_default().into());
         let r = self
             .c
             .engine
@@ -1477,12 +1972,12 @@ impl ScriptRun<'_> {
                 names[0]
             ))
         })?;
-        for (d, name) in duty.iter_mut().zip(names) {
+        for (&place, name) in self.c.places.iter().zip(names) {
             let x = map
                 .get(name.as_str())
                 .and_then(number)
                 .ok_or_else(|| bad(format!("control(m, p) returned no number \"{name}\"")))?;
-            *d = finite(name, x).map_err(bad)?;
+            duty[place] = finite(name, x).map_err(bad)?;
         }
         self.record(&map, s.index).map_err(bad)
     }
@@ -1546,9 +2041,10 @@ impl ScriptRun<'_> {
             inputs: series(&self.c.names_in, &self.c.units, t.inputs),
             outputs: series(
                 &self.c.names_out,
-                &vec!["1"; self.c.names_out.len()],
-                t.duties,
+                &self.c.units_out,
+                self.c.places.iter().map(|&k| t.duties[k].clone()).collect(),
             ),
+            events: self.events,
             signals: self.signals,
             times: t.times,
         }
@@ -1565,6 +2061,7 @@ fn finite(name: &str, x: f64) -> Result<f64, String> {
 
 impl Controller for ScriptRun<'_> {
     fn sample(&mut self, s: &ControlSample<'_>, duty: &mut [f64]) -> jouleon_core::Result<()> {
+        self.events.push(s.event);
         self.call(s, duty).map_err(|e| fail(self.error, e))
     }
 }

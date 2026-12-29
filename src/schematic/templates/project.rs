@@ -183,6 +183,7 @@ impl Project {
                     emc: None,
                     passives: Vec::new(),
                     junction_over_time: None,
+                    frequency_response: None,
                 },
                 schematic: l.schematic,
                 junction_temperature: None,

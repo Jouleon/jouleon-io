@@ -478,6 +478,17 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
             _ => {}
         }
         any_element = true;
+        let firing = super::resolved_firing(s, k).and_then(|f| f.map_or(Ok(()), |f| f.validate()));
+        if let Err(m) = firing {
+            sym_diag(
+                &mut diags,
+                Severity::Error,
+                k,
+                None,
+                format!("{label}: {m}"),
+            );
+            continue;
+        }
         // Names: the symbol name and the generated diode and winding names, unique over the
         // schematic.
         let n_pins = pins[k].len();

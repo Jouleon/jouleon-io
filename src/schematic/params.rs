@@ -36,9 +36,10 @@ fn gate_keys(g: &Pwm) -> Vec<&'static str> {
 }
 
 /// Keys of the numeric parameters of `symbol` that [`set_symbol_parameter`] can set, in the
-/// editor's order. A diode, MOSFET or IGBT symbol with a library part ([`Symbol::part`]) has
-/// no on-state keys (`r_on`, `v_f0`, `v_ce0`, `body_*`, `diode_*`): the part's model sets
-/// them. An inductor with a data-sheet saturation has `i_sat` (A), `drop` (1) and `l_min` (H), one with
+/// editor's order. A diode, thyristor, MOSFET or IGBT symbol with a library part ([`Symbol::part`]) has
+/// no on-state keys (`r_on`, `v_f0`, `v_t0`, `t_q`, `v_ce0`, `body_*`, `diode_*`): the part's model sets
+/// them. A thyristor has the angles `natural`, `alpha` and `width` (rad) and `f_line` (Hz); one that follows
+/// another has `natural` alone. An inductor with a data-sheet saturation has `i_sat` (A), `drop` (1) and `l_min` (H), one with
 /// a core `gap` (m); a table that replaces the nominal value leaves out `l` or `c`. A transformer has `l_m` (H) and per winding k `w{k}_turns`, `w{k}_r` (Ω),
 /// `w{k}_l_leak` (H), `w{k}_i0` (A) (no core keys). A VCVS has `gain` (V/V), a VCCS `gm`
 /// (S), an operational amplifier with a single-pole model `a_ol` (V/V), `gbw` (Hz) and
@@ -82,6 +83,17 @@ pub fn symbol_parameters(symbol: &Symbol) -> Vec<&'static str> {
             let mut v = on(&["r_on"]);
             v.push("r_off");
             v.extend(on(&["v_f0"]));
+            v
+        }
+        SymbolData::Thyristor { firing, .. } => {
+            let mut v = on(&["r_on"]);
+            v.push("r_off");
+            v.extend(on(&["v_t0", "t_q"]));
+            v.push("natural");
+            // The others are those of the thyristor that it follows.
+            if firing.follows.is_none() {
+                v.extend(["f_line", "alpha", "width"]);
+            }
             v
         }
         SymbolData::Mosfet {
@@ -195,6 +207,23 @@ fn field<'a>(data: &'a mut SymbolData, key: &str) -> Option<&'a mut f64> {
             "v_f0" => Some(v_f0),
             _ => None,
         },
+        SymbolData::Thyristor {
+            r_on,
+            r_off,
+            v_t0,
+            t_q,
+            firing,
+        } => match key {
+            "r_on" => Some(r_on),
+            "r_off" => Some(r_off),
+            "v_t0" => Some(v_t0),
+            "t_q" => Some(t_q),
+            "natural" => Some(&mut firing.natural),
+            "f_line" => Some(&mut firing.f_line),
+            "alpha" => Some(&mut firing.alpha),
+            "width" => Some(&mut firing.width),
+            _ => None,
+        },
         SymbolData::Mosfet {
             r_on,
             r_off,
@@ -306,16 +335,16 @@ pub fn symbol_parameter_unit(symbol: &Symbol, key: &str) -> &'static str {
         }
         "c" | "c_supply" | "c_couple" => "F",
         "l" | "l_m" | "l_leak" | "l_min" => "H",
-        "v0" | "v_f0" | "v_ce0" | "body_v_f0" | "diode_v_f0" => "V",
+        "v0" | "v_f0" | "v_t0" | "v_ce0" | "body_v_f0" | "diode_v_f0" => "V",
         "i0" | "i_sat" => "A",
         "gap" => "m",
         "r_th" => "K/W",
         "c_th" => "J/K",
         "p" => "W",
         "t" => "°C",
-        "f_sw" | "sine_f_m" | "gbw" => "Hz",
-        "t_dead" => "s",
-        "sine_angle" => "rad",
+        "f_sw" | "sine_f_m" | "gbw" | "f_line" => "Hz",
+        "t_dead" | "t_q" => "s",
+        "sine_angle" | "natural" | "alpha" | "width" => "rad",
         "gm" => "S",
         k if k.ends_with("_l_leak") => "H",
         k if k.ends_with("_i0") => "A",
@@ -360,9 +389,11 @@ pub fn parasitic_parameters(kind: SymbolKind) -> &'static [&'static str] {
         SymbolKind::Inductor => &["c_par", "r_par"],
         SymbolKind::CmChoke => &["c_par"],
         SymbolKind::Transformer => &["c_winding"],
-        SymbolKind::Switch | SymbolKind::Diode | SymbolKind::Mosfet | SymbolKind::Igbt => {
-            &["c_case"]
-        }
+        SymbolKind::Switch
+        | SymbolKind::Diode
+        | SymbolKind::Thyristor
+        | SymbolKind::Mosfet
+        | SymbolKind::Igbt => &["c_case"],
         _ => &[],
     }
 }
@@ -494,6 +525,19 @@ mod tests {
                 r_on: 0.0,
                 r_off: 1e9,
                 v_f0: 0.7,
+            },
+            SymbolData::Thyristor {
+                r_on: 0.0,
+                r_off: 1e9,
+                v_t0: 1.0,
+                t_q: 1e-4,
+                firing: crate::schematic::Firing {
+                    f_line: 50.0,
+                    natural: 0.0,
+                    alpha: 0.5,
+                    width: 1.0,
+                    follows: None,
+                },
             },
             SymbolData::Mosfet {
                 r_on: 0.0,

@@ -872,7 +872,7 @@ fn without(
 /// Index of the pin that is on the cooled side of a semiconductor: the cathode, else the first one
 /// (drain, collector).
 fn cooled_pin(kind: SymbolKind) -> usize {
-    usize::from(kind == SymbolKind::Diode)
+    usize::from(matches!(kind, SymbolKind::Diode | SymbolKind::Thyristor))
 }
 
 /// Notes on the permeability curves of the chokes of `schematic` that `belongs` selects.

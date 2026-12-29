@@ -332,6 +332,10 @@ impl Net {
                 SymbolData::Vcvs { .. } | SymbolData::Vccs { .. } | SymbolData::OpAmp { .. } => {
                     n.els.push(el(Class::Other, p(0), p(1), true));
                 }
+                // No template has one.
+                SymbolData::Thyristor { .. } => {
+                    n.els.push(el(Class::Other, p(0), p(1), true));
+                }
                 // Between supply and converter; no template has one.
                 SymbolData::Lisn(_) => {
                     n.els.push(el(Class::Other, p(0), p(2), true));

@@ -273,6 +273,22 @@ pub enum SymbolData {
         /// Forward threshold voltage in V (finite, ≥ 0).
         v_f0: f64,
     },
+    /// Thyristor, anode `a`, cathode `b` (since project format version 21, jouleon/jouleon#426): `r_on`,
+    /// `r_off` in Ω, `v_t0` in V, `t_q` in s and the firing pulses. It conducts from a pulse with forward
+    /// voltage until its current ends.
+    Thyristor {
+        /// On-state slope resistance r_T in Ω (finite, ≥ 0).
+        r_on: f64,
+        /// Off-state resistance in Ω (finite, > r_on).
+        r_off: f64,
+        /// On-state threshold voltage V_T0 in V (finite, ≥ 0).
+        v_t0: f64,
+        /// Turn-off time t_q in s (finite, ≥ 0); 0: not known, then nothing checks it.
+        #[serde(default)]
+        t_q: f64,
+        /// Firing pulses.
+        firing: Firing,
+    },
     /// MOSFET drain → source: channel as a switch (`r_on`, `r_off` in Ω, `gate`) plus an
     /// optional body diode `"{name}.body"` (anode = source).
     ///
@@ -456,6 +472,7 @@ impl SymbolData {
             SymbolData::CurrentSource { .. } => SymbolKind::CurrentSource,
             SymbolData::Switch { .. } => SymbolKind::Switch,
             SymbolData::Diode { .. } => SymbolKind::Diode,
+            SymbolData::Thyristor { .. } => SymbolKind::Thyristor,
             SymbolData::Mosfet { .. } => SymbolKind::Mosfet,
             SymbolData::Igbt { .. } => SymbolKind::Igbt,
             SymbolData::Transformer { .. } => SymbolKind::Transformer,
@@ -642,6 +659,19 @@ impl SymbolData {
                 r_off: *r_off,
                 v_f0: *v_f0,
             }),
+            SymbolData::Thyristor {
+                r_on,
+                r_off,
+                v_t0,
+                t_q,
+                firing,
+            } => one(ElementKind::Thyristor {
+                r_on: *r_on,
+                r_off: *r_off,
+                v_t0: *v_t0,
+                t_q: *t_q,
+                gate: firing.gate(),
+            }),
             SymbolData::Mosfet {
                 r_on,
                 r_off,
@@ -709,6 +739,84 @@ impl SymbolData {
 /// Name of line `k` (0 or 1) of the artificial network symbol `name`: `{name}.1`, `{name}.2`.
 pub(crate) fn lisn_line(name: &str, k: usize) -> String {
     format!("{name}.{}", k + 1)
+}
+
+/// Firing pulses of a thyristor, one per period of the line voltage. All angles in rad, of the line
+/// voltage; at t = 0 the angle is 0.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Firing {
+    /// Frequency of the line voltage in Hz (finite, > 0).
+    pub f_line: f64,
+    /// Natural commutation point in rad (finite): the angle from which a diode in this place would conduct.
+    /// With v = V̂·sin(2π·f_line·t) it is 0 and π in the single-phase bridge and π/6 + k·π/3 in the
+    /// three-phase bridge ([`jouleon_core::circuit::thyristor`]).
+    #[serde(default)]
+    pub natural: f64,
+    /// Firing angle α in rad (finite), counted from `natural`.
+    pub alpha: f64,
+    /// Width of the pulse in rad (0 < width < 2π).
+    pub width: f64,
+    /// Name of another thyristor whose `f_line`, `alpha` and `width` this one uses instead of its own, so
+    /// that one firing angle sets a whole bridge. That one must not follow a third one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follows: Option<String>,
+}
+
+impl Firing {
+    /// Checks the ranges documented on the fields; the message has no name of the symbol.
+    pub fn validate(&self) -> Result<(), String> {
+        let ok = self.f_line.is_finite()
+            && self.f_line > 0.0
+            && self.natural.is_finite()
+            && self.alpha.is_finite()
+            && self.width > 0.0
+            && self.width < std::f64::consts::TAU;
+        if ok {
+            return Ok(());
+        }
+        Err(format!(
+            "firing needs f_line > 0 Hz, finite angles and 0 < width < 2π rad, got f_line = {} Hz, natural = {} \
+             rad, alpha = {} rad, width = {} rad",
+            self.f_line, self.natural, self.alpha, self.width
+        ))
+    }
+
+    /// The gate signal for the values given here; [`Schematic::to_circuit`] puts in those of `follows`.
+    pub fn gate(&self) -> Pwm {
+        Pwm::firing(self.f_line, self.natural, self.alpha, self.width)
+    }
+}
+
+/// The firing pulses of symbol `k`, a thyristor, with the values of the one that it follows; `None` for
+/// another kind.
+///
+/// # Errors
+///
+/// A message without the name of the symbol, if it follows something else than a thyristor with firing
+/// pulses of its own.
+pub fn resolved_firing(s: &Schematic, k: usize) -> Result<Option<Firing>, String> {
+    let Some(SymbolData::Thyristor { firing, .. }) = s.symbols.get(k).map(|y| &y.data) else {
+        return Ok(None);
+    };
+    let mut out = firing.clone();
+    if let Some(name) = &firing.follows {
+        let lead = s
+            .symbols
+            .iter()
+            .enumerate()
+            .find(|(j, y)| *j != k && y.name == *name)
+            .and_then(|(_, y)| match &y.data {
+                SymbolData::Thyristor { firing, .. } if firing.follows.is_none() => Some(firing),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                format!("the firing angle follows \"{name}\", which is not a thyristor with a firing angle of its own")
+            })?;
+        out.f_line = lead.f_line;
+        out.alpha = lead.alpha;
+        out.width = lead.width;
+    }
+    Ok(Some(out))
 }
 
 /// Parasitics of a part, since project format version 16. They act in the EMC analysis
@@ -1053,7 +1161,7 @@ impl Schematic {
             elements: Vec::new(),
         };
         let mut probes = Vec::new();
-        for (s, pins) in self.symbols.iter().zip(&a.pin_node) {
+        for (k, (s, pins)) in self.symbols.iter().zip(&a.pin_node).enumerate() {
             match s.data {
                 SymbolData::Probe => {
                     if let Some(node) = pins[0] {
@@ -1068,7 +1176,13 @@ impl Schematic {
                         continue;
                     };
                     // Parameters were checked by the validation above.
-                    if let Err(e) = s.data.add_to(&mut circuit, &s.name, &nodes) {
+                    let mut data = std::borrow::Cow::Borrowed(&s.data);
+                    if let Ok(Some(f)) = resolved_firing(self, k) {
+                        if let SymbolData::Thyristor { firing, .. } = data.to_mut() {
+                            *firing = f;
+                        }
+                    }
+                    if let Err(e) = data.add_to(&mut circuit, &s.name, &nodes) {
                         return Err(SchematicError::Invalid(vec![Diagnostic {
                             severity: Severity::Error,
                             symbol: None,
