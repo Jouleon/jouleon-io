@@ -1734,7 +1734,7 @@ fn template_setup(
                 })
                 .chain(r.iter().cloned().map(TemplateDevice::Diode))
                 .collect();
-            let t = PushPullTemplate::from_operating_point(op, c_out, devices).map_err(calc)?;
+            let t = op.template(c_out, devices).map_err(calc)?;
             TemplateSetup {
                 template: PeriodicTemplate::PushPull(t),
                 r_th_ja,
@@ -1930,8 +1930,7 @@ fn periodic(
     };
     let total_loss = r.losses.total() + clamp_loss.unwrap_or(0.0);
     // Resonant converters: the simulated power the receiving source absorbs (W, the core's
-    // `simulated_p_out`), not the first-harmonic approximation (which may have no operating
-    // point here).
+    // `simulated_p_out`), not the one with ideal switches.
     let p_out = match setup.template.simulated_p_out(&r) {
         Some(p) => Ok(p),
         None => setup.p_out,
@@ -1963,7 +1962,8 @@ fn periodic(
 
 /// Output power in W of the study's operating point (the core's `p_out()`; signed for the
 /// bidirectional resonant converters: > 0 forward), `None` for an own-circuit study or where
-/// the core rejects the operating point.
+/// the core rejects the operating point. A resonant converter has the power of ideal switches here, as
+/// its on-resistances are not part of the operating point.
 pub fn study_output_power(project: &Project) -> Option<f64> {
     match &project.study {
         Study::Buck {

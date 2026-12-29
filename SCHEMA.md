@@ -1,6 +1,6 @@
 # `.jouleon` project file schema
 
-The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, version 12 the v2.10.0 transformer and lifetime keys, version 13 the multi-parameter sweep, version 14 the controller script of an own circuit, version 15 the inductor of every topology with a filter inductor and the ESR of the output capacitor, version 16 the EMC analysis, version 17 the common-mode choke, the losses of passive parts and the EMC filter, version 18 the estimate of the radiated emission, version 19 its currents from the schematic, version 20 non-linear inductors and capacitors, the drawn thermal network and temperatures over time, and version 21 further outputs of the controller, the thyristor and the frequency response, below), every field with units and the compatibility promise:
+The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, version 12 the v2.10.0 transformer and lifetime keys, version 13 the multi-parameter sweep, version 14 the controller script of an own circuit, version 15 the inductor of every topology with a filter inductor and the ESR of the output capacitor, version 16 the EMC analysis, version 17 the common-mode choke, the losses of passive parts and the EMC filter, version 18 the estimate of the radiated emission, version 19 its currents from the schematic, version 20 non-linear inductors and capacitors, the drawn thermal network and temperatures over time, version 21 further outputs of the controller, the thyristor and the frequency response, and version 22 the leakage inductance of the push-pull, below), every field with units and the compatibility promise:
 [`docs/project-format.md`](https://github.com/jouleon/jouleon/blob/main/docs/project-format.md). This file is the development
 history of each version.
 
@@ -23,7 +23,27 @@ Rules for every version:
   `jouleon-library`; since version 7 a project may embed further component records (with
   their provenance) in `components`.
 
-## Version 21 (current)
+## Version 22 (current)
+
+Version 22 is version 21 plus one optional key of the push-pull study. A file of version 1 to 21 that has it is
+`IoError::Invalid` ("… added in version 22; set format_version to 22 to keep it"). Migration of a version-21 file:
+nothing but the version.
+
+```jsonc
+"study": { "type": "push_pull",
+  "operating_point": { "v_in": 24, "v_out": 12, "i_out": 10, "n": 1.5, "i_ripple": 2, "f_sw": 1e5,
+                       "l_lk": 1.7e-8 } }    // H, > 0, total leakage referred to one primary half
+```
+
+Without the key both modes assume 10⁻³·n²·L_out, the leakage that the circuit of the switching and shooting modes
+always had. The leakage lowers the turn-on energy of the switches in every mode; the simulated modes count this
+energy and the recovery of the rectifiers since this version (they had neither before).
+
+Results that change without a change of the file: the analytic mode of `cllc` and `bidirectional_cll` solves the
+switched circuit with the on-resistances instead of the first-harmonic approximation, and the losses of the push-pull
+as above.
+
+## Version 21
 
 Version 21 is version 20 plus outputs of the controller for more than duty cycles, the thyristor and the
 frequency response of an own circuit. Everything in it is optional. A file of version 1 to 20 that has one of

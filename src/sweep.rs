@@ -666,7 +666,10 @@ fn evaluate(
     let mut put = |k: String, u: &str, v: Option<f64>| values.push((k, u.to_string(), v));
     put("total_loss".into(), "W", Some(r.total_loss));
     put("efficiency".into(), "1", r.efficiency);
-    put("p_out".into(), "W", crate::evaluate::study_output_power(&p));
+    let t_j: Vec<f64> = r.devices.iter().map(|d| d.t_j).collect();
+    let p_out = crate::resonant::output_power(&p, components, &t_j)
+        .or_else(|| crate::evaluate::study_output_power(&p));
+    put("p_out".into(), "W", p_out);
     put(
         "t_j_max".into(),
         "°C",

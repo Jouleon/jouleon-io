@@ -5,7 +5,7 @@
 //! older versions are migrated on load, newer ones are rejected with a clear error.
 //!
 //! The schema of the 1.x format (version 7) is specified in `docs/project-format.md`; the
-//! current version ([`FORMAT_VERSION`] = 21) adds optional sections (8), the own-circuit
+//! current version ([`FORMAT_VERSION`] = 22) adds optional sections (8), the own-circuit
 //! study (9, [`Study::Circuit`], run by [`simulate_schematic`]), library parts in the
 //! schematic (10), the v2.3.0 converter templates with a stored schematic on every
 //! template study (11, [`registry`]) and the transformer, core-material and lifetime keys
@@ -194,7 +194,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Current project format version, written by [`ProjectFile::to_json`] and [`Project::to_json`].
-pub const FORMAT_VERSION: u32 = 21;
+pub const FORMAT_VERSION: u32 = 22;
 
 /// Oldest project format version that [`Project::from_json`] can still open (and migrate).
 pub const OLDEST_SUPPORTED_VERSION: u32 = 1;
@@ -421,6 +421,72 @@ impl From<BuckOperatingPoint> for BuckPoint {
     }
 }
 
+/// Operating point of a push-pull study: the core's operating point and the leakage inductance.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PushPullPoint {
+    /// Voltages, currents, turns ratio and frequency (SI units).
+    #[serde(flatten)]
+    pub converter: PushPullOperatingPoint,
+    /// Total leakage inductance of the transformer in H (finite, > 0), referred to one primary half (since
+    /// format version 22). It lowers the turn-on energy of the switches in every mode; in the switching /
+    /// shooting modes it is the leakage of the circuit and sets the clamp loss. `None`:
+    /// [`PushPullOperatingPoint::assumed_leakage`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub l_lk: Option<f64>,
+}
+
+impl From<PushPullOperatingPoint> for PushPullPoint {
+    /// The operating point with the assumed leakage.
+    fn from(converter: PushPullOperatingPoint) -> Self {
+        Self {
+            converter,
+            l_lk: None,
+        }
+    }
+}
+
+impl std::ops::Deref for PushPullPoint {
+    type Target = PushPullOperatingPoint;
+
+    fn deref(&self) -> &PushPullOperatingPoint {
+        &self.converter
+    }
+}
+
+impl PushPullPoint {
+    /// Mode-1 losses with the leakage at the junction temperatures `t_j` in °C (switches a, b,
+    /// rectifiers a, b): [`PushPullOperatingPoint::losses_with_leakage`].
+    pub(crate) fn losses(
+        &self,
+        switches: &[jouleon_core::losses::MosfetParams; 2],
+        rectifiers: &[jouleon_core::losses::DiodeParams; 2],
+        t_j: [f64; 4],
+    ) -> jouleon_core::Result<jouleon_core::topology::PushPullLosses> {
+        let l_lk = match self.l_lk {
+            Some(l) => l,
+            None => self.assumed_leakage()?,
+        };
+        let ([s_a, s_b], [r_a, r_b]) = (switches, rectifiers);
+        self.converter
+            .losses_with_leakage([s_a, s_b], [r_a, r_b], t_j, l_lk)
+    }
+
+    /// The core's circuit template with the leakage, `c_out` in F.
+    pub(crate) fn template(
+        &self,
+        c_out: f64,
+        devices: Vec<jouleon_core::circuit::templates::TemplateDevice>,
+    ) -> jouleon_core::Result<jouleon_core::circuit::templates::PushPullTemplate> {
+        use jouleon_core::circuit::templates::PushPullTemplate;
+
+        let t = PushPullTemplate::from_operating_point(&self.converter, c_out, devices)?;
+        match self.l_lk {
+            Some(l) => t.with_leakage(l),
+            None => Ok(t),
+        }
+    }
+}
+
 /// The kind of study in a project.
 // A project holds exactly one study, so the size of the B6 variant (12 ids inline) does not
 // matter; boxing it would only complicate construction and pattern matching.
@@ -566,8 +632,8 @@ pub enum Study {
     /// switching / shooting modes `jouleon_core::circuit::templates::PushPullTemplate`
     /// (`simulation.c_out` optional, default the template's nominal output capacitance).
     PushPull {
-        /// Operating point (SI units, see `jouleon_core::topology::PushPullOperatingPoint`).
-        operating_point: PushPullOperatingPoint,
+        /// Operating point (SI units) with the leakage inductance (since format version 22).
+        operating_point: PushPullPoint,
         /// [`PartRef::id`]s of the two primary switches (kind `mosfet`), half
         /// winding a then b.
         switches: [String; 2],
@@ -585,8 +651,8 @@ pub enum Study {
     },
     /// Symmetric bidirectional CLLC resonant converter (since format version 11), power
     /// direction `operating_point.direction` (`forward` default, omitted; `reverse`).
-    /// Analytic mode: `jouleon_core::topology::CllcOperatingPoint` (first-harmonic
-    /// approximation); switching / shooting modes: `jouleon_core::circuit::templates::
+    /// Analytic mode: `jouleon_core::topology::CllcOperatingPoint` (exact steady
+    /// state with ideal edges); switching / shooting modes: `jouleon_core::circuit::templates::
     /// CllcTemplate` between two ideal DC sources (no simulation parameters needed;
     /// `simulation.ss_tol` defaults to `RESONANT_SS_TOL` there).
     Cllc {
@@ -608,8 +674,8 @@ pub enum Study {
     /// Efficient Bidirectional Isolated LLC Resonant Converter", EPE-PEMC 2012, DOI
     /// 10.1109/EPEPEMC.2012.6397282) (since format version 11), power direction
     /// `operating_point.direction` (`forward` default, omitted; `reverse`). Analytic mode:
-    /// `jouleon_core::topology::BidirectionalCllOperatingPoint` (first-harmonic
-    /// approximation); switching / shooting modes: `jouleon_core::circuit::templates::
+    /// `jouleon_core::topology::BidirectionalCllOperatingPoint` (exact steady
+    /// state with ideal edges); switching / shooting modes: `jouleon_core::circuit::templates::
     /// BidirectionalCllTemplate` like the CLLC.
     BidirectionalCll {
         /// Operating point (SI units, see `jouleon_core::topology::BidirectionalCllOperatingPoint`).
@@ -1308,9 +1374,24 @@ pub(crate) fn read_document(s: &str) -> Result<(Project, Library), IoError> {
         // Version 21 adds `kind` of an output, `comparators` and `t_comparator` of the controller, the
         // symbol and part `thyristor` and `study.analysis.frequency_response` (migration v20 → v21:
         // nothing but the version).
-        9..=21 => serde_json::from_value::<Project>(value)?,
+        // Version 22 adds `study.operating_point.l_lk` of the push-pull (migration v21 → v22: nothing but
+        // the version).
+        9..=22 => serde_json::from_value::<Project>(value)?,
         v => return Err(IoError::UnsupportedVersion(v)),
     };
+    if version < 22 {
+        if let Study::PushPull {
+            operating_point, ..
+        } = &project.study
+        {
+            if operating_point.l_lk.is_some() {
+                return Err(IoError::Invalid(format!(
+                    "format version {version} has no study.operating_point.l_lk of the push-pull (added in \
+                     version 22); set format_version to 22 to keep it"
+                )));
+            }
+        }
+    }
     if version < 21 {
         if let Some(what) = v21_feature(&project) {
             return Err(IoError::Invalid(format!(
@@ -1800,7 +1881,7 @@ mod tests {
     fn round_trip_is_lossless() {
         let p = full_project();
         let s = p.to_json().unwrap();
-        assert!(s.trim_start().starts_with("{\n  \"format_version\": 21,"));
+        assert!(s.trim_start().starts_with("{\n  \"format_version\": 22,"));
         let q = Project::from_json(&s).unwrap();
         assert_eq!(q, p);
         // Writing again gives the identical text.
@@ -1835,9 +1916,9 @@ mod tests {
 
     #[test]
     fn newer_version_is_rejected_with_clear_message() {
-        let s = edit(|v| v["format_version"] = 22.into());
+        let s = edit(|v| v["format_version"] = 23.into());
         let e = Project::from_json(&s).unwrap_err();
-        assert!(matches!(e, IoError::UnsupportedVersion(22)));
+        assert!(matches!(e, IoError::UnsupportedVersion(23)));
         assert!(e.is_newer_version());
         assert!(e.to_string().contains("newer"), "{e}");
         assert!(e.to_string().contains("update Jouleon"), "{e}");

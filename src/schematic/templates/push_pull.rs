@@ -114,7 +114,8 @@ pub(super) fn schematic(study: &Study, c_out: Option<f64>) -> Result<Schematic, 
         Some(c) => c,
         None => PushPullTemplate::nominal_c_out(op).map_err(IoError::Calculation)?,
     };
-    let t = PushPullTemplate::from_operating_point(op, c_out, ideal_devices())
+    let t = op
+        .template(c_out, ideal_devices())
         .map_err(IoError::Calculation)?;
     let [gate_a, gate_b] = t.gates();
     let i_v = t.i_valley();

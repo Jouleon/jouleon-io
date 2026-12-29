@@ -5,11 +5,11 @@
 
 use jouleon_core::losses::{DiodeParams, Losses, MosfetParams};
 use jouleon_core::thermal::{Foster, HeatsinkDevice, SharedHeatsink, ThermalNetwork, ThermalPath};
-use jouleon_core::topology::{FlybackOperatingPoint, PushPullOperatingPoint};
+use jouleon_core::topology::FlybackOperatingPoint;
 use jouleon_library::Library;
 
 use crate::evaluate::{junction_case, library_igbt, library_mosfet, DeviceResult, ProjectResult};
-use crate::{IoError, PartKind, Project, SimulationMode, ThermalSetup};
+use crate::{IoError, PartKind, Project, PushPullPoint, SimulationMode, ThermalSetup};
 
 /// A resolved device of the study: placement id, whether it is a diode position (its
 /// second loss term is reverse recovery), and its junction-to-case model (library).
@@ -254,17 +254,18 @@ pub(crate) fn push_pull_parts(
     Ok(([s0, s1], [r0, r1], vec![p0, p1, p2, p3]))
 }
 
-/// Mode 1 of a push-pull study (`PushPullOperatingPoint::losses` of the core, coupled).
+/// Mode 1 of a push-pull study ([`PushPullPoint::losses`], coupled).
 pub(crate) fn analytic_push_pull(
     project: &Project,
     components: &Library,
-    op: &PushPullOperatingPoint,
+    op: &PushPullPoint,
     switches: &[String; 2],
     rectifiers: &[String; 2],
 ) -> Result<ProjectResult, IoError> {
     let (s, r, placed) = push_pull_parts(project, components, switches, rectifiers)?;
+    let losses = |t: &[f64]| op.losses(&s, &r, [t[0], t[1], t[2], t[3]]);
     let (devices, t_sink) = coupled(project, &placed, |t| {
-        let l = op.losses([&s[0], &s[1]], [&r[0], &r[1]], [t[0], t[1], t[2], t[3]])?;
+        let l = losses(t)?;
         Ok(vec![
             l.switches[0],
             l.switches[1],
@@ -273,8 +274,6 @@ pub(crate) fn analytic_push_pull(
         ])
     })?;
     let t: Vec<f64> = devices.iter().map(|d| d.t_j).collect();
-    let l = op
-        .losses([&s[0], &s[1]], [&r[0], &r[1]], [t[0], t[1], t[2], t[3]])
-        .map_err(IoError::Calculation)?;
+    let l = losses(&t).map_err(IoError::Calculation)?;
     result(devices, l.total(), op.p_out(), t_sink, None)
 }

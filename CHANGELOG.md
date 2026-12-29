@@ -4,6 +4,19 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [13.0.0] - unreleased
+
+### Changed
+
+- The analytic mode of the CLLC and the bidirectional CLL uses the exact steady state of the switched circuit with the
+  on-resistances instead of the first-harmonic approximation, also for the efficiency, sweeps and load profiles. Away
+  from the resonance the losses were off by up to a factor of three.
+- The turn-on energy of the push-pull depends on the leakage inductance in every mode, and the switching and shooting
+  modes count it (they had no turn-on energy and no recovery).
+- **Breaking:** project format 22: `operating_point` of `Study::PushPull` is a `PushPullPoint`, the core's operating
+  point (`converter`, also by `Deref`) and the optional leakage `l_lk`.
+- Pin jouleon-core 3.16.0.
+
 ## [12.0.0] - 2026-12-29
 
 ### Added
