@@ -467,9 +467,12 @@ impl PushPullPoint {
             .losses_with_leakage([s_a, s_b], [r_a, r_b], t_j, self.leakage()?)
     }
 
-    /// Leakage in H: `l_lk`, or the assumed one.
+    /// Leakage in H: `l_lk`, which must be > 0 in every mode, or the assumed one.
     pub(crate) fn leakage(&self) -> jouleon_core::Result<f64> {
         match self.l_lk {
+            Some(l) if !(l.is_finite() && l > 0.0) => Err(jouleon_core::Error::InvalidParameter(
+                format!("push-pull l_lk = {l} H must be finite and > 0"),
+            )),
             Some(l) => Ok(l),
             None => self.assumed_leakage(),
         }
@@ -1003,7 +1006,7 @@ pub(crate) fn write_json(
     })?)
 }
 
-/// The first version-21 feature the project uses, for messages; `None` if it uses none.
+/// The first version-22 feature the project uses, for messages; `None` if it uses none.
 fn v22_feature(p: &Project) -> Option<&'static str> {
     match &p.study {
         Study::PushPull {
@@ -1016,6 +1019,7 @@ fn v22_feature(p: &Project) -> Option<&'static str> {
     }
 }
 
+/// The first version-21 feature the project uses, for messages; `None` if it uses none.
 fn v21_feature(p: &Project) -> Option<&'static str> {
     if p.parts.iter().any(|x| x.kind == PartKind::Thyristor) {
         return Some("parts of kind \"thyristor\"");

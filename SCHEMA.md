@@ -35,7 +35,7 @@ nothing but the version.
                        "l_lk": 1.7e-8 } }    // H, > 0, total leakage referred to one primary half
 ```
 
-Without the key both modes assume 10⁻³·n²·L_out, at most 5·10⁻⁴·V_in·n/(I_out·f_sw). The leakage lowers the turn-on
+Without the key both modes assume 10⁻³·n²·L_out, at most 10⁻³·V_in·n/(I_out·f_sw). The leakage lowers the turn-on
 energy of the switches and sets the loss of the drain clamps in every mode. The simulated modes count the turn-on
 energy and the recovery of the rectifiers since this version, the analytic mode the clamp loss (they had none before).
 

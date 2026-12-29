@@ -70,7 +70,7 @@ fn the_leakage_lowers_the_turn_on_loss_in_every_mode() {
         assert!((s - clamp).abs() < 0.03 * clamp, "{l_lk:?}: {s}");
     }
     for bad in [0.0, -1e-9] {
-        assert_eq!(evaluate(&push_pull(Some(bad))).is_err(), bad < 0.0);
+        assert!(evaluate(&push_pull(Some(bad))).is_err());
         assert!(evaluate_with(&push_pull(Some(bad)), &shooting()).is_err());
     }
 }
