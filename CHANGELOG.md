@@ -11,7 +11,7 @@ All notable changes to `jouleon-io` are listed here. The format follows
 - The turn-on energy of a MOSFET fits the freewheeling device of the converter or of the own circuit
   (jouleon/jouleon#466). `DeviceResult::turn_on` and `CircuitDeviceResult::turn_on` say whether it contains a recovery,
   `recovery_free` whether a device has none; an energy that does not fit gives the warning `turn_on_energy_mismatch`.
-- `part_recovery_free`, `turn_on_warnings`; `PlecsRecordInput::e_on_diode`.
+- `part_recovery_free`, `turn_on_warnings`; `PlecsRecordInput::freewheel`.
 
 ### Changed
 
