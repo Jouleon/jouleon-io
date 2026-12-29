@@ -125,8 +125,8 @@ pub struct ProjectResult {
     /// Text for display: [`loss_warning_message`]. Not written when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<LossWarning>,
-    /// Loss of the RCD clamp of a flyback in W (since v2.3.0), included in `total_loss` and
-    /// the efficiency; `None` for every other study. Not written when `None`.
+    /// Loss of the RCD clamp of a flyback (since v2.3.0) or of the drain clamps of a push-pull in W,
+    /// included in `total_loss` and the efficiency; `None` for every other study. Not written when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clamp_loss: Option<f64>,
 }

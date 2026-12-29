@@ -275,5 +275,7 @@ pub(crate) fn analytic_push_pull(
     })?;
     let t: Vec<f64> = devices.iter().map(|d| d.t_j).collect();
     let l = losses(&t).map_err(IoError::Calculation)?;
-    result(devices, l.total(), op.p_out(), t_sink, None)
+    let clamp = op.leakage().and_then(|l| op.clamp_loss(l));
+    let clamp = clamp.map_err(IoError::Calculation)?;
+    result(devices, l.total() + clamp, op.p_out(), t_sink, Some(clamp))
 }

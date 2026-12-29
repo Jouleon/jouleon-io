@@ -428,8 +428,8 @@ pub struct PushPullPoint {
     #[serde(flatten)]
     pub converter: PushPullOperatingPoint,
     /// Total leakage inductance of the transformer in H (finite, > 0), referred to one primary half (since
-    /// format version 22). It lowers the turn-on energy of the switches in every mode; in the switching /
-    /// shooting modes it is the leakage of the circuit and sets the clamp loss. `None`:
+    /// format version 22). It lowers the turn-on energy of the switches and sets the clamp loss in every mode;
+    /// in the switching / shooting modes it is the leakage of the circuit. `None`:
     /// [`PushPullOperatingPoint::assumed_leakage`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub l_lk: Option<f64>,
@@ -462,13 +462,17 @@ impl PushPullPoint {
         rectifiers: &[jouleon_core::losses::DiodeParams; 2],
         t_j: [f64; 4],
     ) -> jouleon_core::Result<jouleon_core::topology::PushPullLosses> {
-        let l_lk = match self.l_lk {
-            Some(l) => l,
-            None => self.assumed_leakage()?,
-        };
         let ([s_a, s_b], [r_a, r_b]) = (switches, rectifiers);
         self.converter
-            .losses_with_leakage([s_a, s_b], [r_a, r_b], t_j, l_lk)
+            .losses_with_leakage([s_a, s_b], [r_a, r_b], t_j, self.leakage()?)
+    }
+
+    /// Leakage in H: `l_lk`, or the assumed one.
+    pub(crate) fn leakage(&self) -> jouleon_core::Result<f64> {
+        match self.l_lk {
+            Some(l) => Ok(l),
+            None => self.assumed_leakage(),
+        }
     }
 
     /// The core's circuit template with the leakage, `c_out` in F.

@@ -12,7 +12,7 @@ All notable changes to `jouleon-io` are listed here. The format follows
   on-resistances instead of the first-harmonic approximation, also for the efficiency, sweeps and load profiles. Away
   from the resonance the losses were off by up to a factor of three.
 - The turn-on energy of the push-pull depends on the leakage inductance in every mode, and the switching and shooting
-  modes count it (they had no turn-on energy and no recovery).
+  modes count it (they had no turn-on energy and no recovery). The analytic mode counts the loss of the drain clamps.
 - **Breaking:** project format 22: `operating_point` of `Study::PushPull` is a `PushPullPoint`, the core's operating
   point (`converter`, also by `Deref`) and the optional leakage `l_lk`.
 - Pin jouleon-core 3.16.0.

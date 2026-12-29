@@ -35,9 +35,9 @@ nothing but the version.
                        "l_lk": 1.7e-8 } }    // H, > 0, total leakage referred to one primary half
 ```
 
-Without the key both modes assume 10⁻³·n²·L_out, the leakage that the circuit of the switching and shooting modes
-always had. The leakage lowers the turn-on energy of the switches in every mode; the simulated modes count this
-energy and the recovery of the rectifiers since this version (they had neither before).
+Without the key both modes assume 10⁻³·n²·L_out, at most 5·10⁻⁴·V_in·n/(I_out·f_sw). The leakage lowers the turn-on
+energy of the switches and sets the loss of the drain clamps in every mode. The simulated modes count the turn-on
+energy and the recovery of the rectifiers since this version, the analytic mode the clamp loss (they had none before).
 
 Results that change without a change of the file: the analytic mode of `cllc` and `bidirectional_cll` solves the
 switched circuit with the on-resistances instead of the first-harmonic approximation, and the losses of the push-pull

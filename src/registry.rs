@@ -566,7 +566,7 @@ static TEMPLATES: [TemplateInfo; 10] = [
             param!("push_pull", "n", "n", "1", POSITIVE, 1.5, Some(P::TurnsRatio)),
             param!("push_pull", "i_ripple", "ΔI_L", "A", NON_NEGATIVE, 2.0, Some(P::RippleCurrent)),
             param!("push_pull", "f_sw", "f_sw", "Hz", POSITIVE, 100e3, Some(P::SwitchingFrequency)),
-            // Format 22: leakage referred to one primary half; unset = 1e-3 of n²·L_out.
+            // Format 22: leakage referred to one primary half; unset = assumed by the core.
             TemplateParameter { optional: true, default: None, ..param!("push_pull", "l_lk", "L_lk", "H", POSITIVE, 0.0, Some(P::SeriesInductance)) },
         ],
         roles: &[

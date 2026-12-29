@@ -46,12 +46,16 @@ fn leakage_round_trips_and_needs_version_22() {
 }
 
 /// Hand numbers at the operating point of the default project (24 V, I_v/n = 6 A, I_p/n = 7.3333 A, 100 kHz,
-/// `example-si-100v`: 60 µJ and 40 µJ at 50 A, 50 V): factor 1/(1 + L·0.721688 A/ns/24 V) of E_on =
-/// 3.456 µJ, E_off = 5.632 µJ. 100 nH: 0.249562 → 0.649449 W per switch; the assumed 16.875 nH:
-/// 0.792463 W. The simulation gives the same within 2 %.
+/// `example-si-100v`: 60 µJ and 40 µJ at 50 A, 50 V): factor 1/(1 + 0.75·L·0.721688 A/ns/24 V)
+/// of E_on = 3.456 µJ, E_off = 5.632 µJ. 100 nH: 0.307194 → 0.669366 W per switch; the assumed 16.875 nH:
+/// 0.813530 W. Clamps: f·0.75·L·(7.3333 A)²·72/48 = 0.605 W and 0.102094 W. The simulation gives the
+/// same within 2 % and 3 %.
 #[test]
 fn the_leakage_lowers_the_turn_on_loss_in_every_mode() {
-    for (l_lk, want) in [(None, 0.792_463), (Some(100e-9), 0.649_449)] {
+    for (l_lk, want, clamp) in [
+        (None, 0.813_530, 0.102_094),
+        (Some(100e-9), 0.669_366, 0.605),
+    ] {
         let p = push_pull(l_lk);
         let a = evaluate(&p).unwrap();
         let s = evaluate_with(&p, &shooting()).unwrap();
@@ -60,6 +64,9 @@ fn the_leakage_lowers_the_turn_on_loss_in_every_mode() {
             assert!((a - want).abs() < 2e-6, "{l_lk:?}: {a}");
             assert!((s - want).abs() < 0.02 * want, "{l_lk:?}: {s}");
         }
+        let (a, s) = (a.clamp_loss.unwrap(), s.clamp_loss.unwrap());
+        assert!((a - clamp).abs() < 1e-6, "{l_lk:?}: {a}");
+        assert!((s - clamp).abs() < 0.03 * clamp, "{l_lk:?}: {s}");
     }
     for bad in [0.0, -1e-9] {
         assert_eq!(evaluate(&push_pull(Some(bad))).is_err(), bad < 0.0);
