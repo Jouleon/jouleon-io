@@ -587,6 +587,11 @@ fn controller_loop_gain(
                  threshold"
             ))
         })?;
+    if controller.reads_temperature() {
+        return Err(settings(
+            "the loop gain has fixed junction temperatures: the controller must not read one",
+        ));
+    }
     let mut on = study.clone();
     on.mode = CircuitAnalysisMode::Transient;
     on.junction_over_time = None;
@@ -637,10 +642,17 @@ fn controller_loop_gain(
 
 /// Starting settings for `schematic`, for the user to change: from the duty cycle of the switches in phase
 /// with the first one, else from the first source, to the output voltage, from a thousandth to 0.45 of
-/// the switching frequency (without one from 10 Hz to 1 MHz).
+/// the switching frequency (without one from 10 Hz to 1 MHz). With thyristors as the only switches: from their
+/// common firing angle to the current of the load at the cathode of the first one.
 pub fn new_frequency_analysis(schematic: &Schematic) -> FrequencyAnalysis {
     let c = crate::new_controller(schematic, crate::ControllerTemplate::Pi);
-    let gates = c.outputs[0].gates.clone();
+    let thyristors = only_thyristors(schematic);
+    let mut gates = c.outputs[0].gates.clone();
+    let mut output = c.inputs[0].signal.clone();
+    if let Some((names, load)) = &thyristors {
+        gates = names.clone();
+        output = load.clone().unwrap_or(output);
+    }
     let f_sw = (schematic.symbols.iter())
         .find(|s| gates.contains(&s.name))
         .and_then(|s| match &s.data {
@@ -667,12 +679,51 @@ pub fn new_frequency_analysis(schematic: &Schematic) -> FrequencyAnalysis {
         quantity: FrequencyQuantity::Response {
             input: match gates.is_empty() {
                 true => SmallSignal::Source { symbol: source },
+                false if thyristors.is_some() => SmallSignal::Phase {
+                    gates,
+                    sampling: PwmSampling::default(),
+                },
                 false => SmallSignal::Duty {
                     gates,
                     sampling: PwmSampling::default(),
                 },
             },
-            outputs: vec![c.inputs[0].signal.clone()],
+            outputs: vec![output],
         },
     }
+}
+
+/// Names of the thyristors, and the current of the element at the cathode of the first one; `None` without
+/// thyristors or with another switch that has a gate.
+fn only_thyristors(schematic: &Schematic) -> Option<(Vec<String>, Option<String>)> {
+    let mut names = Vec::new();
+    let mut first = None;
+    for (k, s) in schematic.symbols.iter().enumerate() {
+        match &s.data {
+            SymbolData::Thyristor { .. } => {
+                first = first.or(Some(k));
+                names.push(s.name.clone());
+            }
+            SymbolData::Switch { .. } | SymbolData::Mosfet { .. } | SymbolData::Igbt { .. } => {
+                return None
+            }
+            _ => {}
+        }
+    }
+    let pins = schematic.nets().pins;
+    // Pins: anode, cathode.
+    let cathode = *pins[first?].get(1)?;
+    let load = |k: usize| {
+        let s = &schematic.symbols[k];
+        let passive = matches!(
+            s.data,
+            SymbolData::Inductor { .. } | SymbolData::Resistor { .. }
+        );
+        passive && !s.name.is_empty() && pins[k].contains(&cathode)
+    };
+    let load = (0..pins.len()).find(|k| load(*k));
+    Some((
+        names,
+        load.map(|k| format!("i({})", schematic.symbols[k].name)),
+    ))
 }
