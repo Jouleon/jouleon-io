@@ -198,6 +198,11 @@ fn schematic_circuit_has_the_template_device_losses() {
             }
         }
         assert!(rel(l.total(), total, 0.0) < 1e-9, "{t}");
+        // Against the stricter search of the project, as in the test above.
+        opts.ss_tol = p.simulation.ss_tol.unwrap();
+        let strict =
+            simulate_periodic(&template, &JunctionTemperature::Fixed(25.0), &opts).unwrap();
+        assert!(rel(l.total(), strict.losses.total(), 0.0) < 1e-7, "{t}");
     }
 }
 

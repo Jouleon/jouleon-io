@@ -712,6 +712,106 @@ fn a_load_profile_reaches_the_steady_states() {
     }
 }
 
+// --- Repeated steady states --------------------------------------------------------------------
+
+/// Buck converter with one MOSFET that heats up, 48 V to about 24 V at 100 kHz, in the periodic steady state.
+fn buck(i_load: f64) -> Project {
+    let gate =
+        json!({ "f_sw": 1e5, "duty": 0.5, "phase": 0.0, "t_dead": 0.0, "complementary": false });
+    let parts = [
+        ("V1", "voltage_source", dc(48.0), None, &["in", "0"][..]),
+        (
+            "M1",
+            "mosfet",
+            json!({ "r_on": 0.004, "r_off": 1e7, "gate": gate }),
+            Some("p1"),
+            &["in", "sw"],
+        ),
+        (
+            "D1",
+            "diode",
+            json!({ "r_on": 0.01, "r_off": 1e7, "v_f0": 0.7 }),
+            None,
+            &["0", "sw"],
+        ),
+        (
+            "L1",
+            "inductor",
+            json!({ "l": 47e-6 }),
+            None,
+            &["sw", "out"],
+        ),
+        ("C1", "capacitor", json!({ "c": 1e-3 }), None, &["out", "0"]),
+        ("I1", "current_source", dc(i_load), None, &["out", "0"]),
+        ("R1", "resistor", json!({ "r": 10.0 }), None, &["out", "0"]),
+    ];
+    let analysis =
+        json!({ "mode": "periodic_shooting", "t_stop": 1e-5, "h_max": 1e-7, "period": 1e-5 });
+    let mut p = project(&drawn(&parts), analysis);
+    p.thermal = serde_json::from_value(json!({ "type": "per_device", "t_ambient": 40.0,
+        "devices": [{ "part": "p1", "r_case_ambient": 5.0 }] }))
+    .unwrap();
+    p
+}
+
+/// The passes of the electro-thermal iteration start from the periodic state of the last one: they need
+/// fewer periods than the first, and the result is that of a single search at the final temperature.
+#[test]
+fn the_passes_of_the_thermal_iteration_start_from_the_last_state() {
+    let mut p = buck(20.0);
+    // Periods of each search.
+    let mut searches: Vec<usize> = vec![];
+    let coupled = simulate_circuit_project(&p, &Default::default(), &mut |x| {
+        match searches.last_mut() {
+            Some(n) if x.period + 1 >= *n => *n = x.period + 1,
+            _ => searches.push(x.period + 1),
+        }
+        Control::Continue
+    })
+    .unwrap();
+    assert!(searches.len() > 1, "{searches:?}");
+    assert!(
+        searches[1..].iter().all(|n| *n < searches[0]),
+        "{searches:?}"
+    );
+    let d = &coupled.devices[0];
+    assert!(d.t_j > 50.0, "{}", d.t_j);
+    let Study::Circuit {
+        junction_temperature,
+        ..
+    } = &mut p.study
+    else {
+        unreachable!()
+    };
+    *junction_temperature = Some(d.t_j);
+    let single = simulate(&p).unwrap();
+    // R_DS(on) changes by 0.7 %/K, and the iteration ends within 1e-3 K.
+    close(d.total(), single.devices[0].total(), 1e-5);
+    close(
+        coupled.run.waveforms.final_state[0],
+        single.run.waveforms.final_state[0],
+        1e-5,
+    );
+}
+
+/// A load profile that returns to its operating points: each step ends at the temperature of a run at
+/// this load alone, whatever came before.
+#[test]
+fn a_load_profile_between_two_periodic_states() {
+    let mut p = buck(20.0);
+    let csv = "time [s];I1.value [A]\n0;20\n1;2\n2;20\n3;2\n4;2\n";
+    let mut profile = parse_load_profile_csv_for(csv, &p).unwrap();
+    profile.h_max = Some(0.05);
+    p.load_profile = Some(profile);
+    let m = evaluate_mission(&p.into()).unwrap();
+    for (end, i) in [(1.0, 20.0), (2.0, 2.0), (3.0, 20.0), (4.0, 2.0)] {
+        let want = simulate(&buck(i)).unwrap().devices[0].t_j;
+        let k = m.result.time.iter().position(|t| *t > end - 1e-6).unwrap();
+        let got = m.result.t_j[0][k];
+        assert!((got - want).abs() < 0.05, "{end}: {got} != {want}");
+    }
+}
+
 #[test]
 fn load_profile_channels_of_an_own_circuit() {
     let doc = profile_project();

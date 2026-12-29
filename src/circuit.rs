@@ -21,6 +21,8 @@ use jouleon_core::circuit::{
 };
 use serde::{Deserialize, Serialize};
 
+use jouleon_core::Error;
+
 use crate::controller::{CircuitController, ControllerError, ControllerTrace, ScriptController};
 use crate::emc::EmcSettings;
 use crate::passive_loss::PassivePart;
@@ -470,8 +472,16 @@ impl Plan {
                 mode,
             } => {
                 let opts = PeriodicOptions::new(mode, h_max);
-                let sol =
-                    periodic_steady_state_observed(c, period, warm.as_deref(), &opts, observer)?;
+                let start = warm.take();
+                let mut search =
+                    |x0| periodic_steady_state_observed(c, period, x0, &opts, observer);
+                let sol = match (search(start.as_deref()), &start) {
+                    // The start may lie beyond a change of the switching sequence.
+                    (Err(Error::NoConvergence { .. } | Error::SingularMatrix), Some(_)) => {
+                        search(None)?
+                    }
+                    (found, _) => found?,
+                };
                 *warm = Some(sol.x0);
                 let extra = RunExtra {
                     t_end: period,
