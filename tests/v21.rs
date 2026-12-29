@@ -10,13 +10,15 @@ use jouleon_core::circuit::{Complex, Control};
 use jouleon_io::schematic::{pin_offsets, Schematic, SymbolData, SymbolKind};
 use jouleon_io::{
     analyse_document_frequency, analyse_frequency, apply_edits, controller_signals, new_controller,
-    new_frequency_analysis, simulate_circuit_document, tunable_controller, CircuitProjectRun,
-    ControllerTemplate, Edit, FrequencyAnalysis, FrequencyNote, FrequencyRun, IoError, OutputKind,
-    Project, ProjectDocument, Study, FORMAT_VERSION,
+    new_frequency_analysis, new_loop_frequencies, simulate_circuit_document, tunable_controller,
+    CircuitProjectRun, ControllerTemplate, Edit, FrequencyAnalysis, FrequencyNote, FrequencyRun,
+    IoError, OutputKind, Project, ProjectDocument, Study, FORMAT_VERSION,
 };
 use serde_json::{json, Value};
 
 const V20: &str = include_str!("data/v20_inverter_leg.jouleon");
+const V20_NAMES: &str = include_str!("data/v20_controller_names.jouleon");
+const BUCK: &str = include_str!("shared/examples/projects/controlled-buck.jouleon");
 const HYSTERESIS: &str = include_str!("shared/examples/projects/hysteresis-buck.jouleon");
 const CLLC: &str = include_str!("shared/examples/projects/cllc-frequency-control.jouleon");
 const DAB: &str = include_str!("shared/examples/projects/dab-phase-control.jouleon");
@@ -699,6 +701,12 @@ fn frequency_settings_are_checked() {
     let mut bad = a(json!({ "type": "input_impedance", "source": "V_in" }));
     bad["f_max"] = json!(50.0);
     assert!(frequency(&doc, bad).unwrap_err().contains("f_min < f_max"));
+    let hot = changed(&ProjectDocument::from_json(BUCK).unwrap(), |v| {
+        v["study"]["analysis"]["controller"]["inputs"][1]["signal"] = json!("t(HS)");
+    });
+    let q = json!({ "type": "loop_gain", "output": "duty", "amplitude": 0.002 });
+    let e = frequency(&hot, a(q)).unwrap_err();
+    assert!(e.contains("fixed junction temperatures"), "{e}");
     let none = analyse_document_frequency(&doc, None, &mut |_| Control::Continue).unwrap_err();
     assert!(none.to_string().contains("frequency_response"), "{none}");
 }
@@ -715,7 +723,7 @@ fn proposed_settings_run() {
         step["params"]["gate"]["duty"] = json!(1e-3);
     });
     let a = new_frequency_analysis(study(&doc).0);
-    assert_eq!((a.f_min, a.f_max), (200.0, 1e5));
+    assert_eq!((a.f_min, a.f_max), (200.0, 9e4));
     let doc = changed(&doc, |v| {
         v["study"]["analysis"]["frequency_response"] = serde_json::to_value(&a).unwrap();
     });
@@ -723,6 +731,22 @@ fn proposed_settings_run() {
     let r = analyse_document_frequency(&doc, None, &mut |_| Control::Continue).unwrap();
     // V_in at low frequencies, less the loss in the switches (r/R = 0.4 %) and the slope of their drop.
     close(r.curves[0].values[0].abs(), 48.0, 0.01);
+}
+
+/// A switch that steps the load makes the loop gain useless: the result says so and has no margins.
+#[test]
+fn a_slow_switch_is_named() {
+    let doc = ProjectDocument::from_json(BUCK).unwrap();
+    let a = json!({ "f_min": 1e3, "f_max": 5e4, "points": 8, "quantity": { "type": "loop_gain",
+        "output": "duty", "amplitude": 0.002 } });
+    let r = frequency(&doc, a).unwrap();
+    let slow = FrequencyNote::SlowSwitch {
+        name: "S_step".into(),
+        f_sw: 250.0,
+    };
+    assert_eq!(r.notes[0], slow);
+    assert!(matches!(r.notes[1], FrequencyNote::NotSettled { .. }));
+    assert_eq!(r.margins, None);
 }
 
 // --- File format ---------------------------------------------------------------------------------
@@ -735,6 +759,87 @@ fn a_stored_v20_file_opens_and_is_written_as_the_current_version() {
     assert_eq!(Project::from_json(&text).unwrap(), p);
     let current = V20.replacen("\"format_version\": 20,", "\"format_version\": 22,", 1);
     assert_eq!(Project::from_json(&current).unwrap(), p);
+}
+
+/// Version 21 gave `event`, `comparators` and `t_comparator` a meaning. A controller of an older file may use
+/// them for an input and for parameters, and it still calculates with its own values.
+#[test]
+fn a_v20_controller_keeps_names_that_version_21_uses() {
+    let run = |text: &str| {
+        let doc = ProjectDocument::from_json(text).unwrap();
+        let again = ProjectDocument::from_json(&doc.to_json().unwrap()).unwrap();
+        assert_eq!(study(&again), study(&doc));
+        simulate(&doc).unwrap()
+    };
+    // The same file with other names.
+    let plain = (V20_NAMES.replace("event", "v_out"))
+        .replace("t_comparator", "t_f")
+        .replace("comparators", "kd");
+    let (a, b) = (run(V20_NAMES), run(&plain));
+    let duty = |r: &CircuitProjectRun| r.run.controller.as_ref().unwrap().outputs[0].values.clone();
+    assert!(duty(&a).len() > 40);
+    assert_eq!(duty(&a), duty(&b));
+
+    // The value of Jouleon goes first when a key means both.
+    let doc = ProjectDocument::from_json(V20_NAMES).unwrap();
+    let t_f = study(&doc)
+        .1
+        .controller
+        .as_ref()
+        .unwrap()
+        .parameters
+        .clone();
+    let doc = edit(&doc, &[("controller.t_comparator", json!(1e-7))]).unwrap();
+    let c = study(&doc).1.controller.as_ref().unwrap();
+    assert_eq!((c.t_comparator, &c.parameters), (1e-7, &t_f));
+
+    // With a comparator the name is taken.
+    let mut c = study(&ProjectDocument::from_json(HYSTERESIS).unwrap())
+        .1
+        .controller
+        .clone()
+        .unwrap();
+    c.inputs[0].name = "event".into();
+    let e = c.validate().unwrap_err().to_string();
+    assert!(e.contains("\"event\": this name is taken"), "{e}");
+}
+
+/// A loop gain ends below half the sampling frequency: the proposal does, and another range is refused before
+/// the simulation.
+#[test]
+fn proposed_frequencies_of_a_loop_gain() {
+    // 140 kHz, sampled with 50 kHz.
+    let doc = ProjectDocument::from_json(CLLC).unwrap();
+    let (s, a) = study(&doc);
+    let c = a.controller.as_ref().unwrap();
+    assert_eq!(c.t_sample, Some(2e-5));
+    let loops = new_loop_frequencies(s, c);
+    close(loops.f_max, 0.45 * 5e4, 1e-9);
+    assert!(loops.f_min < 1e3 && new_frequency_analysis(s).f_max > 6e4);
+    let q = json!({ "f_min": 1e3, "f_max": 6e4, "points": 5, "quantity": {
+        "type": "loop_gain", "output": c.outputs[0].name, "amplitude": 100.0 } });
+    let e = frequency(&doc, q).unwrap_err();
+    assert!(e.contains("below half the sampling frequency"), "{e}");
+}
+
+/// The proposal for a rectifier: the common firing angle of all thyristors to the current of the load.
+#[test]
+fn proposed_settings_of_a_thyristor_bridge() {
+    let doc = ProjectDocument::from_json(BRIDGE).unwrap();
+    let a = new_frequency_analysis(study(&doc).0);
+    let want = json!({ "type": "response", "outputs": ["i(L_d)"], "input": {
+        "type": "phase", "gates": ["T1", "T4", "T3", "T2"], "sampling": "natural" } });
+    assert_eq!(serde_json::to_value(&a.quantity).unwrap(), want);
+    let doc = changed(&doc, |v| {
+        v["study"]["analysis"]["frequency_response"] = serde_json::to_value(&a).unwrap();
+    });
+    let r = analyse_document_frequency(&doc, None, &mut |_| Control::Continue).unwrap();
+    // V_d = (2/π)·V̂·cos α − (2·ω·L_s/π)·I_d − 2·V_T0 − 2·r_T·I_d; so dI_d/dα = −(2/π)·V̂·sin α/(R + …).
+    // Per period of the line: times 2π, at a frequency far below R/(2π·L) = 13 Hz.
+    let (v, alpha, l_s) = (325.27, std::f64::consts::FRAC_PI_4, 3e-4);
+    let r_c = 2.0 * std::f64::consts::TAU * 50.0 * l_s / std::f64::consts::PI;
+    let want = 4.0 * v * alpha.sin() / (8.0 + r_c + 2.0 * 0.006);
+    close(r.curves[0].values[0].abs(), want, 0.02);
 }
 
 #[test]

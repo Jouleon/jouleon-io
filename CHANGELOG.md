@@ -34,7 +34,8 @@ All notable changes to `jouleon-io` are listed here. The format follows
 - Thyristor in the schematic with firing angle, library part and conduction loss; `CircuitRun::thyristors` compares
   the hold-off times with t_q (jouleon/jouleon#426).
 - `analyse_frequency`: frequency response, input and output impedance and loop gain with margins of an own circuit,
-  with CSV export (`FrequencyAnalysis`, `FrequencyRun`; jouleon/jouleon#427).
+  with CSV export (`FrequencyAnalysis`, `FrequencyRun`; jouleon/jouleon#427). `new_frequency_analysis` and
+  `new_loop_frequencies` propose the settings.
 
 ### Changed
 

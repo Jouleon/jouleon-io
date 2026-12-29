@@ -138,8 +138,8 @@ pub use evaluate::{
     PeriodicStats, ProjectResult,
 };
 pub use frequency::{
-    analyse_document_frequency, analyse_frequency, new_frequency_analysis, FrequencyAnalysis,
-    FrequencyCurve, FrequencyNote, FrequencyQuantity, FrequencyRun, SmallSignal,
+    analyse_document_frequency, analyse_frequency, new_frequency_analysis, new_loop_frequencies,
+    FrequencyAnalysis, FrequencyCurve, FrequencyNote, FrequencyQuantity, FrequencyRun, SmallSignal,
     MAX_FREQUENCY_POINTS,
 };
 pub use inductor::{

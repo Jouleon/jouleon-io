@@ -580,7 +580,9 @@ fn controller_atoms(c: Option<&CircuitController>, out: &mut Vec<Atom>) {
     ] {
         out.push(Atom::number(key, "s", range, value, target(t)));
     }
-    for p in &c.parameters {
+    // A parameter of an older file may have the name of one of the values above, which goes first.
+    let own = |name: &str| !matches!(name, "comparators" | "t_comparator");
+    for p in c.parameters.iter().filter(|p| own(&p.name)) {
         out.push(controller_parameter(&p.name, Some(p.value)));
     }
     out.push(Atom::text(

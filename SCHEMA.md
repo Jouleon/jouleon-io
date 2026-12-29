@@ -79,7 +79,7 @@ samples, their delay, and the signal `t(<symbol>)`.
   "t_comparator": 5e-8 }                                      // s until the result acts; absent: 0
 ```
 
-A phase shift is added to the drawn phase; at a thyristor it is α/2π.
+A phase shift is added to the drawn phase, at a thyristor to the drawn firing angle: Δα/2π.
 
 **Thyristor** (jouleon/jouleon#426), pins `anode` and `cathode`; library parts: `find_thyristor` of
 `jouleon-library`.
@@ -104,7 +104,9 @@ A phase shift is added to the drawn phase; at a thyristor it is α/2π.
 { "type": "loop_gain", "output": "duty", "amplitude": 0.002, "t_settle": 1e-3 } // unit of the output, s
 // <signal>
 { "type": "source", "symbol": "V1" }
-{ "type": "duty", "gates": ["Q1", "Q2"] }                    // also "phase" and "frequency"
+{ "type": "duty", "gates": ["Q1", "Q2"],                     // also "phase"
+  "sampling": "natural" }                                    // absent: "natural"; or "period_start"
+{ "type": "frequency", "gates": ["Q1", "Q2"] }
 ```
 
 ## Version 20
