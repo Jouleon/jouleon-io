@@ -8,7 +8,7 @@ All notable changes to `jouleon-io` are listed here. The format follows
 
 ### Added
 
-- `field::solve_all` and `field::rac_sweep`: independent 2D field solves side by side on up to 8 threads
+- `field::solve_all` and `field::rac_sweep`: independent 2D field solves side by side on up to 4 threads
   (`JOULEON_THREADS`), with progress and cancel.
 - `parallel::map_observed`: `map_points` for any progress type.
 

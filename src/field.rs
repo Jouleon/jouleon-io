@@ -5,7 +5,7 @@
 //! [`crate::parallel`]. Every solve is the same as alone, so the results do not depend on the
 //! number of threads.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use jouleon_core::circuit::Control;
 use jouleon_core::{Error, Result};
@@ -14,9 +14,10 @@ use jouleon_fem2d::SolveProgress;
 
 use crate::parallel::{map_observed, threads};
 
-/// Largest number of field solves at the same time (count). One factorisation of a large mesh takes up to a
-/// quarter of a GB, so the number is limited on machines with many cores.
-const MAX_SOLVES: usize = 8;
+/// Largest number of field solves at the same time (count). Every solve needs its own memory: about
+/// 0.6 GB on the finest mesh of a sweep (refinement 3), of which the factorisation takes up to 0.25 GB,
+/// so four of them need about 1.8 GB (measured) and more cores would need still more.
+const MAX_SOLVES: usize = 4;
 
 /// Progress of [`solve_all`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -30,7 +31,7 @@ pub struct SweepProgress {
     pub total: usize,
 }
 
-/// Runs `solve` for every item, up to [`threads`] and at most 8 of them at the same time, and
+/// Runs `solve` for every item, up to [`threads`] and at most 4 of them at the same time, and
 /// returns the results in the order of `items`, or `None` when `observer` stopped the run.
 ///
 /// `solve` hands its second argument to the field solve as observer (`*_observed` functions of
@@ -64,14 +65,24 @@ where
     // Fraction of every solve and the finished ones; the last report of a solve may be missing.
     let state = RefCell::new((vec![0.0; total], 0));
     let observer = RefCell::new(observer);
+    // A stop holds, also when a solve ignores it and the observer would go on later.
+    let stopped = Cell::new(false);
     let report = || {
         let (fractions, done) = &*state.borrow();
         let sum = fractions.iter().sum::<f64>().max(*done as f64);
-        (observer.borrow_mut())(SweepProgress {
-            fraction: sum / total.max(1) as f64,
+        let progress = SweepProgress {
+            fraction: if total == 0 { 1.0 } else { sum / total as f64 },
             done: *done,
             total,
-        })
+        };
+        if !stopped.get() && (observer.borrow_mut())(progress) == Control::Stop {
+            stopped.set(true);
+        }
+        if stopped.get() {
+            Control::Stop
+        } else {
+            Control::Continue
+        }
     };
     if report() == Control::Stop {
         return None;
@@ -159,6 +170,46 @@ mod tests {
             assert_eq!(r.unwrap().len(), 5);
             assert_eq!((last.fraction, last.done, last.total), (1.0, 5, 5));
         }
+    }
+
+    #[test]
+    fn a_single_stop_holds() {
+        // The observer stops once during the first solve, which takes no notice.
+        for threads in [1, 3] {
+            let model = wire();
+            let mut calls = 0;
+            let r = solve_all_on(
+                threads,
+                &[1e4; 5],
+                |&f, o| {
+                    model
+                        .solve_observed(f, 0, &mut |p| {
+                            let _ = o(p);
+                            Control::Continue
+                        })
+                        .unwrap();
+                },
+                &mut |_| {
+                    calls += 1;
+                    if calls == 2 {
+                        Control::Stop
+                    } else {
+                        Control::Continue
+                    }
+                },
+            );
+            assert_eq!((r, calls), (None, 2), "{threads}");
+        }
+    }
+
+    #[test]
+    fn nothing_to_solve_is_done() {
+        let mut last = None;
+        let r = solve_all(&[], |_: &f64, _| 1, &mut |p| {
+            last = Some(p.fraction);
+            Control::Continue
+        });
+        assert_eq!((r, last), (Some(vec![]), Some(1.0)));
     }
 
     #[test]
