@@ -693,6 +693,9 @@ pub fn surrogate_minimize(
 /// help for the objective, the rest of the start sample follows and the call goes on as
 /// [`surrogate_minimize`]. [`ModelKind::Mlp`] does not use the cheap model.
 ///
+/// Where the cheap model fails there is no estimate: such kernel points do not enter the fit of a deviation, and
+/// the search proposes no points there. An optimum in such a region is found only if the start sample hits it.
+///
 /// Errors: those of [`surrogate_minimize`].
 pub fn surrogate_minimize_with_cheap_model(
     parameters: &[Parameter],
