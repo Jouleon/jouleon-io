@@ -792,14 +792,14 @@ fn default_data(kind: SymbolKind, windings: usize) -> Option<SymbolData> {
         },
         SymbolKind::Thyristor => SymbolData::Thyristor {
             r_on: 0.01,
-            r_off: 1e6,
-            v_t0: 1.0,
+            r_off: 1e7,
+            v_t0: 0.9,
             t_q: 0.0,
             firing: Firing {
                 f_line: 50.0,
                 natural: 0.0,
                 alpha: 0.0,
-                width: std::f64::consts::FRAC_PI_3,
+                width: 2.0 * std::f64::consts::FRAC_PI_3,
                 follows: None,
             },
         },

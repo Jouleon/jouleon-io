@@ -10,9 +10,9 @@ use jouleon_core::circuit::{Complex, Control};
 use jouleon_io::schematic::{pin_offsets, Schematic, SymbolData, SymbolKind};
 use jouleon_io::{
     analyse_document_frequency, analyse_frequency, apply_edits, controller_signals, new_controller,
-    new_frequency_analysis, simulate_circuit_document, tunable_controller, CircuitProjectRun,
-    ControllerTemplate, Edit, FrequencyAnalysis, FrequencyNote, FrequencyRun, IoError, OutputKind,
-    Project, ProjectDocument, Study, FORMAT_VERSION,
+    new_frequency_analysis, new_loop_frequencies, simulate_circuit_document, tunable_controller,
+    CircuitProjectRun, ControllerTemplate, Edit, FrequencyAnalysis, FrequencyNote, FrequencyRun,
+    IoError, OutputKind, Project, ProjectDocument, Study, FORMAT_VERSION,
 };
 use serde_json::{json, Value};
 
@@ -780,6 +780,19 @@ fn a_v20_controller_keeps_names_that_version_21_uses() {
     assert!(duty(&a).len() > 40);
     assert_eq!(duty(&a), duty(&b));
 
+    // The value of Jouleon goes first when a key means both.
+    let doc = ProjectDocument::from_json(V20_NAMES).unwrap();
+    let t_f = study(&doc)
+        .1
+        .controller
+        .as_ref()
+        .unwrap()
+        .parameters
+        .clone();
+    let doc = edit(&doc, &[("controller.t_comparator", json!(1e-7))]).unwrap();
+    let c = study(&doc).1.controller.as_ref().unwrap();
+    assert_eq!((c.t_comparator, &c.parameters), (1e-7, &t_f));
+
     // With a comparator the name is taken.
     let mut c = study(&ProjectDocument::from_json(HYSTERESIS).unwrap())
         .1
@@ -789,6 +802,24 @@ fn a_v20_controller_keeps_names_that_version_21_uses() {
     c.inputs[0].name = "event".into();
     let e = c.validate().unwrap_err().to_string();
     assert!(e.contains("\"event\": this name is taken"), "{e}");
+}
+
+/// A loop gain ends below half the sampling frequency: the proposal does, and another range is refused before
+/// the simulation.
+#[test]
+fn proposed_frequencies_of_a_loop_gain() {
+    // 140 kHz, sampled with 50 kHz.
+    let doc = ProjectDocument::from_json(CLLC).unwrap();
+    let (s, a) = study(&doc);
+    let c = a.controller.as_ref().unwrap();
+    assert_eq!(c.t_sample, Some(2e-5));
+    let loops = new_loop_frequencies(s, c);
+    close(loops.f_max, 0.45 * 5e4, 1e-9);
+    assert!(loops.f_min < 1e3 && new_frequency_analysis(s).f_max > 6e4);
+    let q = json!({ "f_min": 1e3, "f_max": 6e4, "points": 5, "quantity": {
+        "type": "loop_gain", "output": c.outputs[0].name, "amplitude": 100.0 } });
+    let e = frequency(&doc, q).unwrap_err();
+    assert!(e.contains("below half the sampling frequency"), "{e}");
 }
 
 /// The proposal for a rectifier: the common firing angle of all thyristors to the current of the load.

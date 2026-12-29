@@ -25,8 +25,8 @@ use crate::controller::{parse_signal, ScriptController};
 use crate::emc::common_frequency;
 use crate::schematic::{Schematic, SymbolData};
 use crate::{
-    simulate_circuit_project, CircuitAnalysis, CircuitAnalysisMode, OutputKind, Project,
-    ProjectDocument, Study,
+    simulate_circuit_project, CircuitAnalysis, CircuitAnalysisMode, CircuitController, OutputKind,
+    Project, ProjectDocument, Study,
 };
 
 /// Largest number of frequencies (count).
@@ -587,6 +587,15 @@ fn controller_loop_gain(
                  threshold"
             ))
         })?;
+    // The core checks this as well, but only after the search for the operating point.
+    let half = controller.t_sample.map_or(f64::INFINITY, |t| 0.5 / t);
+    if f.last().is_some_and(|f| *f >= half) {
+        return Err(CircuitRunError::Solver(
+            jouleon_core::Error::InvalidParameter(format!(
+                "loop gain: the frequencies must be below half the sampling frequency, {half} Hz"
+            )),
+        ));
+    }
     if controller.reads_temperature() {
         return Err(settings(
             "the loop gain has fixed junction temperatures: the controller must not read one",
@@ -691,6 +700,20 @@ pub fn new_frequency_analysis(schematic: &Schematic) -> FrequencyAnalysis {
             outputs: vec![output],
         },
     }
+}
+
+/// [`new_frequency_analysis`] for a loop gain of `controller`: it ends at 0.45 of the sampling frequency if
+/// that is lower.
+pub fn new_loop_frequencies(
+    schematic: &Schematic,
+    controller: &CircuitController,
+) -> FrequencyAnalysis {
+    let mut a = new_frequency_analysis(schematic);
+    if let Some(t) = controller.t_sample.filter(|t| *t > 0.0) {
+        a.f_max = a.f_max.min(0.45 / t);
+        a.f_min = a.f_min.min(1e-2 * a.f_max);
+    }
+    a
 }
 
 /// Names of the thyristors, and the current of the element at the cathode of the first one; `None` without

@@ -137,7 +137,7 @@ pub enum OutputKind {
         max: f64,
     },
     /// Phase shift in periods (1), added to the phase drawn at the switches and limited to `min` … `max`
-    /// (−1 ≤ min ≤ max ≤ 1). At a thyristor it is added to the firing angle: α/2π.
+    /// (−1 ≤ min ≤ max ≤ 1). At a thyristor it is added to the drawn firing angle: Δα/2π.
     Phase {
         /// Smallest shift in periods.
         min: f64,
