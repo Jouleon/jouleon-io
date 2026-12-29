@@ -879,7 +879,12 @@ fn circuit_mission(
     let observer = RefCell::new(observer);
     let last = Cell::new(MissionProgress::start(profile.duration()));
     let mut work = project.clone();
+    // Last operating point and its periodic state, the start for the same point at other temperatures.
+    let (mut point, mut warm) = (Vec::new(), None);
     let mut simulate = |op: &[f64], t_j: &[f64]| -> Result<OperatingPointRun, IoError> {
+        if point != op {
+            (point, warm) = (op.to_vec(), None);
+        }
         for (c, &x) in spec.circuit_channels.iter().zip(op) {
             set_circuit_target(&mut work, &c.symbol, &c.parameter, x).map_err(invalid)?;
         }
@@ -903,7 +908,9 @@ fn circuit_mission(
         apply_junction_temperatures(&mut circuit, &specs, t_j).map_err(calc)?;
         // The time stands still while the circuit runs; the observer can still stop it.
         let (waveforms, window, _) = plan
-            .integrate(&circuit, &mut |_| (observer.borrow_mut())(last.get()))
+            .integrate(&circuit, &mut warm, &mut |_| {
+                (observer.borrow_mut())(last.get())
+            })
             .map_err(|e| run_error(plan.error(e)))?;
         Ok((circuit, waveforms, window))
     };

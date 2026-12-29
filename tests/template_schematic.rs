@@ -54,6 +54,13 @@ fn rel(a: f64, b: f64, floor: f64) -> f64 {
     (a - b).abs() / b.abs().max(floor)
 }
 
+/// The `ss_tol` of a schematic run. The two runs take the same steps only with equal settings, and the
+/// tests below compare them far beyond the tolerance of either: the power of the lossless inductor is
+/// a remainder of about 1e-6 W, which follows the last digits of the periodic state.
+fn schematic_ss_tol(h_max: f64) -> f64 {
+    PeriodicOptions::new(PeriodicMode::Shooting, h_max).ss_tol
+}
+
 #[test]
 fn schematics_are_valid_and_named_after_the_template_nodes() {
     for t in TOPOLOGIES {
@@ -105,10 +112,7 @@ fn schematic_circuit_has_the_template_steady_state() {
         // symbol values) with the same solver settings.
         let (template, _, mut opts) =
             periodic_inputs(&p, &p.simulation, PeriodicMode::Shooting).unwrap();
-        opts = PeriodicOptions {
-            ss_tol: 1e-12,
-            ..opts
-        };
+        opts.ss_tol = schematic_ss_tol(opts.h_max);
         let r = simulate_periodic(&template, &JunctionTemperature::Fixed(25.0), &opts).unwrap();
         let power_scale = r
             .element_power
@@ -157,12 +161,9 @@ fn schematic_circuit_has_the_template_device_losses() {
             unreachable!()
         };
         let run = simulate_schematic(schematic, analysis, &mut |_| Control::Continue).unwrap();
-        let (template, _, opts) =
+        let (template, _, mut opts) =
             periodic_inputs(&p, &p.simulation, PeriodicMode::Shooting).unwrap();
-        let opts = PeriodicOptions {
-            ss_tol: 1e-12,
-            ..opts
-        };
+        opts.ss_tol = schematic_ss_tol(opts.h_max);
         let r = simulate_periodic(&template, &JunctionTemperature::Fixed(25.0), &opts).unwrap();
         let t_j = vec![25.0; r.template.devices.len()];
         let l = circuit_losses(

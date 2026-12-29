@@ -422,10 +422,14 @@ impl Plan {
         Ok((r, extra))
     }
 
-    /// Integrates `c`: waveforms, averaging window (s) and the extra values.
+    /// Integrates `c`: waveforms, averaging window (s) and the extra values. The search for a periodic
+    /// steady state starts from `warm`, if there is one, and leaves its result there: in the
+    /// electro-thermal iteration the circuits differ only in their on-state values, and the periodic
+    /// state of the last one is close to that of the next.
     pub(crate) fn integrate(
         &self,
         c: &Circuit,
+        warm: &mut Option<Vec<f64>>,
         observer: &mut dyn FnMut(Progress) -> Control,
     ) -> jouleon_core::Result<SimulationOutput<RunExtra>> {
         match *self {
@@ -466,7 +470,9 @@ impl Plan {
                 mode,
             } => {
                 let opts = PeriodicOptions::new(mode, h_max);
-                let sol = periodic_steady_state_observed(c, period, None, &opts, observer)?;
+                let sol =
+                    periodic_steady_state_observed(c, period, warm.as_deref(), &opts, observer)?;
+                *warm = Some(sol.x0);
                 let extra = RunExtra {
                     t_end: period,
                     residual: Some(sol.residual),
@@ -495,7 +501,7 @@ pub fn simulate_schematic(
     let n = schematic.to_circuit().map_err(CircuitRunError::Schematic)?;
     let plan = Plan::new(settings, schematic, &n)?;
     let (w, window, extra) = plan
-        .integrate(&n.circuit, observer)
+        .integrate(&n.circuit, &mut None, observer)
         .map_err(|e| plan.error(e))?;
     CircuitRun::new(schematic, n, w, window, extra)
 }
