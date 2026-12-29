@@ -171,7 +171,35 @@ pub enum FrequencyNote {
         /// Relative change.
         change: f64,
     },
+    /// The switch `name` works at less than a tenth of the switching frequency, such as one that steps the
+    /// load: it makes the period of the steady state long, and in a loop gain its steps disturb the
+    /// measurement.
+    SlowSwitch {
+        /// Name of the switch.
+        name: String,
+        /// Its switching frequency in Hz.
+        f_sw: f64,
+    },
 }
+
+/// A [`FrequencyNote::SlowSwitch`] for every one in `c`.
+fn slow_switches(c: &jouleon_core::circuit::Circuit) -> Vec<FrequencyNote> {
+    let gates: Vec<_> = (c.elements.iter())
+        .filter_map(|e| Some((&e.name, e.gate()?.f_sw)))
+        .collect();
+    let fastest = gates.iter().map(|g| g.1).fold(0.0, f64::max);
+    (gates.into_iter())
+        .filter(|(_, f_sw)| *f_sw < 0.1 * fastest)
+        .map(|(name, f_sw)| FrequencyNote::SlowSwitch {
+            name: name.clone(),
+            f_sw,
+        })
+        .collect()
+}
+
+/// Largest change of a loop gain (1) at the end of the measurement at which crossover and margins still say
+/// something.
+const MAX_CHANGE_OF_MARGINS: f64 = 0.1;
 
 /// Result of [`analyse_frequency`].
 #[derive(Debug, Clone, PartialEq)]
@@ -181,7 +209,8 @@ pub struct FrequencyRun {
     pub f: Vec<f64>,
     /// The curves, each with a value per frequency.
     pub curves: Vec<FrequencyCurve>,
-    /// Crossover and margins of a loop gain.
+    /// Crossover and margins of a loop gain; `None` for other quantities, and if the loop gain still changed by
+    /// more than 10 % at the end of the measurement ([`FrequencyNote::NotSettled`]).
     pub margins: Option<LoopMargins>,
     /// Notes.
     pub notes: Vec<FrequencyNote>,
@@ -367,7 +396,7 @@ pub fn analyse_frequency(
         }
         FrequencyQuantity::LoopGain { .. } => unreachable!("handled above"),
     };
-    let mut notes = Vec::new();
+    let mut notes = slow_switches(c);
     if study.controller.as_ref().is_some_and(|c| c.enabled) {
         notes.push(FrequencyNote::ControllerIgnored);
     }
@@ -590,7 +619,7 @@ fn controller_loop_gain(
             script_error.map_or(CircuitRunError::Solver(e), CircuitRunError::Controller)
         })?;
     let margins = LoopMargins::of(&r.f, &r.gain).map_err(CircuitRunError::Solver)?;
-    let mut notes = Vec::new();
+    let mut notes = slow_switches(c);
     if r.change > options.tolerance {
         notes.push(FrequencyNote::NotSettled { change: r.change });
     }
@@ -601,13 +630,13 @@ fn controller_loop_gain(
             unit: "1".into(),
             values: r.gain,
         }],
-        margins: Some(margins),
+        margins: (r.change <= MAX_CHANGE_OF_MARGINS).then_some(margins),
         notes,
     })
 }
 
 /// Starting settings for `schematic`, for the user to change: from the duty cycle of the switches in phase
-/// with the first one, else from the first source, to the output voltage, from a thousandth to a half of
+/// with the first one, else from the first source, to the output voltage, from a thousandth to 0.45 of
 /// the switching frequency (without one from 10 Hz to 1 MHz).
 pub fn new_frequency_analysis(schematic: &Schematic) -> FrequencyAnalysis {
     let c = crate::new_controller(schematic, crate::ControllerTemplate::Pi);
@@ -630,7 +659,7 @@ pub fn new_frequency_analysis(schematic: &Schematic) -> FrequencyAnalysis {
             )
         })
         .map_or_else(|| "V1".to_string(), |s| s.name.clone());
-    let (f_min, f_max) = f_sw.map_or((10.0, 1e6), |f| (1e-3 * f, 0.5 * f));
+    let (f_min, f_max) = f_sw.map_or((10.0, 1e6), |f| (1e-3 * f, 0.45 * f));
     FrequencyAnalysis {
         f_min,
         f_max,

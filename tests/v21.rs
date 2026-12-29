@@ -17,6 +17,7 @@ use jouleon_io::{
 use serde_json::{json, Value};
 
 const V20: &str = include_str!("data/v20_inverter_leg.jouleon");
+const BUCK: &str = include_str!("shared/examples/projects/controlled-buck.jouleon");
 const HYSTERESIS: &str = include_str!("shared/examples/projects/hysteresis-buck.jouleon");
 const CLLC: &str = include_str!("shared/examples/projects/cllc-frequency-control.jouleon");
 const DAB: &str = include_str!("shared/examples/projects/dab-phase-control.jouleon");
@@ -715,7 +716,7 @@ fn proposed_settings_run() {
         step["params"]["gate"]["duty"] = json!(1e-3);
     });
     let a = new_frequency_analysis(study(&doc).0);
-    assert_eq!((a.f_min, a.f_max), (200.0, 1e5));
+    assert_eq!((a.f_min, a.f_max), (200.0, 9e4));
     let doc = changed(&doc, |v| {
         v["study"]["analysis"]["frequency_response"] = serde_json::to_value(&a).unwrap();
     });
@@ -723,6 +724,22 @@ fn proposed_settings_run() {
     let r = analyse_document_frequency(&doc, None, &mut |_| Control::Continue).unwrap();
     // V_in at low frequencies, less the loss in the switches (r/R = 0.4 %) and the slope of their drop.
     close(r.curves[0].values[0].abs(), 48.0, 0.01);
+}
+
+/// A switch that steps the load makes the loop gain useless: the result says so and has no margins.
+#[test]
+fn a_slow_switch_is_named() {
+    let doc = ProjectDocument::from_json(BUCK).unwrap();
+    let a = json!({ "f_min": 1e3, "f_max": 5e4, "points": 8, "quantity": { "type": "loop_gain",
+        "output": "duty", "amplitude": 0.002 } });
+    let r = frequency(&doc, a).unwrap();
+    let slow = FrequencyNote::SlowSwitch {
+        name: "S_step".into(),
+        f_sw: 250.0,
+    };
+    assert_eq!(r.notes[0], slow);
+    assert!(matches!(r.notes[1], FrequencyNote::NotSettled { .. }));
+    assert_eq!(r.margins, None);
 }
 
 // --- File format ---------------------------------------------------------------------------------
