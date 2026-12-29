@@ -141,6 +141,16 @@ fn schematic_circuit_has_the_template_steady_state() {
             n += 1;
         }
         assert_eq!(n, run.element_power.len(), "{t}: element sets differ");
+        // Against the stricter search of the project (`ss_tol` = 1e-12): the default tolerance of 1e-9
+        // of the state leaves the powers within 1e-7 of the largest one.
+        opts.ss_tol = p.simulation.ss_tol.unwrap();
+        let strict =
+            simulate_periodic(&template, &JunctionTemperature::Fixed(25.0), &opts).unwrap();
+        for e in &strict.element_power {
+            let q = run.element_power.iter().find(|q| q.element == e.name);
+            let d = (q.unwrap().p - e.p).abs() / power_scale;
+            assert!(d < 1e-7, "{t}: {}: {d:e} of the largest power", e.name);
+        }
     }
 }
 
