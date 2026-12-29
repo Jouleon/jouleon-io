@@ -177,6 +177,7 @@ fn stored_schematic_has_the_template_losses() {
                 controller: None,
                 emc: None,
                 passives: Vec::new(),
+                junction_over_time: None,
             },
             junction_temperature: Some(25.0),
         },
@@ -227,6 +228,7 @@ fn constant_mission_ends_at_the_analytic_steady_state() {
     let phi = std::f64::consts::FRAC_PI_6;
     doc.project.load_profile = Some(ProjectLoadProfile {
         channels: vec![ProjectParameter::PhaseShift],
+        circuit_channels: Vec::new(),
         time: vec![0.0, 1.0],
         values: vec![vec![phi], vec![phi]],
         interpolation: ProfileInterpolation::Step,

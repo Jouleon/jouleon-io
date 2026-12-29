@@ -12,6 +12,7 @@
 //! `InductorParams::losses_from_current_waveform_coupled`, `CommonModeChoke::losses` and
 //! `passives::esr_loss`.
 
+use jouleon_core::circuit::ReactiveCurve;
 use jouleon_core::coupling::solve_junction_temperature;
 use jouleon_core::losses::{periodic_current_spectrum, LossWarning};
 use jouleon_core::passives::esr_loss;
@@ -242,7 +243,8 @@ pub(crate) fn passive_losses(
         let data = parts.iter().find(|p| p.symbol == s.name).map(|p| &p.data);
         let r = match (&s.data, data) {
             (SymbolData::Inductor { l, .. }, Some(PassiveData::Inductor(part))) => {
-                inductor(*l, part, t_ambient, x.of(&s.name)?, x)
+                let flux = s.data.characteristic().map_err(CircuitRunError::Solver)?;
+                inductor((*l, flux.as_ref()), part, t_ambient, x.of(&s.name)?, x)
             }
             (SymbolData::Capacitor { .. }, Some(PassiveData::Capacitor { esr, r_th })) => {
                 capacitor(*esr, *r_th, t_ambient, x.of(&s.name)?, x)
@@ -278,8 +280,9 @@ fn empty() -> PassiveLoss {
     }
 }
 
+/// `l`: inductance in H, and the flux linkage of a saturating inductor, which then replaces it.
 fn inductor(
-    l: f64,
+    (l, flux): (f64, Option<&ReactiveCurve>),
     part: &Inductor,
     t_ambient: f64,
     i: &[f64],
@@ -295,18 +298,15 @@ fn inductor(
         ));
     }
     let fit = inductor_fit_range(part).map_err(io)?;
-    let r = inductor_params(part)
-        .map_err(io)?
-        .losses_from_current_waveform_coupled(
-            l,
-            &x.t,
-            i,
-            part.thermal.r_th,
-            t_ambient,
-            x.harmonics(),
-            fit.as_ref(),
-        )
-        .map_err(CircuitRunError::Solver)?;
+    let params = inductor_params(part).map_err(io)?;
+    let (r_th, n, fit) = (part.thermal.r_th, x.harmonics(), fit.as_ref());
+    let r = match flux {
+        None => params.losses_from_current_waveform_coupled(l, &x.t, i, r_th, t_ambient, n, fit),
+        Some(flux) => {
+            params.losses_from_saturating_waveform_coupled(flux, &x.t, i, r_th, t_ambient, n, fit)
+        }
+    }
+    .map_err(CircuitRunError::Solver)?;
     let mut warnings = r.losses.warnings.clone();
     warnings.extend(inductor_saturation_warnings(part, r.losses.b_max, r.t_winding).map_err(io)?);
     Ok(PassiveLoss {

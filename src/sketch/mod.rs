@@ -771,8 +771,8 @@ fn default_data(kind: SymbolKind, windings: usize) -> Option<SymbolData> {
     let gate = Pwm::new(100e3, 0.5);
     Some(match kind {
         SymbolKind::Resistor => SymbolData::Resistor { r: 1e3 },
-        SymbolKind::Capacitor => SymbolData::Capacitor { c: 1e-6, v0: 0.0 },
-        SymbolKind::Inductor => SymbolData::Inductor { l: 10e-6, i0: 0.0 },
+        SymbolKind::Capacitor => SymbolData::capacitor(1e-6, 0.0),
+        SymbolKind::Inductor => SymbolData::inductor(10e-6, 0.0),
         SymbolKind::VoltageSource => SymbolData::VoltageSource {
             waveform: Waveform::Dc { value: 10.0 },
         },
@@ -830,6 +830,12 @@ fn default_data(kind: SymbolKind, windings: usize) -> Option<SymbolData> {
         SymbolKind::Ground => SymbolData::Ground,
         SymbolKind::NetLabel => SymbolData::NetLabel { net: String::new() },
         SymbolKind::Probe => SymbolData::Probe,
+        SymbolKind::ThermalResistor
+        | SymbolKind::ThermalCapacitor
+        | SymbolKind::HeatSource
+        | SymbolKind::FixedTemperature
+        | SymbolKind::ThermalAmbient
+        | SymbolKind::DeviceHeat => return None,
     })
 }
 

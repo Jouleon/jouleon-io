@@ -21,8 +21,9 @@ use jouleon_library::{find_radiated_limit, RadiatedLimit};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    common_frequency, edge_models, emission_circuit, network, own_circuit, settings as invalid,
-    Detector, EmcSettings, EmissionNote, MeasuredCurve, REAL_REL_TOL, SETTLED, WORST_LINES,
+    common_frequency, edge_models, emission_circuit, linearize, network, own_circuit,
+    settings as invalid, Detector, EmcSettings, EmissionNote, MeasuredCurve, REAL_REL_TOL, SETTLED,
+    WORST_LINES,
 };
 use crate::circuit::CircuitRunError;
 use crate::parallel::{map_points, threads};
@@ -604,6 +605,7 @@ pub fn analyse_radiated_circuit(
         invalid("a current from the schematic needs real switching edges: choose the devices")
     })?;
     let mut e = emission_circuit(schematic)?;
+    let linearized = linearize(&mut e.circuit, observer)?;
     let mut opts = SourceCurrentOptions::new(
         1.0 / common_frequency(&e.circuit)?,
         RealEdges {
@@ -695,6 +697,7 @@ pub fn analyse_radiated_circuit(
         out.notes.push(RadiatedNote::PermeabilityRange { parts });
     }
     out.circuit_notes = super::notes(schematic, Some(edges))?;
+    out.circuit_notes.extend(linearized);
     // The one above covers it, up to 300 MHz.
     out.circuit_notes
         .retain(|n| !matches!(n, EmissionNote::PermeabilityRange { .. }));

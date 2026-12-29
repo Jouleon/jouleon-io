@@ -2,7 +2,7 @@
 //! insertion loss and its output impedance ([`jouleon_core::emc::insertion_loss`],
 //! [`jouleon_core::emc::output_impedance`]).
 
-use jouleon_core::circuit::{log_frequencies, Circuit, ElementKind, NodeId};
+use jouleon_core::circuit::{log_frequencies, Circuit, Control, ElementKind, NodeId};
 use jouleon_core::emc::{
     insertion_loss, output_impedance, FilterPorts, FilterTerminations, InsertionLoss,
     OutputImpedance, SeriesImpedance,
@@ -10,7 +10,8 @@ use jouleon_core::emc::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    choke_notes, common_frequency, emission_circuit, network, settings, EmissionNote, SupplyPower,
+    choke_notes, common_frequency, emission_circuit, linearize, network, settings, EmissionNote,
+    SupplyPower,
 };
 use crate::circuit::CircuitRunError;
 use crate::schematic::{Schematic, SchematicNetlist, Symbol, SymbolData};
@@ -306,7 +307,13 @@ pub fn analyse_filter(
     let n = schematic.to_circuit().map_err(CircuitRunError::Schematic)?;
     let s = select(schematic, &n, f)?;
     // The nodes of the schematic keep their numbers.
-    let e = emission_circuit(schematic)?;
+    let mut e = emission_circuit(schematic)?;
+    let symbols = s.parts.iter().chain(&s.link);
+    let mut constant = symbols.map(|&k| schematic.symbols[k].data.characteristic());
+    let mut linearized = None;
+    if constant.any(|c| !matches!(c, Ok(None))) {
+        linearized = linearize(&mut e.circuit, &mut |_| Control::Continue)?;
+    }
     let names = |list: &[usize]| -> Vec<String> {
         list.iter()
             .map(|&k| schematic.symbols[k].name.clone())
@@ -350,7 +357,8 @@ pub fn analyse_filter(
         .map(|s| controlled.stability_margin(s.v.abs(), s.p))
         .transpose()
         .map_err(calc)?;
-    let notes = choke_notes(schematic, |s| parts.contains(&s.name))?;
+    let mut notes = choke_notes(schematic, |s| parts.contains(&s.name))?;
+    notes.extend(linearized);
     Ok(FilterAnalysis {
         parts,
         link,

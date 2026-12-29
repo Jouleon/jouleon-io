@@ -3,7 +3,7 @@
 Owner role: `library-io` · Full instructions: [docs/agents/implementation/library-io.md](https://github.com/jouleon/jouleon/blob/main/docs/agents/implementation/library-io.md)
 
 - Project file `.jouleon` and import/export. No physics.
-- Current schema: version 19 (1.x format version 7 and the v8–v19 additions in [docs/project-format.md](https://github.com/jouleon/jouleon/blob/main/docs/project-format.md), history in [SCHEMA.md](SCHEMA.md)); version history and migration rules: [SCHEMA.md](SCHEMA.md). Keep both in sync with the code.
+- Current schema: version 20 (1.x format version 7 and the v8–v20 additions in [docs/project-format.md](https://github.com/jouleon/jouleon/blob/main/docs/project-format.md), history in [SCHEMA.md](SCHEMA.md)); version history and migration rules: [SCHEMA.md](SCHEMA.md). Keep both in sync with the code.
 - Schema changes bump the version and add a migration plus a test with a stored old file in `tests/data/`.
 - Round trip core struct → file → core struct is lossless. Parsers never panic on bad input.
 - Template registry (`src/registry.rs`): one entry per template study; its parameter keys and
@@ -37,6 +37,10 @@ Owner role: `library-io` · Full instructions: [docs/agents/implementation/libra
   `analyse_radiated_circuit`, `tests/v19.rs`); it is never stored in the project.
 - Threads (`src/parallel.rs`, `src/field.rs`): the only place that starts any. Independent field solves go
   through `field::solve_all` (at most 4, each needs up to about 0.6 GB).
+- Non-linear L and C (`src/schematic/reactive.rs`, jouleon/jouleon#423, #424), drawn thermal network
+  (`src/schematic/thermal.rs`, `src/circuit_thermal.rs`, #422), temperatures over time and the load profile of
+  an own circuit (`src/circuit.rs`, `src/circuit_project.rs`, `src/mission.rs`, #421): `tests/v20.rs`. The EMC
+  analysis linearises non-linear parts at their steady state and says so in a note.
 - Template recognition (`src/recognise.rs`, jouleon/jouleon#410): rules on the nets, no AI, for
   every schematic. A new template needs its circuit in `PATTERNS`; `tests/recognise.rs` checks
   that every template recognises itself.

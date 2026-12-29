@@ -4,13 +4,37 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [11.1.0] - 2026-12-29
 
 ### Added
 
 - `field::solve_all` and `field::rac_sweep`: independent 2D field solves side by side on up to 4 threads
   (`JOULEON_THREADS`), with progress and cancel.
 - `parallel::map_observed`: `map_points` for any progress type.
+
+## [11.0.0] - 2026-12-28
+
+### Added
+
+- Inductors that saturate and capacitors whose capacitance depends on the voltage in the schematic
+  (`Saturation`, `CapacitorBias`, `inductor_from_core`; jouleon/jouleon#423, #424). The core loss and the
+  warning near saturation use the flux of the characteristic.
+- Thermal network in the schematic: resistance, capacity, heat source, fixed temperature, ambient and the place
+  of a semiconductor (jouleon/jouleon#422). `CircuitProjectRun::thermal_nodes` holds its temperatures.
+- Junction temperatures over time in a transient of an own circuit (`CircuitAnalysis::junction_over_time`,
+  jouleon/jouleon#421), with the signals `T(<device>)` and `P(<device>)` in `CircuitRun::signal`, and the
+  temperature ripple in the periodic steady state. `CircuitDeviceResult::t_j_peak`; warnings use the peak.
+- Load profile of an own circuit: `ProjectLoadProfile::circuit_channels`, `parse_load_profile_csv_for`,
+  `load_profile_csv_for`.
+- `apply_edits`: `junction_over_time`, `t_j_start`, `t_j_update_interval`, `c_sink`.
+
+### Changed
+
+- **Breaking:** the new fields and variants above; `SymbolData::Inductor` and `SymbolData::Capacitor` have the
+  fields `saturation` and `bias`, and `SymbolKind::ALL` contains the thermal kinds.
+- Project file format 20. Older files open unchanged.
+- The EMC analysis takes a non-linear inductor or capacitor with its value at the steady state and says so.
+- Pin jouleon-core 3.13.0, jouleon-library 3.8.2 and jouleon-fem2d 3.1.4.
 
 ## [10.0.2] - 2026-12-28
 

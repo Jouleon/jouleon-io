@@ -26,6 +26,8 @@
 //! | `C1.esr`, `C1.esl`, `L1.c_par`, `Q1.c_case` | parasitic of a symbol for the EMC analysis ([`crate::schematic::parasitic_parameters`]), 0: none |
 //! | `t_j` | fixed junction temperature in °C of an own circuit |
 //! | `mode`, `t_stop`, `h_max`, `period` | analysis of an own circuit, its times in s |
+//! | `junction_over_time` | transient of an own circuit with junction temperatures over time: `none`, or their start `ambient`, `steady_state` or `temperature` |
+//! | `t_j_start`, `t_j_update_interval`, `c_sink` | its start temperature in °C, update interval of the on-state values in s and heat capacity of the shared heat sink in J/K; each switches it on; all of them select the transient |
 //! | `controller` | controller of an own circuit: `none`, `on`, `off`; `pi` and `pid` put in a ready-made one ([`crate::new_controller`]); `tune_pi` and `tune_pid` make sure that there is one for new gains ([`crate::tunable_controller`]) |
 //! | `controller.script` | its Rhai script ([`crate::CircuitController`]) |
 //! | `controller.inputs`, `controller.outputs` | its connections as text: `v_out = v(out), i_l = i(L1)` and `duty = S1 + S2` |
@@ -54,13 +56,16 @@ use crate::{
     controller_gates, new_controller, set_parameter, set_template_choice, set_template_value,
     template_choice, template_default_project, template_parts, template_value, tunable_controller,
     CircuitAnalysis, CircuitAnalysisMode, CircuitController, ControllerInput, ControllerOutput,
-    ControllerParameter, ControllerTemplate, IoError, JunctionCase, PartKind, Project,
-    ProjectDocument, ProjectParameter, Simulation, SimulationMode, Study, TemplateTopology,
-    ThermalSetup, UnitSystem,
+    ControllerParameter, ControllerTemplate, IoError, JunctionCase, JunctionStart, PartKind,
+    Project, ProjectDocument, ProjectParameter, Simulation, SimulationMode, Study,
+    TemplateTopology, ThermalSetup, UnitSystem,
 };
 
 /// Largest number of edits of one [`apply_edits`] call (count).
 pub const MAX_EDITS: usize = 64;
+
+/// Values of the parameter `junction_over_time`.
+const JUNCTION_STARTS: [&str; 4] = ["none", "ambient", "steady_state", "temperature"];
 
 /// Absolute zero in °C, the lower bound of every temperature.
 const ABSOLUTE_ZERO_C: f64 = -273.15;
@@ -223,6 +228,9 @@ enum Target {
     /// Analysis of an own circuit: mode, or a time by its key.
     CircuitMode,
     CircuitTime(&'static str),
+    /// Start of the temperatures over time, or one of its numbers by key.
+    JunctionStart,
+    JunctionNumber(&'static str),
     Controller(ControllerTarget),
 }
 
@@ -455,6 +463,38 @@ fn analysis_atoms(a: &CircuitAnalysis, out: &mut Vec<Atom>) {
             value,
             Target::CircuitTime(key),
         ));
+    }
+    let j = a.junction_over_time;
+    let start = match j.map(|j| j.start) {
+        None => "none",
+        Some(JunctionStart::Ambient) => "ambient",
+        Some(JunctionStart::SteadyState) => "steady_state",
+        Some(JunctionStart::Temperature { .. }) => "temperature",
+    };
+    out.push(Atom {
+        choices: JUNCTION_STARTS.to_vec(),
+        ..Atom::text(
+            "junction_over_time",
+            Some(start.into()),
+            Target::JunctionStart,
+        )
+    });
+    let t = match j.map(|j| j.start) {
+        Some(JunctionStart::Temperature { t }) => Some(t),
+        _ => None,
+    };
+    for (key, unit, range, value) in [
+        ("t_j_start", "°C", TEMPERATURE, t),
+        (
+            "t_j_update_interval",
+            "s",
+            POSITIVE,
+            j.and_then(|j| j.update_interval),
+        ),
+        ("c_sink", "J/K", NON_NEGATIVE, j.and_then(|j| j.c_sink)),
+    ] {
+        let target = Target::JunctionNumber(key);
+        out.push(Atom::number(key, unit, range, value, target));
     }
 }
 
@@ -1397,6 +1437,18 @@ fn set(
                 }
             }
         }
+        Target::JunctionNumber(k) => {
+            if let Study::Circuit { analysis, .. } = &mut project.study {
+                // The only analysis that calculates them while the circuit runs.
+                analysis.mode = CircuitAnalysisMode::Transient;
+                let j = analysis.junction_over_time.get_or_insert_default();
+                match *k {
+                    "t_j_start" => j.start = JunctionStart::Temperature { t: x },
+                    "c_sink" => j.c_sink = Some(x),
+                    _ => j.update_interval = Some(x),
+                }
+            }
+        }
         Target::Controller(t) => {
             if let Some(c) = circuit_controller(project) {
                 match t {
@@ -1417,6 +1469,7 @@ fn set(
             }
         }
         Target::CircuitMode
+        | Target::JunctionStart
         | Target::Name
         | Target::Choice(_)
         | Target::Role(..)
@@ -1466,6 +1519,31 @@ fn set_text(
             if let Study::Circuit { analysis, .. } = &mut doc.project.study {
                 if let Some((mode, _)) = CIRCUIT_MODES.iter().find(|(_, n)| *n == text) {
                     analysis.mode = *mode;
+                }
+            }
+        }
+        Target::JunctionStart => {
+            if let Study::Circuit { analysis, .. } = &mut doc.project.study {
+                let start =
+                    match text {
+                        "none" => None,
+                        "ambient" => Some(JunctionStart::Ambient),
+                        "steady_state" => Some(JunctionStart::SteadyState),
+                        _ => match analysis.junction_over_time.map(|j| j.start) {
+                            Some(start @ JunctionStart::Temperature { .. }) => Some(start),
+                            _ => return Err(IoError::Invalid(
+                                "a start at one temperature needs its value: set t_j_start in °C"
+                                    .into(),
+                            )),
+                        },
+                    };
+                match start {
+                    None => analysis.junction_over_time = None,
+                    Some(start) => {
+                        analysis.junction_over_time.get_or_insert_default().start = start;
+                        // The only analysis that calculates them while the circuit runs.
+                        analysis.mode = CircuitAnalysisMode::Transient;
+                    }
                 }
             }
         }

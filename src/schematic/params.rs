@@ -5,7 +5,7 @@
 
 use jouleon_core::circuit::{Pwm, Waveform};
 
-use super::{Symbol, SymbolData, SymbolKind};
+use super::{CapacitorBias, Saturation, Symbol, SymbolData, SymbolKind};
 
 const GATE: [&str; 4] = ["f_sw", "duty", "phase", "t_dead"];
 const SINE: [&str; 3] = ["sine_amplitude", "sine_f_m", "sine_angle"];
@@ -38,11 +38,13 @@ fn gate_keys(g: &Pwm) -> Vec<&'static str> {
 /// Keys of the numeric parameters of `symbol` that [`set_symbol_parameter`] can set, in the
 /// editor's order. A diode, MOSFET or IGBT symbol with a library part ([`Symbol::part`]) has
 /// no on-state keys (`r_on`, `v_f0`, `v_ce0`, `body_*`, `diode_*`): the part's model sets
-/// them. A transformer has `l_m` (H) and per winding k `w{k}_turns`, `w{k}_r` (Ω),
+/// them. An inductor with a data-sheet saturation has `i_sat` (A), `drop` (1) and `l_min` (H), one with
+/// a core `gap` (m); a table that replaces the nominal value leaves out `l` or `c`. A transformer has `l_m` (H) and per winding k `w{k}_turns`, `w{k}_r` (Ω),
 /// `w{k}_l_leak` (H), `w{k}_i0` (A) (no core keys). A VCVS has `gain` (V/V), a VCCS `gm`
 /// (S), an operational amplifier with a single-pole model `a_ol` (V/V), `gbw` (Hz) and
 /// `r_out` (Ω), an artificial network `l` (H), `c_supply` and `c_couple` (F), `r_measure`
-/// and `r_bleed` (Ω), a common-mode choke `l_m`, `l_leak` (H) and `r` (Ω). The ideal operational amplifier, ground, net label, probe and piecewise-linear sources have
+/// and `r_bleed` (Ω), a thermal resistance `r_th` (K/W), a heat capacity `c_th` (J/K), a heat source
+/// `p` (W), a fixed temperature `t` (°C), a common-mode choke `l_m`, `l_leak` (H) and `r` (Ω). The ideal operational amplifier, ground, net label, probe and piecewise-linear sources have
 /// none.
 pub fn symbol_parameters(symbol: &Symbol) -> Vec<&'static str> {
     let part = symbol.part.is_some();
@@ -55,8 +57,20 @@ pub fn symbol_parameters(symbol: &Symbol) -> Vec<&'static str> {
     };
     match &symbol.data {
         SymbolData::Resistor { .. } => vec!["r"],
-        SymbolData::Capacitor { .. } => vec!["c", "v0"],
-        SymbolData::Inductor { .. } => vec!["l", "i0"],
+        SymbolData::Capacitor { bias, .. } => match bias {
+            None | Some(CapacitorBias::Derating { .. }) => vec!["c", "v0"],
+            Some(CapacitorBias::Incremental { .. } | CapacitorBias::Charge { .. }) => vec!["v0"],
+        },
+        SymbolData::Inductor { saturation, .. } => match saturation {
+            None => vec!["l", "i0"],
+            Some(Saturation::SoftKnee { .. }) => vec!["l", "i0", "i_sat", "drop", "l_min"],
+            Some(Saturation::Core { .. }) => vec!["i0", "gap"],
+            Some(
+                Saturation::Incremental { .. }
+                | Saturation::Apparent { .. }
+                | Saturation::Flux { .. },
+            ) => vec!["i0"],
+        },
         SymbolData::VoltageSource { waveform } | SymbolData::CurrentSource { waveform } => {
             waveform_keys(waveform)
         }
@@ -105,10 +119,16 @@ pub fn symbol_parameters(symbol: &Symbol) -> Vec<&'static str> {
         SymbolData::OpAmp { model: Some(_) } => vec!["a_ol", "gbw", "r_out"],
         SymbolData::CmChoke(_) => vec!["l_m", "l_leak", "r"],
         SymbolData::Lisn(_) => vec!["l", "c_supply", "c_couple", "r_measure", "r_bleed"],
+        SymbolData::ThermalResistor { .. } => vec!["r_th"],
+        SymbolData::ThermalCapacitor { .. } => vec!["c_th"],
+        SymbolData::HeatSource { .. } => vec!["p"],
+        SymbolData::FixedTemperature { .. } => vec!["t"],
         SymbolData::OpAmp { model: None }
         | SymbolData::Ground
         | SymbolData::NetLabel { .. }
-        | SymbolData::Probe => Vec::new(),
+        | SymbolData::Probe
+        | SymbolData::ThermalAmbient
+        | SymbolData::DeviceHeat { .. } => Vec::new(),
     }
 }
 
@@ -147,14 +167,18 @@ fn waveform_field<'a>(w: &'a mut Waveform, key: &str) -> Option<&'a mut f64> {
 fn field<'a>(data: &'a mut SymbolData, key: &str) -> Option<&'a mut f64> {
     match data {
         SymbolData::Resistor { r } => (key == "r").then_some(r),
-        SymbolData::Capacitor { c, v0 } => match key {
+        SymbolData::Capacitor { c, v0, .. } => match key {
             "c" => Some(c),
             "v0" => Some(v0),
             _ => None,
         },
-        SymbolData::Inductor { l, i0 } => match key {
-            "l" => Some(l),
-            "i0" => Some(i0),
+        SymbolData::Inductor { l, i0, saturation } => match (key, saturation) {
+            ("l", _) => Some(l),
+            ("i0", _) => Some(i0),
+            ("i_sat", Some(Saturation::SoftKnee { i_sat, .. })) => Some(i_sat),
+            ("drop", Some(Saturation::SoftKnee { drop, .. })) => Some(drop),
+            ("l_min", Some(Saturation::SoftKnee { l_min, .. })) => Some(l_min),
+            ("gap", Some(Saturation::Core { path, .. })) => Some(&mut path.l_g),
             _ => None,
         },
         SymbolData::VoltageSource { waveform } | SymbolData::CurrentSource { waveform } => {
@@ -236,10 +260,16 @@ fn field<'a>(data: &'a mut SymbolData, key: &str) -> Option<&'a mut f64> {
             "r_bleed" => Some(&mut an.r_bleed),
             _ => None,
         },
+        SymbolData::ThermalResistor { r_th } => (key == "r_th").then_some(r_th),
+        SymbolData::ThermalCapacitor { c_th } => (key == "c_th").then_some(c_th),
+        SymbolData::HeatSource { p } => (key == "p").then_some(p),
+        SymbolData::FixedTemperature { t } => (key == "t").then_some(t),
         SymbolData::OpAmp { model: None }
         | SymbolData::Ground
         | SymbolData::NetLabel { .. }
-        | SymbolData::Probe => None,
+        | SymbolData::Probe
+        | SymbolData::ThermalAmbient
+        | SymbolData::DeviceHeat { .. } => None,
     }
 }
 
@@ -275,9 +305,14 @@ pub fn symbol_parameter_unit(symbol: &Symbol, key: &str) -> &'static str {
             "Ω"
         }
         "c" | "c_supply" | "c_couple" => "F",
-        "l" | "l_m" | "l_leak" => "H",
+        "l" | "l_m" | "l_leak" | "l_min" => "H",
         "v0" | "v_f0" | "v_ce0" | "body_v_f0" | "diode_v_f0" => "V",
-        "i0" => "A",
+        "i0" | "i_sat" => "A",
+        "gap" => "m",
+        "r_th" => "K/W",
+        "c_th" => "J/K",
+        "p" => "W",
+        "t" => "°C",
         "f_sw" | "sine_f_m" | "gbw" => "Hz",
         "t_dead" => "s",
         "sine_angle" => "rad",
@@ -411,8 +446,34 @@ mod tests {
         });
         let all = [
             SymbolData::Resistor { r: 1.0 },
-            SymbolData::Capacitor { c: 1e-6, v0: 0.0 },
-            SymbolData::Inductor { l: 1e-6, i0: 0.0 },
+            SymbolData::capacitor(1e-6, 0.0),
+            SymbolData::inductor(1e-6, 0.0),
+            SymbolData::Inductor {
+                l: 1e-5,
+                i0: 0.0,
+                saturation: Some(Saturation::SoftKnee {
+                    i_sat: 10.0,
+                    drop: 0.2,
+                    l_min: 1e-6,
+                }),
+            },
+            SymbolData::Inductor {
+                l: 1e-5,
+                i0: 0.0,
+                saturation: Some(Saturation::Core {
+                    path: jouleon_core::passives::MagneticPath {
+                        a_e: 1e-4,
+                        l_e: 0.08,
+                        mu_r: 2000.0,
+                        l_g: 1e-3,
+                        fringing_window: None,
+                    },
+                    turns: 10,
+                    bias: jouleon_core::losses::PermeabilityBias::from_saturation(2000.0, 0.39)
+                        .unwrap(),
+                    i_max: 50.0,
+                }),
+            },
             SymbolData::VoltageSource {
                 waveform: Waveform::Dc { value: 1.0 },
             },
@@ -470,6 +531,10 @@ mod tests {
             }),
             SymbolData::Vcvs { gain: 10.0 },
             SymbolData::Vccs { gm: 1e-3 },
+            SymbolData::ThermalResistor { r_th: 1.0 },
+            SymbolData::ThermalCapacitor { c_th: 1.0 },
+            SymbolData::HeatSource { p: 1.0 },
+            SymbolData::FixedTemperature { t: 40.0 },
             SymbolData::OpAmp {
                 model: Some(jouleon_core::circuit::OpAmpModel {
                     a_ol: 1e5,
@@ -487,6 +552,33 @@ mod tests {
                 assert_eq!(symbol_parameter(&s, key), Some(0.123), "{key}");
             }
         }
+    }
+
+    /// A value without effect is not offered: the table replaces it.
+    #[test]
+    fn a_table_replaces_the_nominal_value() {
+        let l = sym(SymbolData::Inductor {
+            l: 1e-5,
+            i0: 0.0,
+            saturation: Some(Saturation::Apparent {
+                i: vec![1.0, 2.0],
+                l: vec![1e-5, 8e-6],
+            }),
+        });
+        assert_eq!(symbol_parameters(&l), ["i0"]);
+        let c = |bias| {
+            sym(SymbolData::Capacitor {
+                c: 1e-5,
+                v0: 0.0,
+                bias: Some(bias),
+            })
+        };
+        let (v, ratio) = (vec![0.0, 10.0], vec![1.0, 0.5]);
+        let relative = c(CapacitorBias::Derating { v, ratio });
+        assert_eq!(symbol_parameters(&relative), ["c", "v0"]);
+        let (v, q) = (vec![1.0, 2.0], vec![1e-5, 1.5e-5]);
+        let absolute = c(CapacitorBias::Charge { v, q });
+        assert_eq!(symbol_parameters(&absolute), ["v0"]);
     }
 
     #[test]

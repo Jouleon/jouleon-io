@@ -79,6 +79,7 @@ fn stored_schematic_gives_the_template_mode3_losses() {
                 controller: None,
                 emc: None,
                 passives: Vec::new(),
+                junction_over_time: None,
             },
             junction_temperature: Some(T_J),
         },
@@ -153,6 +154,7 @@ fn constant_mission_ends_at_the_mode_1_steady_state() {
     let mut p = template_default_project(TemplateTopology::FullBridge);
     p.load_profile = Some(ProjectLoadProfile {
         channels: vec![ProjectParameter::LoadCurrent],
+        circuit_channels: Vec::new(),
         time: vec![0.0, 1.0],
         values: vec![vec![20.0], vec![20.0]],
         interpolation: ProfileInterpolation::Step,

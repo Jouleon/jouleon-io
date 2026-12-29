@@ -120,7 +120,7 @@ fn the_drawn_half_bridge_matches_ngspice() {
 
 #[test]
 fn a_stored_v16_file_opens_and_is_written_as_the_current_version() {
-    let current = HALF_BRIDGE.replacen("\"format_version\": 16,", "\"format_version\": 19,", 1);
+    let current = HALF_BRIDGE.replacen("\"format_version\": 16,", "\"format_version\": 20,", 1);
     assert_ne!(current, HALF_BRIDGE);
     let d = ProjectDocument::from_json(HALF_BRIDGE).unwrap();
     assert_eq!(d.to_json().unwrap(), current);
@@ -131,7 +131,7 @@ fn a_stored_v16_file_opens_and_is_written_as_the_current_version() {
 #[test]
 fn a_stored_v15_file_opens_and_is_written_as_the_current_version() {
     let old = include_str!("data/v15_buck_inductor.jouleon");
-    let current = old.replacen("\"format_version\": 15,", "\"format_version\": 19,", 1);
+    let current = old.replacen("\"format_version\": 15,", "\"format_version\": 20,", 1);
     assert_ne!(current, old);
     let doc = ProjectDocument::from_json(old).unwrap();
     assert_eq!(doc.to_json().unwrap(), current);

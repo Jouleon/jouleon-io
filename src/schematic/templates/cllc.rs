@@ -134,7 +134,7 @@ pub(super) fn resonant_schematic(study: &Study, title: &str) -> Result<Schematic
         _ => Err(missing(name)),
     };
     let passive = |name: &str| match kind(&c, name)? {
-        ElementKind::Capacitor { c, v0 } => Ok(SymbolData::Capacitor { c: *c, v0: *v0 }),
+        ElementKind::Capacitor { c, v0 } => Ok(SymbolData::capacitor(*c, *v0)),
         ElementKind::Resistor { r } => Ok(SymbolData::Resistor { r: *r }),
         _ => Err(missing(name)),
     };

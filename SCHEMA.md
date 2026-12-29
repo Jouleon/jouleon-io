@@ -1,6 +1,6 @@
 # `.jouleon` project file schema
 
-The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, version 12 the v2.10.0 transformer and lifetime keys, version 13 the multi-parameter sweep, version 14 the controller script of an own circuit, version 15 the inductor of every topology with a filter inductor and the ESR of the output capacitor, version 16 the EMC analysis, version 17 the common-mode choke, the losses of passive parts and the EMC filter, version 18 the estimate of the radiated emission, and version 19 its currents from the schematic, below), every field with units and the compatibility promise:
+The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, version 12 the v2.10.0 transformer and lifetime keys, version 13 the multi-parameter sweep, version 14 the controller script of an own circuit, version 15 the inductor of every topology with a filter inductor and the ESR of the output capacitor, version 16 the EMC analysis, version 17 the common-mode choke, the losses of passive parts and the EMC filter, version 18 the estimate of the radiated emission, version 19 its currents from the schematic, and version 20 non-linear inductors and capacitors, the drawn thermal network and temperatures over time, below), every field with units and the compatibility promise:
 [`docs/project-format.md`](https://github.com/jouleon/jouleon/blob/main/docs/project-format.md). This file is the development
 history of each version.
 
@@ -23,7 +23,66 @@ Rules for every version:
   `jouleon-library`; since version 7 a project may embed further component records (with
   their provenance) in `components`.
 
-## Version 19 (current)
+## Version 20 (current)
+
+Version 20 is version 19 plus non-linear inductors and capacitors, a thermal network in the schematic,
+junction temperatures over time and the load profile of an own circuit.
+Everything in it is optional. A file of version 1 to 19 that has one of these inputs is `IoError::Invalid`
+("… added in version 20; set format_version to 20 to keep it"). Migration of a version-19 file: nothing but
+the version.
+
+**Inductor that saturates, capacitor that depends on the voltage** (jouleon/jouleon#423, #424): `saturation` in
+the `params` of an inductor symbol, `bias` in those of a capacitor. The drawn `l` or `c` stays the nominal
+value; the simulation follows the characteristic.
+
+```jsonc
+{ "kind": "inductor", "params": { "l": 1e-5, "i0": 0, "saturation": <one of> } }
+{ "type": "soft_knee", "i_sat": 20, "drop": 0.2, "l_min": 2e-6 }   // data sheet: A, 1, H
+{ "type": "incremental", "i": [0, 10, 20], "l": [1e-5, 9e-6, 7e-6] } // dψ/di in H over A
+{ "type": "apparent", "i": [5, 10, 20], "l": [1e-5, 9.8e-6, 9e-6] }  // ψ/i in H, e.g. of the 2D field
+{ "type": "flux", "i": [0, 10, 20], "psi": [0, 1e-4, 1.8e-4] }       // Wb over A
+{ "type": "core", "turns": 20, "i_max": 50,                          // core, turns and gap
+  "path": { "a_e": 1e-4, "l_e": 0.06, "mu_r": 2000, "l_g": 5e-4, "fringing_window": null }, // m², m, 1, m, m
+  "bias": { … } }                                                    // permeability over the field strength
+
+{ "kind": "capacitor", "params": { "c": 2.2e-5, "v0": 0, "bias": <one of> } }
+{ "type": "derating", "v": [0, 6, 12, 25], "ratio": [1, 0.8, 0.5, 0.2] } // C(V)/c over V
+{ "type": "incremental", "v": [0, 400], "c": [2e-9, 1e-10] }             // dq/dv in F
+{ "type": "charge", "v": [0, 10], "q": [0, 1e-4] }                       // C over V
+```
+
+**Thermal network in the schematic** (jouleon/jouleon#422): six symbol kinds on nets of their own. A
+semiconductor without `device_heat` keeps its entry in `thermal`.
+
+```jsonc
+{ "kind": "thermal_resistor",  "params": { "r_th": 0.5 } }     // K/W
+{ "kind": "thermal_capacitor", "params": { "c_th": 200 } }     // J/K
+{ "kind": "heat_source",       "params": { "p": 5 } }          // W
+{ "kind": "fixed_temperature", "params": { "t": 60 } }         // °C
+{ "kind": "thermal_ambient" }                                  // thermal.t_ambient
+{ "kind": "device_heat", "params": { "device": "Q1", "at": "case" } }  // or "junction"
+```
+
+**Junction temperatures over time** (jouleon/jouleon#421): `study.analysis.junction_over_time` of a transient.
+
+```jsonc
+"junction_over_time": {
+  "start": { "type": "ambient" },          // default; or "steady_state"; or "temperature" with "t" in °C
+  "update_interval": 1e-4,                 // s; absent: one period of the highest switching frequency
+  "c_sink": 200 }                          // J/K, shared heat sink of the thermal setup; absent: 0
+```
+
+**Load profile of an own circuit** (jouleon/jouleon#421): `load_profile.circuit_channels`, the parameters of
+symbols in the columns after `channels`. Of the project parameters only `ambient_temperature` is allowed.
+
+```jsonc
+"load_profile": {
+  "channels": ["ambient_temperature"],
+  "circuit_channels": [ { "symbol": "Iload", "parameter": "value" } ],
+  "time": [0, 10, 20], "values": [[25, 50], [25, 10], [25, 10]] }   // s; °C, A
+```
+
+## Version 19
 
 Version 19 is version 18 plus `circuit` at a source of the estimate of the radiated emission, optional: the
 calculation takes the current from the schematic instead of `current`. Both together are an error. A file

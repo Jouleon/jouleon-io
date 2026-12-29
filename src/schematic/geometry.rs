@@ -52,11 +52,23 @@ pub enum SymbolKind {
     NetLabel,
     /// Voltage probe: names the net under its pin in the results; not a circuit element.
     Probe,
+    /// Thermal resistance between two thermal nets.
+    ThermalResistor,
+    /// Heat capacity of a thermal net.
+    ThermalCapacitor,
+    /// Constant heat flow into a thermal net.
+    HeatSource,
+    /// Given temperature of a thermal net.
+    FixedTemperature,
+    /// Ambient temperature of the thermal setup.
+    ThermalAmbient,
+    /// Place of a semiconductor of the circuit in the thermal network.
+    DeviceHeat,
 }
 
 impl SymbolKind {
     /// Every symbol kind, in the order of this enum.
-    pub const ALL: [SymbolKind; 18] = [
+    pub const ALL: [SymbolKind; 24] = [
         SymbolKind::Resistor,
         SymbolKind::Capacitor,
         SymbolKind::Inductor,
@@ -75,13 +87,33 @@ impl SymbolKind {
         SymbolKind::Ground,
         SymbolKind::NetLabel,
         SymbolKind::Probe,
+        SymbolKind::ThermalResistor,
+        SymbolKind::ThermalCapacitor,
+        SymbolKind::HeatSource,
+        SymbolKind::FixedTemperature,
+        SymbolKind::ThermalAmbient,
+        SymbolKind::DeviceHeat,
     ];
 
-    /// True for kinds that become circuit elements (all but ground, net label and probe).
+    /// True for kinds that become circuit elements (all but ground, net label, probe and the
+    /// thermal kinds).
     pub fn is_element(self) -> bool {
         !matches!(
             self,
             SymbolKind::Ground | SymbolKind::NetLabel | SymbolKind::Probe
+        ) && !self.is_thermal()
+    }
+
+    /// True for the kinds of the thermal network: their pins lie on thermal nets.
+    pub fn is_thermal(self) -> bool {
+        matches!(
+            self,
+            SymbolKind::ThermalResistor
+                | SymbolKind::ThermalCapacitor
+                | SymbolKind::HeatSource
+                | SymbolKind::FixedTemperature
+                | SymbolKind::ThermalAmbient
+                | SymbolKind::DeviceHeat
         )
     }
 
@@ -187,6 +219,11 @@ const CM_CHOKE: [PinDef; 4] = [
 const GROUND: [PinDef; 1] = [pin("gnd", 0, 0)];
 const NET_LABEL: [PinDef; 1] = [pin("net", 0, 0)];
 const PROBE: [PinDef; 1] = [pin("p", 0, 0)];
+/// Heat capacity, heat source and fixed temperature: the symbol hangs below its pin.
+const THERMAL_BELOW: [PinDef; 1] = [pin("t", 0, -2)];
+const THERMAL_AMBIENT: [PinDef; 1] = [pin("t", 0, 0)];
+/// The semiconductor sits on its net.
+const DEVICE_HEAT: [PinDef; 1] = [pin("t", 0, 2)];
 
 /// The pin table: pins of `kind` at rotation 0 without mirror, in element terminal order.
 ///
@@ -221,6 +258,10 @@ const PROBE: [PinDef; 1] = [pin("p", 0, 0)];
 /// Ground (`gnd`), net label (`net`) and probe (`p`) have one pin at (0, 0). The gate of a
 /// switch, MOSFET or IGBT is a PWM parameter, not a pin.
 ///
+/// The thermal resistance has the pins `a` and `b` of a resistor. The other thermal kinds have the pin
+/// `t`: at (0, −2) for a heat capacity, heat source and fixed temperature, at (0, 0) for ambient, at
+/// (0, 2) for the place of a semiconductor.
+///
 /// A transformer has two pins per winding, in winding order, the dotted end `a_k` first
 /// (terminal `a` of the winding element). This table is the two-winding symbol; the
 /// three- and four-winding symbols have [`transformer_pin_offsets`]`(3)` and `(4)`:
@@ -236,7 +277,8 @@ pub fn pin_offsets(kind: SymbolKind) -> &'static [PinDef] {
         | SymbolKind::Capacitor
         | SymbolKind::Inductor
         | SymbolKind::CurrentSource
-        | SymbolKind::Switch => &TWO_PIN_AB,
+        | SymbolKind::Switch
+        | SymbolKind::ThermalResistor => &TWO_PIN_AB,
         SymbolKind::VoltageSource => &SOURCE_V,
         SymbolKind::Diode => &DIODE,
         SymbolKind::Mosfet => &MOSFET,
@@ -250,6 +292,11 @@ pub fn pin_offsets(kind: SymbolKind) -> &'static [PinDef] {
         SymbolKind::Ground => &GROUND,
         SymbolKind::NetLabel => &NET_LABEL,
         SymbolKind::Probe => &PROBE,
+        SymbolKind::ThermalCapacitor | SymbolKind::HeatSource | SymbolKind::FixedTemperature => {
+            &THERMAL_BELOW
+        }
+        SymbolKind::ThermalAmbient => &THERMAL_AMBIENT,
+        SymbolKind::DeviceHeat => &DEVICE_HEAT,
     }
 }
 
