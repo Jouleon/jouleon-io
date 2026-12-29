@@ -7,16 +7,25 @@
 //! and the runs of a batch are independent, so they go through [`crate::parallel::map_points`]
 //! on [`crate::parallel::threads`] threads. Only kernel results are reported; the surrogate's
 //! estimates appear next to them.
+//!
+//! For converters whose simulation takes far longer than the closed form ([`cheap_document`]) the surrogate
+//! learns the deviation of the simulation from the analytic mode and needs fewer runs.
 
 use std::cell::{Cell, RefCell};
 
 use jouleon_core::circuit::Control;
 use jouleon_core::optimize::{ConstraintMode, Evaluation};
-use jouleon_surrogate::{surrogate_minimize, SurrogateOptions, SurrogateProgress, SurrogateResult};
+use jouleon_surrogate::{
+    surrogate_minimize, surrogate_minimize_with_cheap_model, SurrogateOptions, SurrogateProgress,
+    SurrogateResult,
+};
 
 use crate::optimizer::{check_parameters, to_core_error};
 use crate::OptimizerSettings;
-use crate::{evaluate_point, parallel, set_parameter, IoError, Project, ProjectDocument};
+use crate::{
+    evaluate_point, parallel, set_parameter, IoError, Project, ProjectDocument, SimulationMode,
+    Study,
+};
 
 /// Result of [`surrogate_optimize`].
 #[derive(Debug, Clone, PartialEq)]
@@ -26,6 +35,22 @@ pub struct ProjectSurrogateRun {
     pub result: SurrogateResult,
     /// The project with the best kernel parameter values applied.
     pub project: Project,
+}
+
+/// The project in the analytic mode, as the cheap model of its own simulation: for a simulated full bridge or
+/// push-pull, where one simulation takes as long as a hundred analytic runs. `None` for the others: the
+/// simulation of a buck, boost, half bridge, flyback or DAB takes about 1 ms, and the exact analytic mode of the
+/// resonant converters is not much faster than their simulation, so the search would take longer.
+fn cheap_document(doc: &ProjectDocument) -> Option<ProjectDocument> {
+    let slow = matches!(
+        doc.project.study,
+        Study::FullBridge { .. } | Study::PushPull { .. }
+    );
+    (slow && doc.project.simulation.mode != SimulationMode::Analytic).then(|| {
+        let mut cheap = doc.clone();
+        cheap.project.simulation.mode = SimulationMode::Analytic;
+        cheap
+    })
 }
 
 /// Minimises `settings.objective` of the project over `settings.parameters` (1 to
@@ -93,12 +118,30 @@ pub fn surrogate_optimize(
         last.set(Some(p));
         (observer.borrow_mut())(p)
     };
-    let result = surrogate_minimize(
-        &settings.core_parameters(),
-        &options,
-        &mut oracle,
-        &mut loop_observer,
-    )
+    let parameters = settings.core_parameters();
+    let result = match cheap_document(doc) {
+        None => surrogate_minimize(&parameters, &options, &mut oracle, &mut loop_observer),
+        Some(cheap) => {
+            let mut cheap_oracle = |xs: &[Vec<f64>]| {
+                parallel::map_points(
+                    xs,
+                    threads,
+                    |x, _| evaluate_point(&cheap, settings, x).map_err(to_core_error),
+                    &|_| false,
+                    &mut |_| Control::Continue,
+                    &mut |_, _, _: &jouleon_core::Result<Evaluation>| Control::Continue,
+                )
+                .unwrap_or_default()
+            };
+            surrogate_minimize_with_cheap_model(
+                &parameters,
+                &options,
+                &mut oracle,
+                &mut cheap_oracle,
+                &mut loop_observer,
+            )
+        }
+    }
     .map_err(IoError::Calculation)?;
     let mut project = doc.project.clone();
     for (p, &v) in settings.parameters.iter().zip(&result.x) {

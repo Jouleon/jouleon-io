@@ -122,7 +122,17 @@ fn record_has_the_values_of_the_operating_point() {
     assert_eq!(s.t_j_max, Some(175.0));
     let e = &s.electrical;
     assert_eq!((e.i_ref, e.v_ref), (50.0, 800.0));
-    close(e.e_on_ref, 0.2e-3 * 1.5 * 1.1);
+    // Straight lines through 25 °C and the operating point: E_on·(1 + 0.001·(T − 25 °C)); E_off
+    // 0.08 mJ at 25 °C.
+    close(e.e_on_ref, 0.2e-3 * 1.5);
+    close(e.e_on_tc, 0.001);
+    close(e.e_off_ref, 0.08e-3);
+    let v = m
+        .values(&at(50.0, 800.0, 125.0, &[("Rgon", 10.0)]))
+        .unwrap();
+    let (e_on, e_off) = e.switching_energies(125.0).unwrap();
+    close(e_on, 0.2e-3 * 1.5 * 1.1);
+    close(e_off, v.e_off.unwrap());
     close(e.r_ds_on_25, 0.044);
     close(e.r_ds_on_tc, 0.004);
     let r: f64 = s.z_th_jc.elements.iter().map(|e| e.r).sum();

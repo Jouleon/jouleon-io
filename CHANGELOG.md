@@ -4,6 +4,33 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [13.0.0] - 2026-12-29
+
+### Added
+
+- `jouleon-surrogate`: `surrogate_minimize_with_cheap_model` learns the ratio or the difference of the kernel to a cheap
+  model, per output and only where a leave-one-out test shows that it helps, and needs fewer kernel runs.
+  `SurrogateResult::cheap_model_used` tells whether it did (new field, breaking for code that builds the struct).
+  `surrogate_optimize` uses it for a simulated full bridge and push-pull with the analytic mode as the cheap model: 22 and 27
+  instead of 70 to 120 simulations with two and three parameters, for the same optimum.
+
+### Changed
+
+- The analytic mode of the CLLC and the bidirectional CLL uses the exact steady state of the switched circuit with the
+  on-resistances instead of the first-harmonic approximation, also for the efficiency, sweeps and load profiles. Away
+  from the resonance the losses were off by up to a factor of three.
+- The turn-on energy of the push-pull depends on the leakage inductance in every mode, and the switching and shooting
+  modes count it (they had no turn-on energy and no recovery). The analytic mode counts the loss of the drain clamps.
+- **Breaking:** project format 22: `operating_point` of `Study::PushPull` is a `PushPullPoint`, the core's operating
+  point (`converter`, also by `Deref`) and the optional leakage `l_lk`.
+- The switching energies of a MOSFET depend on the junction temperature (`e_on_tc`, `e_off_tc`, project format 22). The
+  record of a PLECS model has them as straight lines through 25 °C and the hot temperature; its reference energies
+  are now those at 25 °C.
+- The flyback counts the turn-on energy and the recovery of the rectifier in continuous conduction with a leakage in
+  every mode, and with `c_oss` the capacitive turn-on loss. The simulated modes of the full bridge count the recovery
+  of the rectifier diodes.
+- Pin jouleon-core 4.0.0 and jouleon-library 4.0.0.
+
 ## [12.0.0] - 2026-12-29
 
 ### Added

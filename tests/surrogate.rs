@@ -20,7 +20,7 @@ use jouleon_core::circuit::Control;
 use jouleon_core::Error;
 use jouleon_io::{
     optimize, surrogate_optimize, IoError, OptimizerParameter, OptimizerSettings, ProjectDocument,
-    ProjectParameter, Study,
+    ProjectParameter, Simulation, SimulationMode, Study,
 };
 use jouleon_surrogate::{ModelKind, SurrogateOptions, SurrogatePhase};
 
@@ -165,4 +165,46 @@ fn invalid_settings_are_rejected() {
         }),
         Err(IoError::Invalid(_))
     ));
+}
+
+/// Simulated push-pull with two parameters: the surrogate learns the deviation from the analytic mode and
+/// finds the optimum of the kernel minimiser with at most 40 runs (without it at least 55: 40 of the start sample
+/// and 15 of a round).
+#[test]
+fn a_simulated_push_pull_learns_the_deviation_from_the_closed_form() {
+    let mut d = ProjectDocument::from_json(include_str!(
+        "shared/examples/projects/push-pull-converter.jouleon"
+    ))
+    .unwrap();
+    d.project.simulation = Simulation {
+        mode: SimulationMode::Shooting,
+        ..Simulation::default()
+    };
+    let s = settings(vec![
+        param(ProjectParameter::SwitchingFrequency, 60e3, 160e3),
+        param(ProjectParameter::LoadCurrent, 5.0, 10.0),
+    ]);
+    let s = OptimizerSettings {
+        constraints: Default::default(),
+        ..s
+    };
+    let f_ref = optimize(&d, &s).unwrap().result.evaluation.objectives[0];
+    let options = SurrogateOptions::default();
+    let r = surrogate_optimize(&d, &s, &options, &mut |_| Control::Continue)
+        .unwrap()
+        .result;
+    assert!(r.cheap_model_used);
+    assert!(r.kernel_runs <= 40, "{} runs", r.kernel_runs);
+    let f = r.evaluation.objectives[0];
+    assert!(f <= 1.01 * f_ref, "{f} vs {f_ref}");
+    // A buck simulates in less time than the search on its closed form would take.
+    let mut buck = doc();
+    buck.project.simulation = Simulation {
+        mode: SimulationMode::Shooting,
+        c_out: Some(100e-6),
+        ..Simulation::default()
+    };
+    let s = doc().project.optimizer.unwrap();
+    let r = surrogate_optimize(&buck, &s, &options, &mut |_| Control::Continue).unwrap();
+    assert!(!r.result.cheap_model_used);
 }

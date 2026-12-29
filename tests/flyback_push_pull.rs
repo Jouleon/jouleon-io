@@ -68,15 +68,21 @@ fn push_pull_default_project_mode1_matches_the_core() {
     else {
         panic!("not a push-pull study")
     };
-    let op: PushPullOperatingPoint = *op;
+    // No leakage given: the one of the circuit template.
+    assert_eq!(op.l_lk, None);
+    let op: PushPullOperatingPoint = op.converter;
+    let l_lk = op.assumed_leakage().unwrap();
     let m = jouleon_library::find("example-si-100v").unwrap().electrical;
     let sr = DiodeParams::synchronous_rectifier(&m);
     let t: Vec<f64> = r.devices.iter().map(|d| d.t_j).collect();
     let l = op
-        .losses([&m, &m], [&sr, &sr], [t[0], t[1], t[2], t[3]])
+        .losses_with_leakage([&m, &m], [&sr, &sr], [t[0], t[1], t[2], t[3]], l_lk)
         .unwrap();
-    assert_eq!(r.total_loss, l.total());
-    assert_eq!(r.clamp_loss, None);
+    // Drain clamps at 3·V_in: f·0.75·16.875 nH·(7.3333 A)²·72/48 = 0.102094 W; no clamp loss in the core's
+    // semiconductor total.
+    let clamp = r.clamp_loss.unwrap();
+    assert!((clamp - 0.102_093_75).abs() < 1e-9, "{clamp}");
+    assert_eq!(r.total_loss, l.total() + clamp);
     assert_eq!(r.devices[0].switching, l.switches[0].switching);
     assert_eq!(r.devices[3].conduction, l.rectifiers[1].conduction);
     // Symmetric converter with equal parts and paths: equal temperatures per pair.
@@ -203,8 +209,7 @@ fn flyback_schematic_builds_the_template_circuit() {
 
 /// The push-pull default project in mode 3 (V23-CORE-07): the io result is the core
 /// simulation of the template plus the clamp loss (power into V_cl); conduction as in mode 1
-/// (the core test `push_pull_mode1_matches_mode3` bounds the differences: no recovery and a
-/// zero-current turn-on in mode 3, the leakage energy in the clamp).
+/// (the core test `both_modes_agree_over_the_leakage` bounds the differences).
 #[test]
 fn push_pull_shooting_is_the_core_simulation_plus_the_clamp() {
     let p = template_default_project(TemplateTopology::PushPull);
@@ -230,17 +235,18 @@ fn push_pull_shooting_is_the_core_simulation_plus_the_clamp() {
         assert_eq!(d.conduction, c.losses.conduction);
     }
     // Against mode 1 per device: conduction within 3 % (magnetizing current, commutation
-    // intervals and slightly different junction temperatures); switching loss positive but
-    // below mode 1's, because the leakage makes the turn-on zero-current in mode 3 (only
-    // E_off remains; the core test checks it against E_off at the turn-off current).
+    // intervals and slightly different junction temperatures), switching within 2 % (the
+    // same turn-on energy through the leakage since format 22; the magnetizing current).
     let a = evaluate(&p).unwrap();
     for (m3, m1) in r.devices.iter().zip(&a.devices) {
         assert!(
             (m3.conduction - m1.conduction).abs() <= 0.03 * m1.conduction,
             "{m3:?} vs {m1:?}"
         );
-        assert!(m3.switching <= m1.switching, "{m3:?} vs {m1:?}");
-        assert_eq!(m3.switching > 0.0, m1.switching > 0.0, "{m3:?} vs {m1:?}");
+        assert!(
+            (m3.switching - m1.switching).abs() <= 0.02 * m1.switching,
+            "{m3:?} vs {m1:?}"
+        );
     }
 }
 

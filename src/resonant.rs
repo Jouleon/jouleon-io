@@ -1,7 +1,7 @@
 //! Evaluation glue of the resonant converter studies ([`Study::Cllc`],
 //! [`Study::BidirectionalCll`]): resolve the eight MOSFET placements and the thermal setup and
 //! call `jouleon_core::topology::{CllcOperatingPoint, BidirectionalCllOperatingPoint}`
-//! (analytic mode, first-harmonic approximation) or the core's `CllcTemplate` /
+//! (analytic mode, exact steady state of the ideal switched circuit with the on-resistances) or the core's `CllcTemplate` /
 //! `BidirectionalCllTemplate` (switching / shooting modes). This module only maps data; every
 //! formula is in `jouleon-core`.
 
@@ -12,8 +12,8 @@ use jouleon_core::coupling::FixedPointOptions;
 use jouleon_core::losses::MosfetParams;
 use jouleon_core::thermal::{HeatsinkDevice, SharedHeatsink, ThermalPath};
 use jouleon_core::topology::{
-    BidirectionalCllOperatingPoint, CllcOperatingPoint, ResonantSharedHeatsinkResult,
-    ResonantThermalResult,
+    BidirectionalCllOperatingPoint, CllcOperatingPoint, ResonantExactLosses,
+    ResonantExactSharedHeatsinkResult, ResonantExactThermalResult, ResonantSteadyState,
 };
 use jouleon_library::{Library, Switch};
 
@@ -57,12 +57,18 @@ pub(crate) fn resonant_study(study: &Study) -> Option<(ResonantOp<'_>, Vec<Strin
 }
 
 impl ResonantOp<'_> {
-    /// Transferred power in W (FHA), signed: > 0 forward, < 0 reverse.
-    pub(crate) fn p_out(self) -> jouleon_core::Result<f64> {
+    /// Exact steady state with the path resistances of the bridges in Ω (primary, secondary).
+    fn steady_state(self, r_1: f64, r_2: f64) -> jouleon_core::Result<ResonantSteadyState> {
         match self {
-            ResonantOp::Cllc(o) => o.p_out(),
-            ResonantOp::BidirectionalCll(o) => o.p_out(),
+            ResonantOp::Cllc(o) => o.steady_state(r_1, r_2),
+            ResonantOp::BidirectionalCll(o) => o.steady_state(r_1, r_2),
         }
+    }
+
+    /// Power into V_2 in W with ideal switches, signed: > 0 forward, < 0 reverse. The
+    /// on-resistances lower it, near the resonance by several per cent ([`output_power`]).
+    pub(crate) fn p_out(self) -> jouleon_core::Result<f64> {
+        Ok(self.steady_state(0.0, 0.0)?.p_out)
     }
 
     /// Switching frequency in Hz.
@@ -78,10 +84,10 @@ impl ResonantOp<'_> {
         self,
         switches: &[MosfetParams],
         t_j: &[f64],
-    ) -> jouleon_core::Result<jouleon_core::topology::ResonantLosses> {
+    ) -> jouleon_core::Result<ResonantExactLosses> {
         match self {
-            ResonantOp::Cllc(o) => o.losses(switches, t_j),
-            ResonantOp::BidirectionalCll(o) => o.losses(switches, t_j),
+            ResonantOp::Cllc(o) => o.exact_losses(switches, t_j),
+            ResonantOp::BidirectionalCll(o) => o.exact_losses(switches, t_j),
         }
     }
 
@@ -91,10 +97,12 @@ impl ResonantOp<'_> {
         r_th_ja: &[f64],
         t_a: f64,
         options: &FixedPointOptions,
-    ) -> jouleon_core::Result<ResonantThermalResult> {
+    ) -> jouleon_core::Result<ResonantExactThermalResult> {
         match self {
-            ResonantOp::Cllc(o) => o.losses_coupled(switches, r_th_ja, t_a, options),
-            ResonantOp::BidirectionalCll(o) => o.losses_coupled(switches, r_th_ja, t_a, options),
+            ResonantOp::Cllc(o) => o.exact_losses_coupled(switches, r_th_ja, t_a, options),
+            ResonantOp::BidirectionalCll(o) => {
+                o.exact_losses_coupled(switches, r_th_ja, t_a, options)
+            }
         }
     }
 
@@ -104,11 +112,13 @@ impl ResonantOp<'_> {
         sink: &SharedHeatsink,
         t_a: f64,
         options: &FixedPointOptions,
-    ) -> jouleon_core::Result<ResonantSharedHeatsinkResult> {
+    ) -> jouleon_core::Result<ResonantExactSharedHeatsinkResult> {
         match self {
-            ResonantOp::Cllc(o) => o.losses_coupled_shared_heatsink(switches, sink, t_a, options),
+            ResonantOp::Cllc(o) => {
+                o.exact_losses_coupled_shared_heatsink(switches, sink, t_a, options)
+            }
             ResonantOp::BidirectionalCll(o) => {
-                o.losses_coupled_shared_heatsink(switches, sink, t_a, options)
+                o.exact_losses_coupled_shared_heatsink(switches, sink, t_a, options)
             }
         }
     }
@@ -226,9 +236,17 @@ pub(crate) fn resonant_thermal(
     }
 }
 
-/// Analytic mode (mode 1, first-harmonic approximation) of a resonant study. The FHA power is
-/// the power the receiving source absorbs in either direction (lossless tank), so the
-/// efficiency is |P|/(|P| + P_loss).
+/// Power into V_2 in W of a resonant study at the junction temperatures `t_j` (°C, position order), signed:
+/// > 0 forward, < 0 reverse; `None` where there is none.
+pub(crate) fn output_power(project: &Project, components: &Library, t_j: &[f64]) -> Option<f64> {
+    let (op, ids) = resonant_study(&project.study)?;
+    let switches = resonant_switches(project, components, &ids).ok()?;
+    let params: Vec<MosfetParams> = switches.into_iter().map(|s| s.electrical).collect();
+    Some(op.losses(&params, t_j).ok()?.state.p_out)
+}
+
+/// Analytic mode (mode 1, exact steady state of the switched circuit) of a resonant study. The
+/// efficiency is P/(P + P_loss) with the power P that the receiving source absorbs.
 pub(crate) fn analytic(
     project: &Project,
     components: &Library,
@@ -263,7 +281,7 @@ pub(crate) fn analytic(
     Ok(ProjectResult {
         devices,
         total_loss: total,
-        efficiency: eta(op.p_out().map(f64::abs), total)?,
+        efficiency: eta(Ok(losses.state.p_received), total)?,
         t_sink,
         mode: SimulationMode::Analytic,
         periodic: None,
@@ -275,7 +293,7 @@ pub(crate) fn analytic(
 }
 
 /// The resonant study as the core's periodic template: (template, R_th,ja per device in K/W,
-/// |P| of the FHA in W; the switching / shooting result takes its efficiency from the
+/// |P| with ideal switches in W; the switching / shooting result takes its efficiency from the
 /// simulated power instead).
 pub(crate) fn template(
     project: &Project,

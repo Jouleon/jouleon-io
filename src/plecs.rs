@@ -745,8 +745,9 @@ impl PlecsModel {
     /// The record scales the switching energies linearly with current and voltage from `c`
     /// ([`MosfetParams::switching_loss`]) and R_DS(on) linearly with the temperature from its
     /// value at 25 °C through the one at `c.t_j`; if that is 25 °C, through the one at the
-    /// highest temperature of the file or, without data there, the next of 150, 125 and 100 °C. It
-    /// is therefore exact at `c`: choose the operating point of the converter.
+    /// highest temperature of the file or, without data there, the next of 150, 125 and 100 °C. The
+    /// energies are straight lines through the same two temperatures; without data at one of them they
+    /// are constant. The record is therefore exact at `c`: choose the operating point of the converter.
     /// The source of the record names the file and the conditions.
     ///
     /// Errors ([`Error::InvalidParameter`]): as [`PlecsModel::values`], a device that is not a
@@ -794,6 +795,32 @@ impl PlecsModel {
         } else {
             format!("R_DS(on) slope from 25 °C and {t_hot} °C")
         };
+        // Energy at 25 °C and temperature coefficient of the straight line through 25 °C and `t_hot`.
+        let line = |law: &Option<Law>, e: f64| -> (f64, f64) {
+            let at = |t: f64| {
+                let law = law.as_ref()?;
+                self.value(law, &variables, c.i, Some(c.v), t).ok()
+            };
+            match (at(T_REF), at(t_hot)) {
+                (Some(cold), Some(hot)) if cold > 0.0 && hot >= 0.0 => {
+                    (cold, (hot / cold - 1.0) / (t_hot - T_REF))
+                }
+                _ => (e, 0.0),
+            }
+        };
+        let e_on = line(
+            &self.turn_on,
+            v.e_on.ok_or_else(|| missing("turn-on loss"))?,
+        );
+        let e_off = line(
+            &self.turn_off,
+            v.e_off.ok_or_else(|| missing("turn-off loss"))?,
+        );
+        let slope = if e_on.1 == 0.0 && e_off.1 == 0.0 {
+            slope
+        } else {
+            format!("{slope}, E_on and E_off slope from 25 °C and {t_hot} °C")
+        };
         let conditions: Vec<String> = variables
             .iter()
             .map(|(name, x)| format!("{name} = {x}"))
@@ -822,10 +849,12 @@ impl PlecsModel {
             electrical: MosfetParams {
                 r_ds_on_25: r_25,
                 r_ds_on_tc: (r_hot / r_25 - 1.0) / (t_hot - T_REF),
-                e_on_ref: v.e_on.ok_or_else(|| missing("turn-on loss"))?,
-                e_off_ref: v.e_off.ok_or_else(|| missing("turn-off loss"))?,
+                e_on_ref: e_on.0,
+                e_off_ref: e_off.0,
                 i_ref: c.i,
                 v_ref: c.v,
+                e_on_tc: e_on.1,
+                e_off_tc: e_off.1,
             },
             z_th_jc: self
                 .z_th_jc

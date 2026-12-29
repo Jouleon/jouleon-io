@@ -46,7 +46,7 @@ fn close(a: f64, b: f64, rel: f64) {
 
 #[test]
 fn a_stored_v14_file_opens_and_is_written_as_version_16() {
-    let current = V14_BOOST.replacen("\"format_version\": 14,", "\"format_version\": 21,", 1);
+    let current = V14_BOOST.replacen("\"format_version\": 14,", "\"format_version\": 22,", 1);
     assert_ne!(current, V14_BOOST);
     let doc = ProjectDocument::from_json(V14_BOOST).unwrap();
     assert_eq!(doc.to_json().unwrap(), current);

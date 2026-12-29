@@ -1058,11 +1058,7 @@ fn step_losses(project: &Project, devices: &Devices, t_j: &[f64]) -> Result<Vec<
             Devices::PushPull(s, r),
         ) => {
             let l = operating_point
-                .losses(
-                    [&s[0], &s[1]],
-                    [&r[0], &r[1]],
-                    [t_j[0], t_j[1], t_j[2], t_j[3]],
-                )
+                .losses(s, r, [t_j[0], t_j[1], t_j[2], t_j[3]])
                 .map_err(calc)?;
             Ok(l.switches
                 .iter()

@@ -9,7 +9,8 @@ use std::time::Instant;
 use jouleon_core::optimize::{ConstraintMode, Control, Evaluation, Parameter};
 use jouleon_core::Result;
 use jouleon_surrogate::{
-    surrogate_minimize, CheckRole, ModelKind, SurrogateOptions, SurrogateResult,
+    surrogate_minimize, surrogate_minimize_with_cheap_model, CheckRole, ModelKind,
+    SurrogateOptions, SurrogateResult,
 };
 
 fn run(
@@ -153,4 +154,69 @@ fn constrained_optimum_on_the_boundary_penalty() {
     for kind in KINDS {
         constrained(kind, ConstraintMode::Penalty { weight: 1e4 });
     }
+}
+
+/// Branin function (minimum 0.397887, see above) plus 2, so that ratios exist.
+fn shifted_branin(x: &[f64]) -> f64 {
+    let (a, b) = (x[0], x[1]);
+    let q = b - 5.1 / (4.0 * PI * PI) * a * a + 5.0 / PI * a - 6.0;
+    q * q + 10.0 * (1.0 - 1.0 / (8.0 * PI)) * a.cos() + 12.0
+}
+
+fn with_cheap(cheap: &dyn Fn(&[f64]) -> jouleon_core::Result<f64>) -> SurrogateResult {
+    let params = [
+        Parameter::continuous("a", -5.0, 10.0),
+        Parameter::continuous("b", 0.0, 15.0),
+    ];
+    let ev = |f: f64| Evaluation {
+        objectives: vec![f],
+        constraints: vec![],
+    };
+    surrogate_minimize_with_cheap_model(
+        &params,
+        &SurrogateOptions::default(),
+        &mut |xs| xs.iter().map(|x| Ok(ev(shifted_branin(x)))).collect(),
+        &mut |xs| xs.iter().map(|x| cheap(x).map(ev)).collect(),
+        &mut |_| Control::Continue,
+    )
+    .unwrap()
+}
+
+/// A cheap model that is 30 to 50 % off, with a smooth ratio: the minimum with at most a third of the 70
+/// or more kernel runs that the plain call needs at least (40 of the start sample and 15 per round).
+#[test]
+fn a_cheap_model_saves_kernel_runs() {
+    let r = with_cheap(&|x| Ok(shifted_branin(x) / (1.4 + 0.01 * x[0] - 0.005 * x[1])));
+    assert!(r.cheap_model_used && r.converged);
+    assert!((r.merit - 2.397887).abs() < 0.01 * 2.397887, "{}", r.merit);
+    assert!(r.kernel_runs <= 25, "{} runs", r.kernel_runs);
+}
+
+/// A cheap model that says nothing about the kernel is found out: the rest of the start sample follows and the
+/// call finds the same minimum with the same number of runs as without it.
+#[test]
+fn a_misleading_cheap_model_is_dropped() {
+    let r = with_cheap(&|x| Ok(50.0 + 40.0 * (7.0 * x[0]).sin() * (5.0 * x[1]).cos()));
+    assert!(!r.cheap_model_used);
+    assert!((r.merit - 2.397887).abs() < 0.02 * 2.397887, "{}", r.merit);
+    let start = r.history.iter().filter(|h| h.role == CheckRole::Initial);
+    assert_eq!(start.count(), 40);
+}
+
+/// Points where the cheap model fails are left out, also when it fails everywhere.
+#[test]
+fn a_cheap_model_may_fail() {
+    let fail = || Err(jouleon_core::Error::NonFinite("no closed form here".into()));
+    let r = with_cheap(&|x| {
+        if x[0] > 8.0 {
+            fail()
+        } else {
+            Ok(shifted_branin(x) - 1.0 + 0.05 * x[0])
+        }
+    });
+    assert!(r.cheap_model_used);
+    assert!((r.merit - 2.397887).abs() < 0.01 * 2.397887, "{}", r.merit);
+    let r = with_cheap(&|_| fail());
+    assert!(!r.cheap_model_used);
+    assert!((r.merit - 2.397887).abs() < 0.02 * 2.397887, "{}", r.merit);
 }

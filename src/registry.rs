@@ -544,6 +544,8 @@ static TEMPLATES: [TemplateInfo; 10] = [
             param!("flyback", "l_lk", "L_lk", "H", NON_NEGATIVE, 1e-6, Some(P::SeriesInductance)),
             param!("flyback", "v_clamp", "V_cl", "V", POSITIVE, 60.0, None),
             param!("flyback", "f_sw", "f_sw", "Hz", POSITIVE, 100e3, Some(P::SwitchingFrequency)),
+            // Format 22: capacitive turn-on loss; unset (0) = left out (old result).
+            TemplateParameter { optional: true, default: None, ..param!("flyback", "c_oss", "C_oss", "F", NON_NEGATIVE, 0.0, None) },
         ],
         roles: &[
             role!("flyback", "switch", &[], MOSFET, "example-si-100v"),
@@ -566,6 +568,8 @@ static TEMPLATES: [TemplateInfo; 10] = [
             param!("push_pull", "n", "n", "1", POSITIVE, 1.5, Some(P::TurnsRatio)),
             param!("push_pull", "i_ripple", "ΔI_L", "A", NON_NEGATIVE, 2.0, Some(P::RippleCurrent)),
             param!("push_pull", "f_sw", "f_sw", "Hz", POSITIVE, 100e3, Some(P::SwitchingFrequency)),
+            // Format 22: leakage referred to one primary half; unset = assumed by the core.
+            TemplateParameter { optional: true, default: None, ..param!("push_pull", "l_lk", "L_lk", "H", POSITIVE, 0.0, Some(P::SeriesInductance)) },
         ],
         roles: &[
             role!("push_pull", "switches", &["a", "b"], MOSFET, "example-si-100v"),
@@ -581,7 +585,7 @@ static TEMPLATES: [TemplateInfo; 10] = [
         implemented: true,
         task: None,
         modes: ALL_MODES,
-        // Defaults: symmetric 400 V tank (f_r = 150 kHz), 380 V at 140 kHz: about 6 kW (FHA)
+        // Defaults: symmetric 400 V tank (f_r = 150 kHz), 380 V at 140 kHz: about 7 kW
         // below resonance, where the power is insensitive to the tank ((f/P)·dP/df ≈ 12;
         // 400 V ↔ 400 V at f_r has no defined power between two stiff voltages).
         parameters: &[
@@ -617,7 +621,7 @@ static TEMPLATES: [TemplateInfo; 10] = [
         // (DOI 10.1109/EPEPEMC.2012.6397282): V_dc = 450 V, V_bat = 17–56 V (nominal 36 V),
         // n = 12.5, L_s = L_p = 172 µH, C_s = 7.5 nF (f_r = 140 kHz). Between two stiff DC
         // voltages the power at f_r with M = n·V_bat/V_dc = 1 is undefined, so f_sw =
-        // 102 kHz gives the paper's nominal 1.65 kW (FHA; mode 3 ≈ 1.6 kW) where the power is
+        // 102 kHz gives the paper's nominal 1.65 kW where the power is
         // insensitive to the tank ((f/P)·dP/df ≈ 3).
         parameters: &[
             param!("bidirectional_cll", "v_in", "V_dc", "V", POSITIVE, 450.0, Some(P::InputVoltage)),

@@ -406,14 +406,14 @@ pub fn unit_of_key(key: &str) -> Option<&'static str> {
         "r_th" | "r_case_sink" | "r_sink_ambient" | "r_case_ambient" | "r_th_case_ambient" => "K/W",
         "l" | "l_leak" | "l_lk" | "l_m" | "l_p" | "l_s" | "l_r1" | "l_r2" | "l_stray" | "l_min"
         | "esl" => "H",
-        "c" | "c_out" | "c_s" | "c_r1" | "c_r2" | "c_supply" | "c_couple" | "c_par" | "c_case" => {
-            "F"
-        }
+        "c" | "c_out" | "c_oss" | "c_s" | "c_r1" | "c_r2" | "c_supply" | "c_couple" | "c_par"
+        | "c_case" => "F",
         "c_th" | "c_sink" => "J/K",
         "t" | "t_ambient" | "t_j_max" | "t_j_ref" => "°C",
         "t_dead" | "t_stop" | "h_max" | "tau" | "t_sample" | "t_offset" | "t_delay"
         | "update_interval" => "s",
         "e_on_ref" | "e_off_ref" | "e_rec_ref" => "J",
+        "r_ds_on_tc" | "e_on_tc" | "e_off_tc" => "1/K",
         "b_peak_max" | "b_peak_min" | "b_sat" => "T",
         "gap" | "l_g" | "l_e" | "d" | "d_outer" | "thickness" | "insulation" | "length"
         | "height" | "distance" => "m",

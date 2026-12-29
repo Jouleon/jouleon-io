@@ -83,6 +83,8 @@ fn ideal_devices() -> Vec<TemplateDevice> {
         e_off_ref: 0.0,
         i_ref: 1.0,
         v_ref: 1.0,
+        e_on_tc: 0.0,
+        e_off_tc: 0.0,
     };
     let diode = DiodeParams::synchronous_rectifier(&ideal);
     vec![
@@ -114,7 +116,8 @@ pub(super) fn schematic(study: &Study, c_out: Option<f64>) -> Result<Schematic, 
         Some(c) => c,
         None => PushPullTemplate::nominal_c_out(op).map_err(IoError::Calculation)?,
     };
-    let t = PushPullTemplate::from_operating_point(op, c_out, ideal_devices())
+    let t = op
+        .template(c_out, ideal_devices())
         .map_err(IoError::Calculation)?;
     let [gate_a, gate_b] = t.gates();
     let i_v = t.i_valley();

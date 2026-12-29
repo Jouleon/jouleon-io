@@ -53,8 +53,9 @@ pub struct DeviceResult {
     pub conduction: f64,
     /// Switching (turn-on + turn-off) loss in W; 0 for a diode.
     pub switching: f64,
-    /// Reverse-recovery loss in W; 0 for a switch (the MOSFET models of buck and half bridge
-    /// do not include reverse recovery).
+    /// Reverse-recovery loss in W of a diode; 0 for a MOSFET. A datasheet measures E_on of a MOSFET with
+    /// a freewheeling diode, mostly the body diode of the same part, so the recovery of a hard-switched leg is
+    /// in [`Self::switching`] already.
     pub reverse_recovery: f64,
     /// Junction temperature in °C at the electro-thermal steady state.
     pub t_j: f64,
@@ -125,8 +126,8 @@ pub struct ProjectResult {
     /// Text for display: [`loss_warning_message`]. Not written when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<LossWarning>,
-    /// Loss of the RCD clamp of a flyback in W (since v2.3.0), included in `total_loss` and
-    /// the efficiency; `None` for every other study. Not written when `None`.
+    /// Loss of the RCD clamp of a flyback (since v2.3.0) or of the drain clamps of a push-pull in W,
+    /// included in `total_loss` and the efficiency; `None` for every other study. Not written when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clamp_loss: Option<f64>,
 }
@@ -1734,7 +1735,7 @@ fn template_setup(
                 })
                 .chain(r.iter().cloned().map(TemplateDevice::Diode))
                 .collect();
-            let t = PushPullTemplate::from_operating_point(op, c_out, devices).map_err(calc)?;
+            let t = op.template(c_out, devices).map_err(calc)?;
             TemplateSetup {
                 template: PeriodicTemplate::PushPull(t),
                 r_th_ja,
@@ -1930,8 +1931,7 @@ fn periodic(
     };
     let total_loss = r.losses.total() + clamp_loss.unwrap_or(0.0);
     // Resonant converters: the simulated power the receiving source absorbs (W, the core's
-    // `simulated_p_out`), not the first-harmonic approximation (which may have no operating
-    // point here).
+    // `simulated_p_out`), not the one with ideal switches.
     let p_out = match setup.template.simulated_p_out(&r) {
         Some(p) => Ok(p),
         None => setup.p_out,
@@ -1963,7 +1963,8 @@ fn periodic(
 
 /// Output power in W of the study's operating point (the core's `p_out()`; signed for the
 /// bidirectional resonant converters: > 0 forward), `None` for an own-circuit study or where
-/// the core rejects the operating point.
+/// the core rejects the operating point. A resonant converter has the power of ideal switches here, as
+/// its on-resistances are not part of the operating point.
 pub fn study_output_power(project: &Project) -> Option<f64> {
     match &project.study {
         Study::Buck {

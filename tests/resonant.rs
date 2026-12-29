@@ -60,8 +60,8 @@ fn parts(t: TemplateTopology) -> (Vec<MosfetParams>, Vec<f64>) {
     (p, r)
 }
 
-/// Mode 1 maps the eight placements and per-device paths onto the core's coupled FHA losses;
-/// η = |P|/(|P| + P_loss) with the FHA power (received by the other source).
+/// Mode 1 maps the eight placements and per-device paths onto the core's coupled exact losses;
+/// η = P/(P + P_loss) with the power that the other source receives.
 #[test]
 fn analytic_maps_parts_and_thermal_paths() {
     for t in BOTH {
@@ -69,19 +69,13 @@ fn analytic_maps_parts_and_thermal_paths() {
         let r = evaluate(&p).unwrap();
         let (sw, r_th) = parts(t);
         let opts = FixedPointOptions::default();
-        let (want, p_out) = match &p.study {
+        let want = match &p.study {
             Study::Cllc {
                 operating_point: o, ..
-            } => (
-                o.losses_coupled(&sw, &r_th, 40.0, &opts).unwrap(),
-                o.p_out().unwrap(),
-            ),
+            } => o.exact_losses_coupled(&sw, &r_th, 40.0, &opts).unwrap(),
             Study::BidirectionalCll {
                 operating_point: o, ..
-            } => (
-                o.losses_coupled(&sw, &r_th, 40.0, &opts).unwrap(),
-                o.p_out().unwrap(),
-            ),
+            } => o.exact_losses_coupled(&sw, &r_th, 40.0, &opts).unwrap(),
             _ => unreachable!(),
         };
         assert_eq!(r.devices.len(), 8, "{t}");
@@ -93,6 +87,7 @@ fn analytic_maps_parts_and_thermal_paths() {
         }
         assert_eq!(r.devices[0].part, "primary_a_upper");
         assert_eq!(r.devices[7].part, "secondary_b_lower");
+        let p_out = want.losses.state.p_received;
         assert!(p_out > 0.0);
         close(
             r.efficiency.unwrap(),
@@ -104,7 +99,7 @@ fn analytic_maps_parts_and_thermal_paths() {
     }
 }
 
-/// The default bidirectional CLL is the paper's nominal point: about 1.65 kW (FHA) at 36 V.
+/// The default bidirectional CLL is the paper's nominal point: about 1.65 kW at 36 V.
 #[test]
 fn default_cll_is_the_nominal_point() {
     let p = template_default_project(TemplateTopology::BidirectionalCll);
@@ -114,7 +109,7 @@ fn default_cll_is_the_nominal_point() {
     else {
         unreachable!()
     };
-    let p_out = o.p_out().unwrap();
+    let p_out = o.steady_state(0.0, 0.0).unwrap().p_out;
     assert!((1.6e3..1.75e3).contains(&p_out), "{p_out}");
 }
 
@@ -170,9 +165,10 @@ fn shooting_mode_runs_the_template() {
         }
         assert!(s.total_loss > 0.0 && s.efficiency.unwrap() < 1.0);
     }
-    // Mode 3 needs no FHA operating point: the CLLC at 400 V → 380 V, 175 kHz has none (the
-    // required gain 0.95 is above the no-load gain there, mode 1 fails), the circuit runs
-    // (light load).
+    // The CLLC at 400 V → 380 V, 175 kHz has no first-harmonic operating point (the required gain 0.95 is
+    // above that no-load gain). The rectifier still conducts at the peaks: without load its voltage
+    // reaches 400 V·L_m/(L_r1 + L_m)/cos(ω_1·T/4) = 391 V with ω_1 = 1/√((L_r1 + L_m)·C_r1), so both modes
+    // give a light load.
     let mut p = template_default_project(TemplateTopology::Cllc);
     if let Study::Cllc {
         operating_point, ..
@@ -180,16 +176,26 @@ fn shooting_mode_runs_the_template() {
     {
         operating_point.f_sw = 175e3;
     }
-    assert!(evaluate(&p).is_err());
     let s = evaluate(&Project {
         simulation: Simulation {
             mode: SimulationMode::Shooting,
             ..Simulation::default()
         },
-        ..p
+        ..p.clone()
     })
     .unwrap();
-    assert!(s.efficiency.unwrap() >= 0.0 && s.efficiency.unwrap() < 1.0);
+    for e in [s.efficiency, evaluate(&p).unwrap().efficiency] {
+        assert!(e.unwrap() > 0.0 && e.unwrap() < 1.0);
+    }
+    // At 250 kHz the peak is 359 V: no power flows, an error in the analytic mode.
+    if let Study::Cllc {
+        operating_point, ..
+    } = &mut p.study
+    {
+        operating_point.f_sw = 250e3;
+    }
+    let e = evaluate(&p).unwrap_err().to_string();
+    assert!(e.contains("no power"), "{e}");
 }
 
 /// The stored schematic is the template circuit: run through the core's periodic steady
@@ -288,10 +294,11 @@ fn bad_input_is_rejected() {
         }
         let e = evaluate(&p).unwrap_err().to_string();
         assert!(e.contains("used twice"), "{e}");
-        // No FHA operating point: M_rev = V_1/(n·V_2) ≥ 1 in reverse (mode 1 only).
+        // Reverse without power: the no-load peak of the CLLC is 1.078·V_2 < 400 V at 140 kHz (formula in
+        // `shooting_mode_runs_the_template`); the CLL cannot step up in reverse (V_1 > n·V_2).
         let mut p = template_default_project(t);
         let v = if t == TemplateTopology::Cllc {
-            380.0
+            360.0
         } else {
             30.0
         };
