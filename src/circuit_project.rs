@@ -553,9 +553,11 @@ pub fn simulate_circuit_project(
     let c_sink = over_time.map(|j| j.c_sink.unwrap_or(0.0));
     let network = |c_sink| device_network(project, schematic, &netlist.thermal, &devs, c_sink);
     let net = coupled.then(|| network(c_sink)).transpose()?;
+    // Periodic state of the last pass of the electro-thermal iteration.
+    let mut warm = None;
     let mut solved = |circuit: &Circuit, junction: &CircuitJunction| {
         simulate_electro_thermal(circuit, &specs, junction, &mut |c| {
-            plan.integrate(c, observer)
+            plan.integrate(c, &mut warm, observer)
         })
         .map_err(|e| plan.error(e))
     };

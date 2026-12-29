@@ -4,6 +4,16 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [11.1.1] - 2026-12-29
+
+### Changed
+
+- The passes of the electro-thermal iteration and of a load profile at one operating point start the search for the
+  periodic steady state from the last one. If that finds no solution, the search starts again from the initial values
+  of the elements.
+- Pin jouleon-core 3.14.0 (steady states about 10 times faster, transients 1.5 to 2.1 times), library 3.8.4 and
+  fem2d 3.2.1.
+
 ## [11.1.0] - 2026-12-29
 
 ### Added
