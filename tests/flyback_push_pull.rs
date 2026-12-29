@@ -78,8 +78,11 @@ fn push_pull_default_project_mode1_matches_the_core() {
     let l = op
         .losses_with_leakage([&m, &m], [&sr, &sr], [t[0], t[1], t[2], t[3]], l_lk)
         .unwrap();
-    assert_eq!(r.total_loss, l.total());
-    assert_eq!(r.clamp_loss, None);
+    // Drain clamps at 3·V_in: f·0.75·16.875 nH·(7.3333 A)²·72/48 = 0.102094 W; no clamp loss in the core's
+    // semiconductor total.
+    let clamp = r.clamp_loss.unwrap();
+    assert!((clamp - 0.102_093_75).abs() < 1e-9, "{clamp}");
+    assert_eq!(r.total_loss, l.total() + clamp);
     assert_eq!(r.devices[0].switching, l.switches[0].switching);
     assert_eq!(r.devices[3].conduction, l.rectifiers[1].conduction);
     // Symmetric converter with equal parts and paths: equal temperatures per pair.
