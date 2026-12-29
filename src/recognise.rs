@@ -349,6 +349,13 @@ impl Net {
                     n.named.insert(p(0));
                 }
                 SymbolData::Probe => {}
+                // The thermal network is no part of the converter.
+                SymbolData::ThermalResistor { .. }
+                | SymbolData::ThermalCapacitor { .. }
+                | SymbolData::HeatSource { .. }
+                | SymbolData::FixedTemperature { .. }
+                | SymbolData::ThermalAmbient
+                | SymbolData::DeviceHeat { .. } => {}
             }
         }
         n

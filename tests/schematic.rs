@@ -174,10 +174,18 @@ fn pin_positions_for_all_rotations_and_mirror() {
                 (pins[2].x, pins[2].y, pins[3].x, pins[3].y),
                 (-2, -1, -2, 1)
             );
-        } else if k.is_element() {
+        } else if k.is_element() || pins.len() == 2 {
             assert_eq!((pins[0].x, pins[0].y, pins[1].x, pins[1].y), (0, -2, 0, 2));
         } else {
-            assert_eq!((pins.len(), pins[0].x, pins[0].y), (1, 0, 0));
+            // The heat of a device enters below; the thermal parts with one pin have it above.
+            let y = match k {
+                SymbolKind::DeviceHeat => 2,
+                SymbolKind::FixedTemperature
+                | SymbolKind::ThermalCapacitor
+                | SymbolKind::HeatSource => -2,
+                _ => 0,
+            };
+            assert_eq!((pins.len(), pins[0].x, pins[0].y), (1, 0, y), "{k:?}");
         }
     }
 }

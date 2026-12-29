@@ -5,7 +5,7 @@
 //! older versions are migrated on load, newer ones are rejected with a clear error.
 //!
 //! The schema of the 1.x format (version 7) is specified in `docs/project-format.md`; the
-//! current version ([`FORMAT_VERSION`] = 19) adds optional sections (8), the own-circuit
+//! current version ([`FORMAT_VERSION`] = 20) adds optional sections (8), the own-circuit
 //! study (9, [`Study::Circuit`], run by [`simulate_schematic`]), library parts in the
 //! schematic (10), the v2.3.0 converter templates with a stored schematic on every
 //! template study (11, [`registry`]) and the transformer, core-material and lifetime keys
@@ -13,7 +13,9 @@
 //! controller script of an own circuit (14, [`CircuitController`]), the inductor of every
 //! topology with a plain filter inductor and the capacitor ESR (15, [`Study::inductor`],
 //! [`Simulation::esr`]) and the artificial network, parasitics and settings of the EMC analysis
-//! (16, [`emc`]), the common-mode choke, the losses of passive parts and the EMC filter (17), the estimate of the radiated emission (18) and its currents from the schematic (19); the
+//! (16, [`emc`]), the common-mode choke, the losses of passive parts and the EMC filter (17), the estimate of
+//! the radiated emission (18), its currents from the schematic (19) and non-linear inductors and
+//! capacitors, a drawn thermal network and temperatures over time (20); the
 //! migration history is in `SCHEMA.md`. This crate only stores data: it holds no
 //! physics and checks only structure (finite numbers, unique and resolvable ids), never
 //! physical validity, which `jouleon-core` checks when it calculates.
@@ -62,6 +64,7 @@
 
 mod circuit;
 mod circuit_project;
+mod circuit_thermal;
 mod controller;
 mod dab;
 pub mod detail;
@@ -98,13 +101,13 @@ pub mod workspace;
 
 pub use circuit::{
     simulate_schematic, CircuitAnalysis, CircuitAnalysisMode, CircuitElementPower, CircuitRun,
-    CircuitRunError,
+    CircuitRunError, JunctionOverTime, JunctionStart,
 };
 pub use circuit_project::{
     check_circuit_sweep, circuit_sweep_of, simulate_circuit_document, simulate_circuit_project,
-    sweep_circuit_document, sweep_circuit_project, CircuitDeviceResult, CircuitProjectRun,
-    CircuitSweep, CircuitSweepPoint, CircuitSweepRun, CircuitSweepValues, MAX_SWEEP_POINTS,
-    SWEEP_T_AMBIENT, SWEEP_T_J,
+    sweep_circuit_document, sweep_circuit_project, CircuitDeviceResult, CircuitNodeTemperature,
+    CircuitProjectRun, CircuitSweep, CircuitSweepPoint, CircuitSweepRun, CircuitSweepValues,
+    MAX_SWEEP_POINTS, SWEEP_T_AMBIENT, SWEEP_T_J,
 };
 pub use controller::{
     controller_gates, controller_signals, controller_steps, new_controller, simulate_controlled,
@@ -138,8 +141,9 @@ pub use magnetics::{
     propose_magnetics_design, propose_magnetics_design_with_t_max, MagneticsDesignInputs,
 };
 pub use mission::{
-    evaluate_mission, evaluate_mission_observed, load_profile_csv, parse_load_profile_csv,
-    MissionEvaluation, ProfileInterpolation, ProjectLoadProfile, INDUCTOR_DEVICE,
+    evaluate_mission, evaluate_mission_observed, load_profile_csv, load_profile_csv_for,
+    parse_load_profile_csv, parse_load_profile_csv_for, CircuitChannel, MissionEvaluation,
+    ProfileInterpolation, ProjectLoadProfile, INDUCTOR_DEVICE, MAX_PROFILE_SIMULATIONS,
 };
 pub use optimizer::{
     evaluate_point, optimize, optimize_observed, sweep, sweep_observed, sweep_run,
@@ -180,7 +184,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Current project format version, written by [`ProjectFile::to_json`] and [`Project::to_json`].
-pub const FORMAT_VERSION: u32 = 19;
+pub const FORMAT_VERSION: u32 = 20;
 
 /// Oldest project format version that [`Project::from_json`] can still open (and migrate).
 pub const OLDEST_SUPPORTED_VERSION: u32 = 1;
@@ -208,7 +212,7 @@ pub fn check_file_size(bytes: u64) -> Result<(), IoError> {
     }
 }
 
-/// A Jouleon project (format version 19): parts, thermal setup, study, simulation settings and
+/// A Jouleon project (format version 20): parts, thermal setup, study, simulation settings and
 /// the optional load profile and optimizer settings.
 ///
 /// The format version is not a field: it is written by [`Project::to_json`] and checked by
@@ -916,6 +920,33 @@ pub(crate) fn write_json(
     })?)
 }
 
+/// The first version-20 feature the project uses, for messages; `None` if it uses none.
+fn v20_feature(p: &Project) -> Option<&'static str> {
+    use schematic::SymbolData as D;
+    let profile = p.load_profile.as_ref();
+    if profile.is_some_and(|l| !l.circuit_channels.is_empty()) {
+        return Some("load_profile.circuit_channels");
+    }
+    let schematic = match &p.study {
+        Study::Circuit {
+            schematic,
+            analysis,
+            ..
+        } => {
+            if analysis.junction_over_time.is_some() {
+                return Some("study.analysis.junction_over_time");
+            }
+            schematic
+        }
+        s => s.template_schematic()?,
+    };
+    schematic.symbols.iter().find_map(|s| match &s.data {
+        D::Inductor { saturation, .. } => saturation.as_ref().map(|_| "inductor \"saturation\""),
+        D::Capacitor { bias, .. } => bias.as_ref().map(|_| "capacitor \"bias\""),
+        d => (d.kind().is_thermal()).then_some("symbols of a thermal network"),
+    })
+}
+
 /// The first version-19 feature the project uses, for messages; `None` if it uses none.
 fn v19_feature(p: &Project) -> Option<&'static str> {
     let Study::Circuit { analysis, .. } = &p.study else {
@@ -1225,9 +1256,20 @@ pub(crate) fn read_document(s: &str) -> Result<(Project, Library), IoError> {
         // Version 18 adds `study.analysis.emc.radiated` (migration v17 → v18: nothing but the version).
         // Version 19 adds `circuit` to a source of `study.analysis.emc.radiated` (migration v18 → v19:
         // nothing but the version).
-        9..=19 => serde_json::from_value::<Project>(value)?,
+        // Version 20 adds `saturation` of an inductor and `bias` of a capacitor symbol, the thermal
+        // symbols, `study.analysis.junction_over_time` and `load_profile.circuit_channels` (migration
+        // v19 → v20: nothing but the version).
+        9..=20 => serde_json::from_value::<Project>(value)?,
         v => return Err(IoError::UnsupportedVersion(v)),
     };
+    if version < 20 {
+        if let Some(what) = v20_feature(&project) {
+            return Err(IoError::Invalid(format!(
+                "format version {version} has no {what} (added in version 20); set \
+                 format_version to 20 to keep it"
+            )));
+        }
+    }
     if version < 19 {
         if let Some(what) = v19_feature(&project) {
             return Err(IoError::Invalid(format!(
@@ -1701,7 +1743,7 @@ mod tests {
     fn round_trip_is_lossless() {
         let p = full_project();
         let s = p.to_json().unwrap();
-        assert!(s.trim_start().starts_with("{\n  \"format_version\": 19,"));
+        assert!(s.trim_start().starts_with("{\n  \"format_version\": 20,"));
         let q = Project::from_json(&s).unwrap();
         assert_eq!(q, p);
         // Writing again gives the identical text.
@@ -1736,9 +1778,9 @@ mod tests {
 
     #[test]
     fn newer_version_is_rejected_with_clear_message() {
-        let s = edit(|v| v["format_version"] = 20.into());
+        let s = edit(|v| v["format_version"] = 21.into());
         let e = Project::from_json(&s).unwrap_err();
-        assert!(matches!(e, IoError::UnsupportedVersion(20)));
+        assert!(matches!(e, IoError::UnsupportedVersion(21)));
         assert!(e.is_newer_version());
         assert!(e.to_string().contains("newer"), "{e}");
         assert!(e.to_string().contains("update Jouleon"), "{e}");

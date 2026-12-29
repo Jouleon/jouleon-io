@@ -209,10 +209,7 @@ pub(super) fn schematic(study: &Study, c_out: Option<f64>) -> Result<Schematic, 
         ),
         sym(
             "C_sn",
-            SymbolData::Capacitor {
-                c: t.c_snubber,
-                v0: 0.0,
-            },
+            SymbolData::capacitor(t.c_snubber, 0.0),
             30,
             10,
             Rotation::R0,
@@ -220,10 +217,7 @@ pub(super) fn schematic(study: &Study, c_out: Option<f64>) -> Result<Schematic, 
         // Output inductor (270°): p (34, 2) to out (38, 2), starting at the valley current.
         sym(
             "L_out",
-            SymbolData::Inductor {
-                l: t.l_out,
-                i0: i_v,
-            },
+            SymbolData::inductor(t.l_out, i_v),
             36,
             2,
             Rotation::R270,
@@ -231,10 +225,7 @@ pub(super) fn schematic(study: &Study, c_out: Option<f64>) -> Result<Schematic, 
         // Output capacitor: out (42, 5) to m (42, 9).
         sym(
             "C_out",
-            SymbolData::Capacitor {
-                c: c_out,
-                v0: op.v_out,
-            },
+            SymbolData::capacitor(c_out, op.v_out),
             42,
             7,
             Rotation::R0,

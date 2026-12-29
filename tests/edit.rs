@@ -164,8 +164,12 @@ fn every_listed_parameter_can_be_set() {
             assert_eq!(own.old, p.value, "{name}: {}", p.key);
             assert_eq!(own.new, Some(value), "{name}: {}", p.key);
             let exclusive = ["i_ripple", "l"].contains(&p.key.as_str());
+            // These switch the temperatures over time on.
+            let switch = ["t_j_start", "t_j_update_interval", "c_sink"].contains(&p.key.as_str())
+                && changes[0].parameter == "junction_over_time"
+                && changes.len() == 2;
             assert!(
-                changes.len() == 1 || exclusive,
+                changes.len() == 1 || exclusive || switch,
                 "{name}: {} changed {changes:?}",
                 p.key
             );

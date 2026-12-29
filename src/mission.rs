@@ -20,7 +20,18 @@
 //! `InductorWaveform::losses`) at its temperature. With
 //! `load_profile.lifetime` the semiconductors' rainflow cycles give a Miner damage
 //! (`jouleon_core::mission::mission_lifetime`).
+//!
+//! **Own circuits** (since format version 20): the channels are parameters of symbols
+//! ([`CircuitChannel`]) and, optionally, the ambient temperature. The losses of an operating point come
+//! from a simulation of the circuit with the analysis settings of the study and are reused while the
+//! junction temperatures stay close (`jouleon_core::circuit::operating_points`). The thermal network is
+//! that of [`crate::simulate_circuit_project`], drawn parts included, with its heat capacities.
 
+use std::cell::{Cell, RefCell};
+
+use jouleon_core::circuit::electro_thermal::apply_junction_temperatures;
+use jouleon_core::circuit::losses::DeviceSpec;
+use jouleon_core::circuit::operating_points::{OperatingPointLosses, OperatingPointRun};
 use jouleon_core::circuit::Control;
 use jouleon_core::losses::InductorParams;
 use jouleon_core::losses::{DiodeParams, IgbtParams, Losses, MosfetParams};
@@ -33,11 +44,15 @@ use jouleon_core::thermal::{Foster, ThermalNetwork, ThermalScheme, ThermalTransi
 use jouleon_core::topology::BoostRectifier;
 use serde::{Deserialize, Serialize};
 
+use crate::circuit::{CircuitRunError, Plan};
+use crate::circuit_project::{check_circuit_target, devices, set_circuit_target};
+use crate::circuit_thermal::device_network;
 use crate::evaluate::boost::parts as boost_parts;
 use crate::evaluate::{
     b6_setup, full_bridge_parts, full_bridge_thermal, junction_case, mosfet_pair,
     two_device_thermal, FullBridgeParts, FullBridgeThermal, MosfetThermal,
 };
+use crate::schematic::symbol_parameter_unit;
 use crate::{
     set_parameter, IoError, Project, ProjectDocument, ProjectParameter, Study, ThermalReference,
     ThermalSetup,
@@ -68,16 +83,51 @@ fn one() -> u32 {
     1
 }
 
+/// A channel of the load profile of an own circuit: a parameter of a symbol.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CircuitChannel {
+    /// Name of the symbol.
+    pub symbol: String,
+    /// Parameter key ([`crate::schematic::symbol_parameters`]), e.g. `value` of a source or `duty`.
+    pub parameter: String,
+}
+
+impl std::fmt::Display for CircuitChannel {
+    /// `<symbol>.<parameter>`, as in the header of the CSV format.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.symbol, self.parameter)
+    }
+}
+
+impl CircuitChannel {
+    /// SI unit of the parameter in the schematic of `project`.
+    ///
+    /// Errors: [`IoError::Invalid`] for an unknown symbol or parameter or a project without own circuit.
+    pub fn unit(&self, project: &Project) -> Result<&'static str, IoError> {
+        check_circuit_target(project, &self.symbol, &self.parameter)
+            .map_err(|m| IoError::Invalid(format!("load profile: {m}")))?;
+        let Study::Circuit { schematic, .. } = &project.study else {
+            return Err(crate::evaluate::circuit_unsupported());
+        };
+        let s = schematic.symbols.iter().find(|s| s.name == self.symbol);
+        Ok(s.map_or("1", |s| symbol_parameter_unit(s, &self.parameter)))
+    }
+}
+
 /// The `load_profile` section of a project file (since format version 8): simulation mode 4.
 ///
 /// Column `c` of row `i` is `values[i][c]`, the value of parameter `channels[c]` in its SI unit
-/// ([`ProjectParameter::unit`]) at time `time[i]` in s. Parameters that are not channels keep
-/// the project's value. A channel `ambient_temperature` makes the ambient temperature follow
+/// ([`ProjectParameter::unit`]) at time `time[i]` in s; the columns of `circuit_channels` follow.
+/// Parameters that are not channels keep the project's value. A channel `ambient_temperature` makes the ambient temperature follow
 /// the profile; otherwise it is the project's `thermal.t_ambient`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProjectLoadProfile {
     /// Parameters of the value columns, each at most once.
     pub channels: Vec<ProjectParameter>,
+    /// Own circuit: parameters of symbols in the columns after `channels`, each at most once (since
+    /// format version 20).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub circuit_channels: Vec<CircuitChannel>,
     /// Sample times in s (finite, strictly increasing, at least two).
     pub time: Vec<f64>,
     /// One row per sample time with one finite value per channel.
@@ -93,7 +143,8 @@ pub struct ProjectLoadProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub h_max: Option<f64>,
     /// Lumped heat capacity of the shared heat sink in J/K (finite, ≥ 0); absent: 0 (a
-    /// massless heat sink). Used only with a `shared_heatsink` thermal setup.
+    /// massless heat sink). Used only with a `shared_heatsink` thermal setup; a drawn heat sink has its
+    /// own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub c_sink: Option<f64>,
     /// Record every n-th step (≥ 1); absent: every step.
@@ -120,6 +171,18 @@ impl ProjectLoadProfile {
                 return bad(format!("channels[{k}]: parameter {c} is listed twice"));
             }
         }
+        for (k, c) in self.circuit_channels.iter().enumerate() {
+            if c.symbol.trim().is_empty() {
+                return bad(format!(
+                    "circuit_channels[{k}]: the name of the symbol is blank"
+                ));
+            }
+            if self.circuit_channels[..k].contains(c) {
+                return bad(format!(
+                    "circuit_channels[{k}]: parameter {c} is listed twice"
+                ));
+            }
+        }
         if self.values.len() != self.time.len() {
             return bad(format!(
                 "values has {} rows for {} sample times",
@@ -133,11 +196,11 @@ impl ProjectLoadProfile {
             }
         }
         for (i, row) in self.values.iter().enumerate() {
-            if row.len() != self.channels.len() {
+            let channels = self.channels.len() + self.circuit_channels.len();
+            if row.len() != channels {
                 return bad(format!(
-                    "values[{i}] has {} values for {} channels",
+                    "values[{i}] has {} values for {channels} channels",
                     row.len(),
-                    self.channels.len()
                 ));
             }
             if let Some((c, v)) = row.iter().enumerate().find(|(_, v)| !v.is_finite()) {
@@ -158,14 +221,16 @@ impl ProjectLoadProfile {
         Ok(())
     }
 
-    /// The core profile (channel names = [`ProjectParameter::name`]).
+    /// The core profile (channel names = [`ProjectParameter::name`], then `<symbol>.<parameter>`).
     ///
     /// # Errors
     ///
     /// [`IoError::Calculation`] when `jouleon_core::mission::LoadProfile::new` rejects it.
     pub fn to_core(&self) -> Result<LoadProfile, IoError> {
         LoadProfile::new(
-            self.channels.iter().map(|c| c.name().to_string()).collect(),
+            (self.channels.iter().map(|c| c.name().to_string()))
+                .chain(self.circuit_channels.iter().map(|c| c.to_string()))
+                .collect(),
             self.time.clone(),
             self.values.clone(),
             self.interpolation.into(),
@@ -233,7 +298,34 @@ fn unit_matches(unit: &str, si: &str) -> bool {
 /// or wrong unit, an unknown or repeated parameter, a wrong number of fields or a value that
 /// is not a finite number; the profile then also passes [`ProjectLoadProfile::validate`].
 /// Never panics.
+///
+/// The parameters of an own circuit need its units: [`parse_load_profile_csv_for`].
 pub fn parse_load_profile_csv(text: &str) -> Result<ProjectLoadProfile, IoError> {
+    parse_csv(text, None)
+}
+
+/// [`parse_load_profile_csv`] for `project`: with an own circuit a column can also be a parameter of a
+/// symbol, `<symbol>.<parameter> [<unit>]`, e.g. `Iload.value [A]` ([`CircuitChannel`]). The columns may
+/// have any order.
+///
+/// # Errors
+///
+/// As [`parse_load_profile_csv`]; also for a symbol or parameter that the schematic does not have.
+pub fn parse_load_profile_csv_for(
+    text: &str,
+    project: &Project,
+) -> Result<ProjectLoadProfile, IoError> {
+    parse_csv(text, Some(project))
+}
+
+/// A column of the CSV format.
+#[derive(PartialEq)]
+enum Column {
+    Parameter(ProjectParameter),
+    Circuit(CircuitChannel),
+}
+
+fn parse_csv(text: &str, project: Option<&Project>) -> Result<ProjectLoadProfile, IoError> {
     let mut lines = text
         .lines()
         .enumerate()
@@ -262,22 +354,35 @@ pub fn parse_load_profile_csv(text: &str) -> Result<ProjectLoadProfile, IoError>
     for (k, f) in fields.iter().enumerate().skip(1) {
         let col = k + 1;
         let (name, unit) = split_header(f);
-        let p = ProjectParameter::from_name(name)
-            .ok_or_else(|| csv_error(header_line, col, format!("unknown parameter `{name}`")))?;
+        let unknown = || csv_error(header_line, col, format!("unknown parameter `{name}`"));
+        // A symbol name may contain a point, a parameter key does not.
+        let (p, si) = match (ProjectParameter::from_name(name), name.rsplit_once('.')) {
+            (Some(p), _) => (Column::Parameter(p), p.unit()),
+            (None, Some((symbol, parameter))) => {
+                let c = CircuitChannel {
+                    symbol: symbol.trim().to_string(),
+                    parameter: parameter.trim().to_string(),
+                };
+                let unit = c.unit(project.ok_or_else(unknown)?);
+                let unit = unit.map_err(|e| csv_error(header_line, col, e))?;
+                (Column::Circuit(c), unit)
+            }
+            _ => return Err(unknown()),
+        };
         match unit {
-            Some(u) if unit_matches(u, p.unit()) => {}
+            Some(u) if unit_matches(u, si) => {}
             Some(u) => {
                 return Err(csv_error(
                     header_line,
                     col,
-                    format!("unit [{u}] of {p}: expected [{}] (SI)", p.unit()),
+                    format!("unit [{u}] of {name}: expected [{si}] (SI)"),
                 ))
             }
             None => {
                 return Err(csv_error(
                     header_line,
                     col,
-                    format!("{p} needs its unit in the header: `{p} [{}]`", p.unit()),
+                    format!("{name} needs its unit in the header: `{name} [{si}]`"),
                 ))
             }
         }
@@ -285,7 +390,7 @@ pub fn parse_load_profile_csv(text: &str) -> Result<ProjectLoadProfile, IoError>
             return Err(csv_error(
                 header_line,
                 col,
-                format!("parameter {p} is listed twice"),
+                format!("parameter {name} is listed twice"),
             ));
         }
         channels.push(p);
@@ -326,8 +431,23 @@ pub fn parse_load_profile_csv(text: &str) -> Result<ProjectLoadProfile, IoError>
         }
         values.push(row);
     }
+    // The project's parameters first, then those of the circuit, each in the order of the file.
+    let place = |k: &usize| matches!(channels[*k], Column::Circuit(_));
+    let mut order: Vec<usize> = (0..channels.len()).collect();
+    order.sort_by_key(place);
+    let values = (values.into_iter())
+        .map(|row: Vec<f64>| order.iter().map(|&k| row[k]).collect())
+        .collect();
+    let (mut parameters, mut circuit_channels) = (Vec::new(), Vec::new());
+    for c in channels {
+        match c {
+            Column::Parameter(p) => parameters.push(p),
+            Column::Circuit(c) => circuit_channels.push(c),
+        }
+    }
     let p = ProjectLoadProfile {
-        channels,
+        channels: parameters,
+        circuit_channels,
         time,
         values,
         interpolation: ProfileInterpolation::Step,
@@ -344,11 +464,31 @@ pub fn parse_load_profile_csv(text: &str) -> Result<ProjectLoadProfile, IoError>
 
 /// Writes the time series of `profile` as CSV in the format of [`parse_load_profile_csv`]
 /// (header with SI units, shortest round-trip number format); parsing the text gives the same
-/// channels, times and values. Interpolation, `repeat` and the options are not written.
+/// channels, times and values. Interpolation, `repeat` and the options are not written. The columns of
+/// an own circuit have no unit here: [`load_profile_csv_for`].
 pub fn load_profile_csv(profile: &ProjectLoadProfile) -> String {
+    write_csv(profile, |_| None)
+}
+
+/// [`load_profile_csv`] of a profile of `project`: the parameters of its own circuit have their units
+/// too, as [`parse_load_profile_csv_for`] needs them.
+pub fn load_profile_csv_for(profile: &ProjectLoadProfile, project: &Project) -> String {
+    write_csv(profile, |c| c.unit(project).ok())
+}
+
+fn write_csv(
+    profile: &ProjectLoadProfile,
+    unit: impl Fn(&CircuitChannel) -> Option<&'static str>,
+) -> String {
     let mut s = String::from("time [s]");
     for c in &profile.channels {
         s.push_str(&format!(";{c} [{}]", c.unit()));
+    }
+    for c in &profile.circuit_channels {
+        s.push_str(&format!(";{c}"));
+        if let Some(u) = unit(c) {
+            s.push_str(&format!(" [{u}]"));
+        }
     }
     s.push('\n');
     for (t, row) in profile.time.iter().zip(&profile.values) {
@@ -365,7 +505,8 @@ pub fn load_profile_csv(profile: &ProjectLoadProfile) -> String {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MissionEvaluation {
     /// [`crate::PartRef::id`] of each heat source of the result, in study order (buck / half
-    /// bridge and boost: high side, low side; B6: six IGBTs, then six diodes).
+    /// bridge and boost: high side, low side; B6: six IGBTs, then six diodes). Own circuit: the names of
+    /// the devices as in [`crate::CircuitDeviceResult::name`].
     pub devices: Vec<String>,
     /// The core's mission result (junction temperatures in °C, losses in W, energies in J,
     /// rainflow cycles; series indexed like `devices`).
@@ -435,6 +576,9 @@ pub fn evaluate_mission_observed(
         IoError::Invalid("the project has no load_profile (simulation mode 4)".into())
     })?;
     let profile = spec.to_core()?;
+    if matches!(project.study, Study::Circuit { .. }) {
+        return circuit_mission(doc, spec, &profile, observer);
+    }
     // Every channel must exist for this project (fails early, before the first step).
     let mut work = project.clone();
     for (c, &ch) in spec.channels.iter().enumerate() {
@@ -662,6 +806,139 @@ pub fn evaluate_mission_observed(
     };
     Ok(MissionEvaluation {
         devices: ids,
+        result,
+        lifetime,
+    })
+}
+
+/// Largest distance in K of a junction temperature from that of a simulation whose waveforms are used
+/// for it. The device models always use the present temperature; the waveforms depend on it only through
+/// the on-state voltages.
+const REFRESH: f64 = 20.0;
+
+/// Largest number of simulations of a load profile of an own circuit.
+pub const MAX_PROFILE_SIMULATIONS: usize = 200;
+
+/// Simulation mode 4 of an own circuit (module docs).
+fn circuit_mission(
+    doc: &ProjectDocument,
+    spec: &ProjectLoadProfile,
+    profile: &LoadProfile,
+    observer: &mut dyn FnMut(MissionProgress) -> Control,
+) -> Result<MissionEvaluation, IoError> {
+    let project = &doc.project;
+    let calc = IoError::Calculation;
+    let invalid = |m: String| IoError::Invalid(format!("load profile: {m}"));
+    let run_error = |e: CircuitRunError| match e {
+        CircuitRunError::Solver(e) => IoError::Calculation(e),
+        e => IoError::Invalid(e.to_string()),
+    };
+    let Study::Circuit {
+        schematic,
+        junction_temperature,
+        ..
+    } = &project.study
+    else {
+        return Err(crate::evaluate::circuit_unsupported());
+    };
+    if junction_temperature.is_some() {
+        return Err(invalid(
+            "it calculates the junction temperatures: remove the fixed junction temperature of the \
+             study"
+                .into(),
+        ));
+    }
+    if let Some(p) = (spec.channels.iter()).find(|p| **p != ProjectParameter::AmbientTemperature) {
+        return Err(invalid(format!(
+            "an own circuit has no parameter {p}: use the parameters of its symbols"
+        )));
+    }
+    for (k, c) in spec.circuit_channels.iter().enumerate() {
+        crate::circuit_project::check_circuit_target(project, &c.symbol, &c.parameter)
+            .map_err(|m| IoError::Invalid(format!("load_profile.circuit_channels[{k}]: {m}")))?;
+        if (schematic.symbols.iter()).any(|s| s.name == c.symbol && s.data.kind().is_thermal()) {
+            return Err(invalid(format!(
+                "{c}: the thermal network does not change with time"
+            )));
+        }
+    }
+    let devs = devices(project, &doc.components, schematic).map_err(run_error)?;
+    if devs.is_empty() {
+        return Err(invalid(
+            "it needs a semiconductor with a library part".into(),
+        ));
+    }
+    let netlist = (schematic.to_circuit()).map_err(|e| IoError::Invalid(e.to_string()))?;
+    let c_sink = Some(spec.c_sink.unwrap_or(0.0));
+    let net = device_network(project, schematic, &netlist.thermal, &devs, c_sink);
+    let net = net.map_err(run_error)?.thermal;
+    let mut thermal =
+        ThermalTransient::network(&net.network, &net.device_nodes, ThermalScheme::Exponential)
+            .map_err(calc)?;
+    let specs: Vec<DeviceSpec> = devs.iter().map(|d| d.spec.clone()).collect();
+    let observer = RefCell::new(observer);
+    let last = Cell::new(MissionProgress::start(profile.duration()));
+    let mut work = project.clone();
+    let mut simulate = |op: &[f64], t_j: &[f64]| -> Result<OperatingPointRun, IoError> {
+        for (c, &x) in spec.circuit_channels.iter().zip(op) {
+            set_circuit_target(&mut work, &c.symbol, &c.parameter, x).map_err(invalid)?;
+        }
+        let Study::Circuit {
+            schematic,
+            analysis,
+            ..
+        } = &work.study
+        else {
+            return Err(crate::evaluate::circuit_unsupported());
+        };
+        let now = devices(&work, &doc.components, schematic).map_err(run_error)?;
+        if now.iter().zip(&specs).any(|(d, s)| d.spec != *s) {
+            return Err(invalid(
+                "a channel cannot change the model of a semiconductor".into(),
+            ));
+        }
+        let netlist = (schematic.to_circuit()).map_err(|e| IoError::Invalid(e.to_string()))?;
+        let plan = Plan::new(analysis, schematic, &netlist).map_err(run_error)?;
+        let mut circuit = netlist.circuit;
+        apply_junction_temperatures(&mut circuit, &specs, t_j).map_err(calc)?;
+        // The time stands still while the circuit runs; the observer can still stop it.
+        let (waveforms, window, _) = plan
+            .integrate(&circuit, &mut |_| (observer.borrow_mut())(last.get()))
+            .map_err(|e| run_error(plan.error(e)))?;
+        Ok((circuit, waveforms, window))
+    };
+    let mut losses =
+        OperatingPointLosses::new(&specs, REFRESH, MAX_PROFILE_SIMULATIONS, |op, t_j| {
+            simulate(op, t_j).map_err(to_core_error)
+        })
+        .map_err(calc)?;
+    let first = spec.channels.len();
+    let result = simulate_mission_attached(
+        profile,
+        &mut thermal,
+        &[],
+        |_, op, t_j| {
+            let l = losses.losses(&op[first..], t_j)?;
+            Ok(l.devices.iter().map(|d| d.losses.total()).collect())
+        },
+        &spec.mission_options(net.t_ambient),
+        &mut |p| {
+            last.set(p);
+            (observer.borrow_mut())(p)
+        },
+    )
+    .map_err(calc)?;
+    let sources: Vec<usize> = (0..specs.len()).collect();
+    let lifetime = match &spec.lifetime {
+        Some(model) => mission_lifetime(model, &result, &sources, profile.duration())
+            .map_err(calc)?
+            .into_iter()
+            .map(Some)
+            .collect(),
+        None => Vec::new(),
+    };
+    Ok(MissionEvaluation {
+        devices: specs.iter().map(|s| s.name.clone()).collect(),
         result,
         lifetime,
     })

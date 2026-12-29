@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jouleon_core::circuit::{Circuit, NodeId};
 
+use super::thermal::{self, ThermalNetlist};
 use super::{Diagnostic, GridPoint, Schematic, Severity, SymbolData};
 
 /// Nets and diagnostics of a schematic.
@@ -16,6 +17,8 @@ pub(super) struct Analysis {
     pub nodes: Vec<String>,
     /// Connectivity of every wire, pin and junction ([`super::SchematicNets`]).
     pub nets: super::SchematicNets,
+    /// The thermal network.
+    pub thermal: ThermalNetlist,
 }
 
 struct UnionFind(Vec<usize>);
@@ -276,6 +279,12 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
 
     // --- Element pins per net.
     let is_el: Vec<bool> = s.symbols.iter().map(|y| y.kind().is_element()).collect();
+    let mut thermal_nets: BTreeSet<usize> = BTreeSet::new();
+    for (k, y) in s.symbols.iter().enumerate() {
+        if y.kind().is_thermal() {
+            thermal_nets.extend((0..pins[k].len()).map(|j| uf.find(pin_item[k] + j)));
+        }
+    }
     let mut el_pins: BTreeMap<usize, usize> = BTreeMap::new();
     for (k, p) in pins.iter().enumerate() {
         if is_el[k] {
@@ -320,7 +329,8 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
         } else {
             net_label.insert(root, net);
         }
-        if !el_pins.contains_key(&root) && Some(root) != ground_root {
+        let used = el_pins.contains_key(&root) || thermal_nets.contains(&root);
+        if !used && Some(root) != ground_root {
             sym_diag(
                 &mut diags,
                 Severity::Warning,
@@ -393,7 +403,7 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
         match &y.data {
             SymbolData::Ground => {
                 let root = uf.find(pin_item[k]);
-                if !el_pins.contains_key(&root) {
+                if !el_pins.contains_key(&root) && !thermal_nets.contains(&root) {
                     sym_diag(
                         &mut diags,
                         Severity::Warning,
@@ -425,7 +435,7 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
                 } else {
                     probe_names.insert(&y.name, k);
                 }
-                if pin_node[k][0].is_none() {
+                if pin_node[k][0].is_none() && !thermal_nets.contains(&uf.find(pin_item[k])) {
                     sym_diag(
                         &mut diags,
                         Severity::Warning,
@@ -433,6 +443,35 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
                         None,
                         format!("{label}: the probe is on no net of the circuit"),
                     );
+                }
+                continue;
+            }
+            // The rest of the thermal symbols is checked with their network.
+            _ if y.kind().is_thermal() => {
+                if y.name.is_empty() {
+                    if !matches!(y.data, SymbolData::ThermalAmbient) {
+                        sym_diag(
+                            &mut diags,
+                            Severity::Error,
+                            k,
+                            None,
+                            format!("{label}: needs a name"),
+                        );
+                    }
+                } else if let Some(&f) = names.get(&y.name) {
+                    sym_diag(
+                        &mut diags,
+                        Severity::Error,
+                        k,
+                        None,
+                        format!(
+                            "{label}: the name is also used by {} at {}",
+                            s.symbols[f].label(),
+                            s.symbols[f].position
+                        ),
+                    );
+                } else {
+                    names.insert(y.name.clone(), k);
                 }
                 continue;
             }
@@ -521,6 +560,16 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
                 sym_diag(
                     &mut diags,
                     Severity::Error,
+                    k,
+                    None,
+                    format!("{label}: {m}"),
+                );
+            } else if let Some(m) = (y.data.characteristic().ok().flatten())
+                .and_then(|curve| y.data.nominal_differs(&curve))
+            {
+                sym_diag(
+                    &mut diags,
+                    Severity::Warning,
                     k,
                     None,
                     format!("{label}: {m}"),
@@ -761,6 +810,23 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
             }
         }
     }
+    let root: Vec<Vec<usize>> = pins
+        .iter()
+        .enumerate()
+        .map(|(k, p)| (0..p.len()).map(|j| uf.find(pin_item[k] + j)).collect())
+        .collect();
+    let (network, problems) = thermal::extract(
+        s,
+        &thermal::Nets {
+            root: &root,
+            electrical: el_pins.keys().copied().collect(),
+            ground: ground_root,
+            labels: &net_label,
+        },
+    );
+    for (severity, k, pin, m) in problems {
+        sym_diag(&mut diags, severity, k, pin.map(|j| pins[k][j]), m);
+    }
     // Stable order: wire diagnostics (no symbol) first, then by symbol index.
     diags.sort_by_key(|d| (d.symbol.is_some(), d.symbol.unwrap_or(0)));
     Analysis {
@@ -768,5 +834,6 @@ pub(super) fn analyse(s: &Schematic) -> Analysis {
         pin_node,
         nodes,
         nets,
+        thermal: network,
     }
 }

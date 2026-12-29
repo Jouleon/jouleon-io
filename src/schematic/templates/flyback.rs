@@ -166,10 +166,7 @@ pub(super) fn schematic(study: &Study, c_out: Option<f64>) -> Result<Schematic, 
         // Output capacitor: out (26, 8) to ground (26, 12).
         sym(
             "C",
-            SymbolData::Capacitor {
-                c: c_out,
-                v0: op.v_out,
-            },
+            SymbolData::capacitor(c_out, op.v_out),
             26,
             10,
             Rotation::R0,

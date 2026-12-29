@@ -339,7 +339,7 @@ fn links(
     let given = |x: f64| (x > 0.0).then_some(x);
     let capacitor = |c: f64, v0: f64, esr: f64, esl: f64| NewPart {
         prefix: "C",
-        data: SymbolData::Capacitor { c, v0 },
+        data: SymbolData::capacitor(c, v0),
         parasitics: Parasitics {
             esr: given(esr),
             esl: given(esl),
@@ -358,7 +358,7 @@ fn links(
         if v.l_dm_line > 0.0 {
             let l = |i0: f64| NewPart {
                 prefix: "L",
-                data: SymbolData::Inductor { l: v.l_dm_line, i0 },
+                data: SymbolData::inductor(v.l_dm_line, i0),
                 parasitics: Parasitics {
                     r_par: given(x.c_par).map(|c| x.q_self * (v.l_dm_line / c).sqrt()),
                     ..winding()
