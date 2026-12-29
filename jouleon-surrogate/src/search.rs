@@ -1,5 +1,7 @@
 //! The surrogate-assisted minimisation loop.
 
+use std::cell::RefCell;
+
 use jouleon_core::optimize::{
     latin_hypercube, minimize, pareto_front, ConstraintMode, Control, Evaluation, EvaluationRecord,
     OptimizeOptions, Parameter, ParameterKind, ScalarMethod,
@@ -20,6 +22,16 @@ type Predicted = (Vec<f64>, Vec<f64>, f64);
 
 /// Largest number of parameters [`surrogate_minimize`] accepts (count).
 pub const MAX_PARAMETERS: usize = 6;
+
+/// With a cheap model: points of the first start sample per parameter (count, at least
+/// [`SurrogateOptions::min_samples`] in total). The full sample follows when the cheap model does not help.
+const CHEAP_SAMPLES_PER_PARAMETER: usize = 5;
+/// With a cheap model in use: most candidates per round, because each one runs the cheap model (count).
+const CHEAP_CANDIDATES: usize = 1000;
+/// With a cheap model in use: most kernel checks of the best and of the most uncertain points per round (count).
+const CHEAP_CHECKS: (usize, usize) = (4, 2);
+/// With a cheap model in use: position tolerance of the local refinement (normalised units).
+const CHEAP_REFINE_X_TOL: f64 = 1e-3;
 
 /// Position tolerance of the local refinement on the surrogate (normalised units).
 const REFINE_X_TOL: f64 = 1e-6;
@@ -263,6 +275,9 @@ pub struct SurrogateResult {
     pub converged: bool,
     /// The model used.
     pub model: ModelKind,
+    /// True when the last fit of the objective learned the deviation from the cheap model
+    /// ([`surrogate_minimize_with_cheap_model`]).
+    pub cheap_model_used: bool,
 }
 
 impl SurrogateResult {
@@ -311,6 +326,11 @@ struct Loop<'a> {
     n_obj: Option<usize>,
     n_con: usize,
     oracle: &'a mut BatchOracle<'a>,
+    /// Cheap model with the outputs of the kernel, `None` without one.
+    cheap: Option<RefCell<&'a mut BatchOracle<'a>>>,
+    /// Outputs of the cheap model at every evaluated point (objectives, then constraints), `None` where it
+    /// failed; empty without a cheap model.
+    cheap_values: Vec<Option<Vec<f64>>>,
     observer: &'a mut dyn FnMut(SurrogateProgress) -> Control,
 }
 
@@ -355,6 +375,24 @@ impl Loop<'_> {
             }
         }
         best
+    }
+
+    /// Outputs of the cheap model at the normalised points `zs`; `None` where it fails.
+    fn cheap_at(&self, zs: &[Vec<f64>]) -> Vec<Option<Vec<f64>>> {
+        let Some(cheap) = &self.cheap else {
+            return vec![None; zs.len()];
+        };
+        let xs: Vec<Vec<f64>> = zs.iter().map(|z| self.scaling.from_unit(z)).collect();
+        let mut out: Vec<Option<Vec<f64>>> = (cheap.borrow_mut())(&xs)
+            .into_iter()
+            .map(|r| {
+                let ev = r.ok()?;
+                let y = [ev.objectives, ev.constraints].concat();
+                y.iter().all(|v| v.is_finite()).then_some(y)
+            })
+            .collect();
+        out.resize(zs.len(), None);
+        out
     }
 
     fn progress(&self, phase: SurrogatePhase, round: usize) -> SurrogateProgress {
@@ -492,10 +530,51 @@ impl Loop<'_> {
             self.z.push(z);
             self.merits.push(merit);
         }
+        if self.cheap.is_some() {
+            let more = self.cheap_at(&self.z[self.cheap_values.len()..]);
+            self.cheap_values.extend(more);
+        }
         let mut p = self.progress(phase, round);
         p.batch_size = size;
         p.batch_done = size;
         self.report(p)
+    }
+}
+
+/// What the model learns of an output y with the value c of the cheap model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Learned {
+    /// y itself.
+    Value,
+    /// y − c.
+    Difference,
+    /// y/c, for c > 0.
+    Ratio,
+}
+
+impl Learned {
+    fn forward(self, y: f64, c: f64) -> f64 {
+        match self {
+            Learned::Value => y,
+            Learned::Difference => y - c,
+            Learned::Ratio => y / c,
+        }
+    }
+
+    fn inverse(self, v: f64, c: f64) -> f64 {
+        match self {
+            Learned::Value => v,
+            Learned::Difference => v + c,
+            Learned::Ratio => v * c,
+        }
+    }
+
+    /// Change of y per change of the learned value.
+    fn slope(self, c: f64) -> f64 {
+        match self {
+            Learned::Ratio => c.abs(),
+            _ => 1.0,
+        }
     }
 }
 
@@ -504,23 +583,42 @@ struct Fitted {
     model: Box<dyn SurrogateModel>,
     out: OutputScaling,
     n_obj: usize,
+    /// Per output: what the model has learned.
+    learned: Vec<Learned>,
 }
 
 impl Fitted {
+    /// True when the search needs the cheap model.
+    fn needs_cheap(&self) -> bool {
+        self.learned.iter().any(|l| *l != Learned::Value)
+    }
+
     /// Per point: means and stds in the caller's units, and the objective's std in
     /// standardised units (for ranking uncertainty).
-    fn predict(&self, zs: &[Vec<f64>], obj: usize) -> Result<Vec<Predicted>> {
+    fn predict(&self, lp: &Loop<'_>, zs: &[Vec<f64>], obj: usize) -> Result<Vec<Predicted>> {
+        let k = self.learned.len();
+        let cheap = if self.needs_cheap() {
+            lp.cheap_at(zs)
+        } else {
+            vec![Some(vec![0.0; k]); zs.len()]
+        };
         Ok(self
             .model
             .predict(zs)?
             .into_iter()
-            .map(|p| {
+            .zip(cheap)
+            .map(|(p, c)| {
+                // No estimate where the cheap model fails: the last choice, and not uncertain.
+                let Some(c) = c.filter(|c| c.len() == k) else {
+                    return (vec![f64::INFINITY; k], vec![0.0; k], 0.0);
+                };
                 let s_obj = p.std[obj];
-                (
-                    self.out.inverse(&p.mean),
-                    self.out.inverse_std(&p.std),
-                    s_obj,
-                )
+                let (mut mean, mut std) = (self.out.inverse(&p.mean), self.out.inverse_std(&p.std));
+                for (j, l) in self.learned.iter().enumerate() {
+                    mean[j] = l.inverse(mean[j], c[j]);
+                    std[j] *= l.slope(c[j]);
+                }
+                (mean, std, s_obj)
             })
             .collect())
     }
@@ -579,6 +677,75 @@ pub fn surrogate_minimize(
     oracle: &mut BatchOracle<'_>,
     observer: &mut dyn FnMut(SurrogateProgress) -> Control,
 ) -> Result<SurrogateResult> {
+    minimize_with(parameters, options, oracle, None, observer)
+}
+
+/// [`surrogate_minimize`] with a cheap model of the kernel, such as closed-form losses for a simulated
+/// converter: `cheap(xs)` returns the same objectives and constraints in the same units, less exact, in
+/// well below a thousandth of the time of all kernel runs together (it runs a few thousand times). It may fail
+/// at single points.
+///
+/// The RBF then learns, per output, the ratio or the difference to the cheap model instead of the value, if
+/// that is better in the leave-one-out test on the kernel points (multi-fidelity surrogate with a
+/// multiplicative or additive correction: M. C. Kennedy, A. O'Hagan, Biometrika 87 (2000) 1; A. I. J.
+/// Forrester, A. Sóbester, A. J. Keane, Proc. R. Soc. A 463 (2007) 3251). The deviation is smoother than the
+/// value, so a quarter of the start sample and fewer checks per round are enough. If the cheap model does not
+/// help for the objective, the rest of the start sample follows and the call goes on as
+/// [`surrogate_minimize`]. [`ModelKind::Mlp`] does not use the cheap model.
+///
+/// Errors: those of [`surrogate_minimize`].
+pub fn surrogate_minimize_with_cheap_model(
+    parameters: &[Parameter],
+    options: &SurrogateOptions,
+    oracle: &mut BatchOracle<'_>,
+    cheap: &mut BatchOracle<'_>,
+    observer: &mut dyn FnMut(SurrogateProgress) -> Control,
+) -> Result<SurrogateResult> {
+    let cheap = (options.model == ModelKind::Rbf).then_some(cheap);
+    minimize_with(parameters, options, oracle, cheap, observer)
+}
+
+/// Points of a Latin hypercube with `n` points that are new and distinct.
+fn start_sample(lp: &Loop<'_>, n: usize, seed: u64) -> Vec<Vec<f64>> {
+    let mut start: Vec<Vec<f64>> = Vec::with_capacity(n);
+    for u in latin_hypercube(n, lp.parameters.len(), seed) {
+        let z: Vec<f64> = u.iter().map(|v| 2.0 * v - 1.0).collect();
+        let z = lp.scaling.snap(&z);
+        if lp.is_new(&z, &start) {
+            start.push(z);
+        }
+    }
+    start
+}
+
+/// Orders points so that every first part of them is spread out: each point is the one farthest from all
+/// earlier ones (greedy maximin, T. F. Gonzalez, Theor. Comput. Sci. 38 (1985) 293), beginning at the centre.
+fn spread_first(points: &mut [Vec<f64>]) {
+    let Some(first) = points.first() else {
+        return;
+    };
+    let centre = vec![0.0; first.len()];
+    let mut nearest: Vec<f64> = points.iter().map(|p| -cheb(p, &centre)).collect();
+    for k in 0..points.len() {
+        let next = (k..points.len())
+            .max_by(|&a, &b| nearest[a].total_cmp(&nearest[b]).then(b.cmp(&a)))
+            .unwrap_or(k);
+        points.swap(k, next);
+        nearest.swap(k, next);
+        for i in k + 1..points.len() {
+            let d = cheb(&points[i], &points[k]);
+            nearest[i] = if k == 0 { d } else { nearest[i].min(d) };
+        }
+    }
+}
+
+fn minimize_with<'a>(
+    parameters: &'a [Parameter],
+    options: &'a SurrogateOptions,
+    oracle: &'a mut BatchOracle<'_>,
+    cheap: Option<&'a mut BatchOracle<'_>>,
+    observer: &'a mut dyn FnMut(SurrogateProgress) -> Control,
+) -> Result<SurrogateResult> {
     options.validate()?;
     if parameters.is_empty() || parameters.len() > MAX_PARAMETERS {
         return Err(Error::InvalidParameter(format!(
@@ -599,6 +766,8 @@ pub fn surrogate_minimize(
         n_obj: None,
         n_con: 0,
         oracle,
+        cheap: cheap.map(|c| RefCell::new(c as &mut BatchOracle<'_>)),
+        cheap_values: Vec::new(),
         observer,
     };
 
@@ -606,18 +775,20 @@ pub fn surrogate_minimize(
     let n0 = options
         .min_samples
         .max(options.samples_per_parameter.saturating_mul(d));
-    let mut start: Vec<Vec<f64>> = Vec::with_capacity(n0);
-    for u in latin_hypercube(n0, d, options.seed) {
-        let z: Vec<f64> = u.iter().map(|v| 2.0 * v - 1.0).collect();
-        let z = lp.scaling.snap(&z);
-        if lp.is_new(&z, &start) {
-            start.push(z);
-        }
-    }
+    let few = (options.min_samples.max(CHEAP_SAMPLES_PER_PARAMETER * d)).min(n0);
+    let mut start = start_sample(&lp, n0, options.seed);
+    // Points of the start sample that are left for the case that the cheap model does not help.
+    let mut left = if lp.cheap.is_some() && few < start.len() {
+        spread_first(&mut start);
+        start.split_off(few)
+    } else {
+        Vec::new()
+    };
     let n = start.len();
     lp.evaluate(start, 0, vec![CheckRole::Initial; n], vec![None; n])?;
 
     let mut converged = false;
+    let mut cheap_model_used = false;
     let mut rounds = 0;
     for round in 1..=options.max_rounds {
         let Some((_, best_before)) = lp.best() else {
@@ -627,7 +798,18 @@ pub fn surrogate_minimize(
         // 2. Fit.
         let p = lp.progress(SurrogatePhase::Fitting, round);
         lp.report(p)?;
-        let fitted = fit(&lp, n_obj)?;
+        let mut fitted = fit(&lp, n_obj);
+        let helps = |f: &Fitted| f.learned[options.objective] != Learned::Value;
+        if fitted.as_ref().is_ok_and(helps) {
+            left.clear();
+        } else if !left.is_empty() {
+            let more = std::mem::take(&mut left);
+            let n = more.len();
+            lp.evaluate(more, 0, vec![CheckRole::Initial; n], vec![None; n])?;
+            fitted = fit(&lp, n_obj);
+        }
+        let fitted = fitted?;
+        cheap_model_used = helps(&fitted);
         // 3. Search.
         let p = lp.progress(SurrogatePhase::Searching, round);
         lp.report(p)?;
@@ -682,6 +864,7 @@ pub fn surrogate_minimize(
         rounds,
         converged,
         model: options.model,
+        cheap_model_used,
         history: lp.history,
     })
 }
@@ -705,16 +888,12 @@ fn fit(lp: &Loop<'_>, n_obj: usize) -> Result<Fitted> {
     let d = lp.parameters.len();
     let mut zs = Vec::new();
     let mut ys = Vec::new();
-    for (r, z) in lp.history.iter().zip(&lp.z) {
+    let mut cs = Vec::new();
+    for (i, (r, z)) in lp.history.iter().zip(&lp.z).enumerate() {
         if let Some(ev) = &r.record.evaluation {
             zs.push(z.clone());
-            ys.push(
-                ev.objectives
-                    .iter()
-                    .chain(&ev.constraints)
-                    .copied()
-                    .collect::<Vec<f64>>(),
-            );
+            ys.push([ev.objectives.as_slice(), &ev.constraints].concat());
+            cs.push(lp.cheap_values.get(i).cloned().flatten());
         }
     }
     if zs.len() < d + 2 {
@@ -722,7 +901,20 @@ fn fit(lp: &Loop<'_>, n_obj: usize) -> Result<Fitted> {
             iterations: lp.history.len(),
         });
     }
-    clip_large_values(&mut ys, n_obj);
+    let k = ys[0].len();
+    let mut learned = vec![Learned::Value; k];
+    if cs.iter().flatten().all(|c| c.len() == k) && cs.iter().flatten().count() >= d + 2 {
+        let with: Vec<usize> = (0..cs.len()).filter(|&i| cs[i].is_some()).collect();
+        let z: Vec<Vec<f64>> = with.iter().map(|&i| zs[i].clone()).collect();
+        let y: Vec<Vec<f64>> = with.iter().map(|&i| ys[i].clone()).collect();
+        let c: Vec<Vec<f64>> = cs.iter().flatten().cloned().collect();
+        learned = choose_learned(&z, &y, &c, n_obj)?;
+        if learned.iter().any(|l| *l != Learned::Value) {
+            (zs, ys) = (z, y);
+            cs = c.into_iter().map(Some).collect();
+        }
+    }
+    transform(&mut ys, &cs, &learned, n_obj);
     let out = OutputScaling::fit(&ys)?;
     let ys: Vec<Vec<f64>> = ys.iter().map(|y| out.forward(y)).collect();
     let mut model: Box<dyn SurrogateModel> = match lp.opts.model {
@@ -730,7 +922,69 @@ fn fit(lp: &Loop<'_>, n_obj: usize) -> Result<Fitted> {
         ModelKind::Mlp => Box::new(MlpEnsemble::new(lp.opts.mlp.clone())),
     };
     model.fit(&zs, &ys)?;
-    Ok(Fitted { model, out, n_obj })
+    Ok(Fitted {
+        model,
+        out,
+        n_obj,
+        learned,
+    })
+}
+
+/// Replaces the outputs `ys` by what the model learns of them. Outputs that are learned themselves are
+/// clipped ([`clip_large_values`]); a deviation has no large values where the cheap model follows.
+fn transform(ys: &mut [Vec<f64>], cs: &[Option<Vec<f64>>], learned: &[Learned], n_obj: usize) {
+    let mut clipped = ys.to_vec();
+    clip_large_values(&mut clipped, n_obj);
+    for ((y, clipped), c) in ys.iter_mut().zip(clipped).zip(cs) {
+        for (j, l) in learned.iter().enumerate() {
+            y[j] = match (l, c) {
+                (Learned::Value, _) | (_, None) => clipped[j],
+                (l, Some(c)) => l.forward(y[j], c[j]),
+            };
+        }
+    }
+}
+
+/// Per output, what predicts the kernel best from the cheap model in the leave-one-out test of the RBF
+/// ([`RbfModel::leave_one_out`]). Only points with an output up to the median count: large values are clipped in the
+/// fit of the value itself, and the minimum lies among the small ones.
+fn choose_learned(
+    z: &[Vec<f64>],
+    y: &[Vec<f64>],
+    c: &[Vec<f64>],
+    n_obj: usize,
+) -> Result<Vec<Learned>> {
+    let k = y[0].len();
+    let positive = |rows: &[Vec<f64>], j: usize| rows.iter().all(|r| r[j] > 0.0);
+    let mut best = vec![(f64::INFINITY, Learned::Value); k];
+    let cs: Vec<Option<Vec<f64>>> = c.iter().cloned().map(Some).collect();
+    for kind in [Learned::Value, Learned::Difference, Learned::Ratio] {
+        let learned: Vec<Learned> = (0..k)
+            .map(|j| match kind {
+                Learned::Ratio if !(positive(y, j) && positive(c, j)) => Learned::Difference,
+                _ => kind,
+            })
+            .collect();
+        let mut t = y.to_vec();
+        transform(&mut t, &cs, &learned, n_obj);
+        let out = OutputScaling::fit(&t)?;
+        let t: Vec<Vec<f64>> = t.iter().map(|r| out.forward(r)).collect();
+        let mut model = RbfModel::new();
+        model.fit(z, &t)?;
+        for (j, b) in best.iter_mut().enumerate() {
+            let mut col: Vec<f64> = y.iter().map(|r| r[j]).collect();
+            col.sort_by(f64::total_cmp);
+            let median = col[(col.len() - 1) / 2];
+            let error: f64 = (model.leave_one_out(j).iter().zip(y).zip(c))
+                .filter(|((_, y), _)| y[j] <= median)
+                .map(|((e, _), c)| (e * out.scale[j] * learned[j].slope(c[j])).powi(2))
+                .sum();
+            if error < b.0 {
+                *b = (error, learned[j]);
+            }
+        }
+    }
+    Ok(best.into_iter().map(|(_, l)| l).collect())
 }
 
 /// Clips large output values before the fit (Regis & Shoemaker, INFORMS J. Comput. 19 (2007)
@@ -800,7 +1054,11 @@ fn refine(lp: &Loop<'_>, fitted: &Fitted, start: &[f64]) -> Vec<f64> {
         objective: 0,
         constraint_mode: lp.opts.constraint_mode,
         scalar_method: ScalarMethod::Brent,
-        x_tol: REFINE_X_TOL,
+        x_tol: if fitted.needs_cheap() {
+            CHEAP_REFINE_X_TOL
+        } else {
+            REFINE_X_TOL
+        },
         max_evaluations: REFINE_BUDGET,
     };
     let obj = lp.opts.objective;
@@ -823,7 +1081,7 @@ fn refine(lp: &Loop<'_>, fitted: &Fitted, start: &[f64]) -> Vec<f64> {
                 for (k, &i) in block.iter().enumerate() {
                     z[i] = y[k];
                 }
-                let p = fitted.predict(&[z], obj)?;
+                let p = fitted.predict(lp, &[z], obj)?;
                 let mean = &p[0].0;
                 Ok(Evaluation {
                     objectives: vec![mean[obj]],
@@ -850,15 +1108,21 @@ fn search(lp: &Loop<'_>, fitted: &Fitted, round: usize) -> Result<Plan> {
     let d = lp.parameters.len();
     let obj = opts.objective;
     let n_obj = fitted.n_obj;
-    let cz: Vec<Vec<f64>> =
-        latin_hypercube(opts.candidates, d, derive_seed(opts.seed, round as u64))
-            .into_iter()
-            .map(|u| {
-                lp.scaling
-                    .snap(&u.iter().map(|v| 2.0 * v - 1.0).collect::<Vec<f64>>())
-            })
-            .collect();
-    let cp = fitted.predict(&cz, obj)?;
+    let (mut candidates, mut check_best, mut check_uncertain) =
+        (opts.candidates, opts.check_best, opts.check_uncertain);
+    if fitted.needs_cheap() {
+        candidates = candidates.min(CHEAP_CANDIDATES);
+        check_best = check_best.min(CHEAP_CHECKS.0);
+        check_uncertain = check_uncertain.min(CHEAP_CHECKS.1);
+    }
+    let cz: Vec<Vec<f64>> = latin_hypercube(candidates, d, derive_seed(opts.seed, round as u64))
+        .into_iter()
+        .map(|u| {
+            lp.scaling
+                .snap(&u.iter().map(|v| 2.0 * v - 1.0).collect::<Vec<f64>>())
+        })
+        .collect();
+    let cp = fitted.predict(lp, &cz, obj)?;
     let rank = |mean: &[f64]| lp.rank(mean[obj], &mean[n_obj..]);
     let cr: Vec<Rank> = cp.iter().map(|(m, _, _)| rank(m)).collect();
     let mut order: Vec<usize> = (0..cz.len()).collect();
@@ -878,7 +1142,7 @@ fn search(lp: &Loop<'_>, fitted: &Fitted, round: usize) -> Result<Plan> {
         starts.push(lp.z[b].clone());
     }
     let refined: Vec<Vec<f64>> = starts.iter().map(|s| refine(lp, fitted, s)).collect();
-    let rp = fitted.predict(&refined, obj)?;
+    let rp = fitted.predict(lp, &refined, obj)?;
 
     // Pool of refined points and candidates, best first (stable sort: refined points win
     // ties with candidates).
@@ -902,7 +1166,7 @@ fn search(lp: &Loop<'_>, fitted: &Fitted, round: usize) -> Result<Plan> {
     let mut estimates = Vec::new();
     let (star_z, star_pred) = (pool[0].0.clone(), pool[0].1[obj]);
     for (z, m, s, _) in &pool {
-        if points.len() >= opts.check_best {
+        if points.len() >= check_best {
             break;
         }
         if lp.is_new(z, &points) {
@@ -924,12 +1188,12 @@ fn search(lp: &Loop<'_>, fitted: &Fitted, round: usize) -> Result<Plan> {
     };
 
     // Most uncertain candidates (objective std, standardised units).
-    if opts.check_uncertain > 0 {
+    if check_uncertain > 0 {
         let mut by_std: Vec<usize> = (0..cz.len()).collect();
         by_std.sort_by(|&a, &b| cp[b].2.total_cmp(&cp[a].2).then(a.cmp(&b)));
         let mut taken = 0;
         for i in by_std {
-            if taken >= opts.check_uncertain {
+            if taken >= check_uncertain {
                 break;
             }
             if lp.is_new(&cz[i], &points) {

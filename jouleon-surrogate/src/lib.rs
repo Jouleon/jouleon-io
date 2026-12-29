@@ -13,6 +13,8 @@
 //! - [`surrogate_minimize`]: Latin hypercube start sample, fit, search on the surrogate, kernel
 //!   check of the best and the most uncertain candidates, repeat until kernel and prediction
 //!   agree (docs/surrogate.md).
+//! - [`surrogate_minimize_with_cheap_model`]: the same with a cheap, less exact model of the kernel; the
+//!   surrogate then learns the deviation from it and needs fewer kernel runs.
 //!
 //! No I/O, no threads, no global state; builds for aarch64-linux-android and wasm32.
 
@@ -30,8 +32,9 @@ pub use mlp::{MlpEnsemble, MlpOptions};
 pub use rbf::{RbfModel, RBF_RIDGE};
 pub use scaling::{AxisScaling, InputScaling, OutputScaling};
 pub use search::{
-    surrogate_minimize, BatchOracle, CheckRole, SurrogateEstimate, SurrogateOptions,
-    SurrogatePhase, SurrogateProgress, SurrogateRecord, SurrogateResult, MAX_PARAMETERS,
+    surrogate_minimize, surrogate_minimize_with_cheap_model, BatchOracle, CheckRole,
+    SurrogateEstimate, SurrogateOptions, SurrogatePhase, SurrogateProgress, SurrogateRecord,
+    SurrogateResult, MAX_PARAMETERS,
 };
 
 /// Prediction of a surrogate model at one point, in the units the model was fitted in

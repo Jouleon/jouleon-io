@@ -63,6 +63,12 @@ impl RbfModel {
     pub fn new() -> Self {
         RbfModel::default()
     }
+
+    /// Leave-one-out residuals of output `output` at the training points (unit of the fitted outputs), see
+    /// the uncertainty above; empty before a fit.
+    pub fn leave_one_out(&self, output: usize) -> &[f64] {
+        self.loo.get(output).map_or(&[], Vec::as_slice)
+    }
 }
 
 impl SurrogateModel for RbfModel {
