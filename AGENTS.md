@@ -35,6 +35,8 @@ Owner role: `library-io` · Full instructions: [docs/agents/implementation/libra
   schematic needed. Sources stay separate, limits are never converted to another distance, and no
   text may say that a limit is met. `tests/v18.rs`. A current can come from the schematic (real edges only,
   `analyse_radiated_circuit`, `tests/v19.rs`); it is never stored in the project.
+- Threads (`src/parallel.rs`, `src/field.rs`): the only place that starts any. Independent field solves go
+  through `field::solve_all` (at most 4, each needs up to about 0.6 GB).
 - Non-linear L and C (`src/schematic/reactive.rs`, jouleon/jouleon#423, #424), drawn thermal network
   (`src/schematic/thermal.rs`, `src/circuit_thermal.rs`, #422), temperatures over time and the load profile of
   an own circuit (`src/circuit.rs`, `src/circuit_project.rs`, `src/mission.rs`, #421): `tests/v20.rs`. The EMC

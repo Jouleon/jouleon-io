@@ -4,6 +4,18 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [11.1.0] - 2026-12-29
+
+### Added
+
+- `field::solve_all` and `field::rac_sweep`: independent 2D field solves side by side on up to 4 threads
+  (`JOULEON_THREADS`), with progress and cancel.
+- `parallel::map_observed`: `map_points` for any progress type.
+
+### Changed
+
+- Pin jouleon-core 3.13.1, jouleon-library 3.8.3 and jouleon-fem2d 3.2.0.
+
 ## [11.0.0] - 2026-12-28
 
 ### Added
