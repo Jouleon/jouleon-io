@@ -74,7 +74,9 @@ A phase shift is added to the drawn phase; at a thyristor it is α/2π.
 { "type": "loop_gain", "output": "duty", "amplitude": 0.002, "t_settle": 1e-3 } // unit of the output, s
 // <signal>
 { "type": "source", "symbol": "V1" }
-{ "type": "duty", "gates": ["Q1", "Q2"] }                    // also "phase" and "frequency"
+{ "type": "duty", "gates": ["Q1", "Q2"],                     // also "phase"
+  "sampling": "natural" }                                    // absent: "natural"; or "period_start"
+{ "type": "frequency", "gates": ["Q1", "Q2"] }
 ```
 
 ## Version 20
