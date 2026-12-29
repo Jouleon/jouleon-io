@@ -112,6 +112,14 @@ fn stored_schematic_gives_the_template_mode3_losses() {
         // the example parts about 1.1e-3 (0.4 V of 400 V), bound 5e-3.
         let sw_c = d.switching + d.reverse_recovery;
         let sw_t = t.losses.switching;
+        // The leakage takes the current of an outgoing rectifier diode to zero, so the own circuit sees no
+        // recovery; the template adds it at the current of the output inductor
+        // (`FullBridgeTemplate`, "Switching losses").
+        if d.name.starts_with("D_") {
+            assert_eq!(sw_c, 0.0, "{}", d.name);
+            assert!(sw_t > 0.0, "{}", d.name);
+            continue;
+        }
         assert!(
             (sw_c - sw_t).abs() <= 5e-3 * sw_t.abs() + 1e-7 * total,
             "{}: switching {sw_c} vs {sw_t}",

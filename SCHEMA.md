@@ -1,6 +1,6 @@
 # `.jouleon` project file schema
 
-The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, version 12 the v2.10.0 transformer and lifetime keys, version 13 the multi-parameter sweep, version 14 the controller script of an own circuit, version 15 the inductor of every topology with a filter inductor and the ESR of the output capacitor, version 16 the EMC analysis, version 17 the common-mode choke, the losses of passive parts and the EMC filter, version 18 the estimate of the radiated emission, version 19 its currents from the schematic, version 20 non-linear inductors and capacitors, the drawn thermal network and temperatures over time, version 21 further outputs of the controller, the thyristor and the frequency response, and version 22 the leakage inductance of the push-pull, below), every field with units and the compatibility promise:
+The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, version 12 the v2.10.0 transformer and lifetime keys, version 13 the multi-parameter sweep, version 14 the controller script of an own circuit, version 15 the inductor of every topology with a filter inductor and the ESR of the output capacitor, version 16 the EMC analysis, version 17 the common-mode choke, the losses of passive parts and the EMC filter, version 18 the estimate of the radiated emission, version 19 its currents from the schematic, version 20 non-linear inductors and capacitors, the drawn thermal network and temperatures over time, version 21 further outputs of the controller, the thyristor and the frequency response, and version 22 the leakage inductance of the push-pull, the output capacitance of the flyback and switching energies over the temperature, below), every field with units and the compatibility promise:
 [`docs/project-format.md`](https://github.com/jouleon/jouleon/blob/main/docs/project-format.md). This file is the development
 history of each version.
 
@@ -25,7 +25,7 @@ Rules for every version:
 
 ## Version 22 (current)
 
-Version 22 is version 21 plus one optional key of the push-pull study. A file of version 1 to 21 that has it is
+Version 22 is version 21 plus the optional keys below. A file of version 1 to 21 that has one of them is
 `IoError::Invalid` ("… added in version 22; set format_version to 22 to keep it"). Migration of a version-21 file:
 nothing but the version.
 
@@ -39,9 +39,19 @@ Without the key both modes assume 10⁻³·n²·L_out, at most 5·10⁻⁴·V_in
 energy of the switches and sets the loss of the drain clamps in every mode. The simulated modes count the turn-on
 energy and the recovery of the rectifiers since this version, the analytic mode the clamp loss (they had none before).
 
+```jsonc
+"study": { "type": "flyback", "operating_point": { ..., "c_oss": 1.2e-10 } }   // F, ≥ 0, energy-equivalent
+"components": { "parts": [ { "electrical": { ..., "e_on_tc": 3.6e-3, "e_off_tc": 0 } } ] }   // 1/K, 0 if left out
+```
+
+`c_oss` adds the capacitive turn-on loss of the flyback switch. `e_on_tc` and `e_off_tc` are the relative change of the
+switching energies of a MOSFET per kelvin above 25 °C, in every mode.
+
 Results that change without a change of the file: the analytic mode of `cllc` and `bidirectional_cll` solves the
-switched circuit with the on-resistances instead of the first-harmonic approximation, and the losses of the push-pull
-as above.
+switched circuit with the on-resistances instead of the first-harmonic approximation, the losses of the push-pull
+as above, the flyback in continuous conduction with a leakage has the turn-on energy and the recovery of the
+rectifier that the leakage leaves (they were 0), the simulated modes of the full bridge count the recovery of the
+rectifier diodes, and G3R40MT12K and G3F25MT06K have switching energies that grow with the temperature.
 
 ## Version 21
 

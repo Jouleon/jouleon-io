@@ -18,7 +18,8 @@ use crate::{read_document, write_json, IoError, PartKind, PartRef, Project};
 /// of format version 7 uses (`jouleon_library::FORMAT_VERSION` 2: `parts` and `igbts`).
 ///
 /// The section is read with `jouleon_library::read_library` at this version, so a later
-/// library format does not silently reinterpret a stored project.
+/// library format does not silently reinterpret a stored project. Project format 22 adds the optional
+/// temperature coefficients of the switching energies (library format 5) to the records.
 pub const COMPONENTS_LIBRARY_VERSION: u32 = 2;
 
 /// Where a component id was found by [`resolve_component`].
@@ -128,6 +129,8 @@ fn check_switch_finite(s: &Switch) -> Result<(), IoError> {
         ("electrical.e_off_ref", e.e_off_ref),
         ("electrical.i_ref", e.i_ref),
         ("electrical.v_ref", e.v_ref),
+        ("electrical.e_on_tc", e.e_on_tc),
+        ("electrical.e_off_tc", e.e_off_tc),
     ];
     if let Some((name, x)) = numbers.iter().find(|(_, x)| !x.is_finite()) {
         return Err(IoError::Invalid(format!(

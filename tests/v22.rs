@@ -1,12 +1,13 @@
-//! Format version 22: the leakage inductance of the push-pull study (`study.operating_point.l_lk`), and
-//! the resonant converters without the first-harmonic approximation in the analytic mode.
+//! Format version 22: the leakage inductance of the push-pull study (`study.operating_point.l_lk`), the output
+//! capacitance of the flyback (`c_oss`), switching energies over the temperature (`e_on_tc`, `e_off_tc`), and the resonant converters without the first-harmonic approximation in the analytic mode.
 
 use jouleon_core::circuit::templates::PeriodicTemplate;
 use jouleon_core::circuit::PeriodicMode;
 use jouleon_io::schematic::SymbolData;
 use jouleon_io::{
-    evaluate, evaluate_with, periodic_inputs, set_template_value, template_default_project,
-    template_value, Project, Simulation, SimulationMode, TemplateTopology, FORMAT_VERSION,
+    evaluate, evaluate_document, evaluate_with, periodic_inputs, set_template_value,
+    template_default_project, template_value, DeviceResult, PartKind, Project, ProjectDocument,
+    Simulation, SimulationMode, TemplateTopology, FORMAT_VERSION,
 };
 
 fn push_pull(l_lk: Option<f64>) -> Project {
@@ -113,5 +114,94 @@ fn analytic_resonant_converters_match_the_simulation() {
         println!("{t} {f}: analytic {x} W, simulated {y} W");
         assert!((x - y).abs() < tol * y, "{t} at {f} Hz: {x} vs {y}");
         assert!((a.efficiency.unwrap() - s.efficiency.unwrap()).abs() < 2e-3);
+    }
+}
+
+/// `c_oss` of the flyback is optional, needs version 22, and only adds a turn-on loss. The shift of the loss
+/// follows from E = max(E_off, ½·C_oss·V²): 48 V + 2·12 V = 72 V, so 10 nF hold 25.92 µJ or 2.592 W at 100 kHz.
+/// The example switch has E_off = 40 µJ at 50 A and 50 V; the counted E_off stays part of the energy.
+#[test]
+fn output_capacitance_of_the_flyback() {
+    let project = |c: Option<f64>| {
+        let mut p = template_default_project(TemplateTopology::Flyback);
+        set_template_value(&mut p.study, "c_oss", c).unwrap();
+        p.simulation.c_out = Some(100e-6);
+        p
+    };
+    let p = project(Some(10e-9));
+    let text = p.to_json().unwrap();
+    assert_eq!(Project::from_json(&text).unwrap(), p);
+    let as_21 = |t: &str| t.replacen("\"format_version\": 22,", "\"format_version\": 21,", 1);
+    let e = Project::from_json(&as_21(&text)).unwrap_err().to_string();
+    assert!(e.contains("c_oss") && e.contains("version 22"), "{e}");
+    let plain = project(None).to_json().unwrap();
+    assert!(!plain.contains("c_oss") && Project::from_json(&as_21(&plain)).is_ok());
+
+    for sim in [Simulation::default(), shooting()] {
+        let run = |c| {
+            evaluate_with(
+                &project(c),
+                &Simulation {
+                    c_out: Some(100e-6),
+                    ..sim.clone()
+                },
+            )
+            .unwrap()
+            .devices[0]
+                .clone()
+        };
+        let (a, b) = (run(None), run(Some(10e-9)));
+        let added = b.switching - a.switching;
+        assert!(added > 0.0 && added < 2.592, "{added}");
+        assert!((b.conduction - a.conduction).abs() < 0.05 * a.conduction);
+    }
+}
+
+/// An embedded MOSFET with temperature coefficients: the switching loss at the solved junction temperature is
+/// the one without coefficients times 1 + TC·(T_j − 25 °C), in the analytic mode and in the simulation. A file
+/// of version 21 cannot have them.
+#[test]
+fn switching_energies_over_the_temperature_of_an_embedded_part() {
+    let project = |tc: f64| {
+        let mut part = jouleon_library::find("example-si-100v").unwrap();
+        part.id = "custom-si".into();
+        part.source = jouleon_library::find("G3R40MT12K").unwrap().source;
+        part.electrical.e_on_tc = tc;
+        part.electrical.e_off_tc = tc;
+        let mut p = template_default_project(TemplateTopology::Boost);
+        for x in &mut p.parts {
+            if x.kind == PartKind::Mosfet {
+                x.library_id = "custom-si".into();
+            }
+        }
+        let mut doc = ProjectDocument::from(p);
+        doc.components.parts.push(part);
+        doc
+    };
+    let hot = project(4e-3);
+    let text = hot.to_json().unwrap();
+    assert_eq!(ProjectDocument::from_json(&text).unwrap(), hot);
+    let old = text.replacen("\"format_version\": 22,", "\"format_version\": 21,", 1);
+    let e = ProjectDocument::from_json(&old).unwrap_err().to_string();
+    assert!(e.contains("e_on_tc") && e.contains("version 22"), "{e}");
+    for sim in [Simulation::default(), shooting()] {
+        let run = |tc: f64| {
+            let mut doc = project(tc);
+            doc.project.simulation = Simulation {
+                c_out: Some(100e-6),
+                ..sim.clone()
+            };
+            let low = |d: &&DeviceResult| d.part == "low_side";
+            let r = evaluate_document(&doc).unwrap();
+            r.devices.iter().find(low).unwrap().clone()
+        };
+        let (a, b) = (run(0.0), run(4e-3));
+        let want = a.switching * (1.0 + 4e-3 * (b.t_j - 25.0));
+        assert!(b.t_j > 30.0, "{}", b.t_j);
+        assert!(
+            (b.switching - want).abs() < 2e-3 * want,
+            "{} {want}",
+            b.switching
+        );
     }
 }

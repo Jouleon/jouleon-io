@@ -1004,6 +1004,18 @@ pub(crate) fn write_json(
 }
 
 /// The first version-21 feature the project uses, for messages; `None` if it uses none.
+fn v22_feature(p: &Project) -> Option<&'static str> {
+    match &p.study {
+        Study::PushPull {
+            operating_point, ..
+        } if operating_point.l_lk.is_some() => Some("study.operating_point.l_lk of the push-pull"),
+        Study::Flyback {
+            operating_point, ..
+        } if operating_point.c_oss != 0.0 => Some("study.operating_point.c_oss of the flyback"),
+        _ => None,
+    }
+}
+
 fn v21_feature(p: &Project) -> Option<&'static str> {
     if p.parts.iter().any(|x| x.kind == PartKind::Thyristor) {
         return Some("parts of kind \"thyristor\"");
@@ -1282,7 +1294,19 @@ pub(crate) fn read_document(s: &str) -> Result<(Project, Library), IoError> {
     }
     let components = match map.remove("components") {
         None => Library::default(),
-        Some(section) if version >= 7 => read_components(section)?,
+        Some(section) if version >= 7 => {
+            let library = read_components(section)?;
+            let e_of_t = |s: &jouleon_library::Switch| {
+                s.electrical.e_on_tc != 0.0 || s.electrical.e_off_tc != 0.0
+            };
+            if version < 22 && library.parts.iter().any(e_of_t) {
+                return Err(IoError::Invalid(format!(
+                    "format version {version} has no electrical.e_on_tc and e_off_tc in \"components\" \
+                     (added in version 22); set format_version to 22 to keep them"
+                )));
+            }
+            library
+        }
         // An older Jouleon would have ignored the key and lost the records on the next save;
         // refuse instead of dropping them silently.
         Some(_) => {
@@ -1378,22 +1402,18 @@ pub(crate) fn read_document(s: &str) -> Result<(Project, Library), IoError> {
         // Version 21 adds `kind` of an output, `comparators` and `t_comparator` of the controller, the
         // symbol and part `thyristor` and `study.analysis.frequency_response` (migration v20 → v21:
         // nothing but the version).
-        // Version 22 adds `study.operating_point.l_lk` of the push-pull (migration v21 → v22: nothing but
-        // the version).
+        // Version 22 adds `study.operating_point.l_lk` of the push-pull, `c_oss` of the flyback and the
+        // temperature coefficients `e_on_tc` and `e_off_tc` of an embedded MOSFET (migration v21 → v22:
+        // nothing but the version).
         9..=22 => serde_json::from_value::<Project>(value)?,
         v => return Err(IoError::UnsupportedVersion(v)),
     };
     if version < 22 {
-        if let Study::PushPull {
-            operating_point, ..
-        } = &project.study
-        {
-            if operating_point.l_lk.is_some() {
-                return Err(IoError::Invalid(format!(
-                    "format version {version} has no study.operating_point.l_lk of the push-pull (added in \
-                     version 22); set format_version to 22 to keep it"
-                )));
-            }
+        if let Some(what) = v22_feature(&project) {
+            return Err(IoError::Invalid(format!(
+                "format version {version} has no {what} (added in version 22); set \
+                 format_version to 22 to keep it"
+            )));
         }
     }
     if version < 21 {

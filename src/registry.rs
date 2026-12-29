@@ -544,6 +544,8 @@ static TEMPLATES: [TemplateInfo; 10] = [
             param!("flyback", "l_lk", "L_lk", "H", NON_NEGATIVE, 1e-6, Some(P::SeriesInductance)),
             param!("flyback", "v_clamp", "V_cl", "V", POSITIVE, 60.0, None),
             param!("flyback", "f_sw", "f_sw", "Hz", POSITIVE, 100e3, Some(P::SwitchingFrequency)),
+            // Format 22: capacitive turn-on loss; unset (0) = left out (old result).
+            TemplateParameter { optional: true, default: None, ..param!("flyback", "c_oss", "C_oss", "F", NON_NEGATIVE, 0.0, None) },
         ],
         roles: &[
             role!("flyback", "switch", &[], MOSFET, "example-si-100v"),

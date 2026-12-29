@@ -15,7 +15,13 @@ All notable changes to `jouleon-io` are listed here. The format follows
   modes count it (they had no turn-on energy and no recovery). The analytic mode counts the loss of the drain clamps.
 - **Breaking:** project format 22: `operating_point` of `Study::PushPull` is a `PushPullPoint`, the core's operating
   point (`converter`, also by `Deref`) and the optional leakage `l_lk`.
-- Pin jouleon-core 3.16.0.
+- The switching energies of a MOSFET depend on the junction temperature (`e_on_tc`, `e_off_tc`, project format 22). The
+  record of a PLECS model has them as straight lines through 25 °C and the hot temperature; its reference energies
+  are now those at 25 °C.
+- The flyback counts the turn-on energy and the recovery of the rectifier in continuous conduction with a leakage in
+  every mode, and with `c_oss` the capacitive turn-on loss. The simulated modes of the full bridge count the recovery
+  of the rectifier diodes.
+- Pin jouleon-core 4.0.0 and jouleon-library 4.0.0.
 
 ## [12.0.0] - 2026-12-29
 

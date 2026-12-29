@@ -240,6 +240,8 @@ fn schematic_circuit_equals_the_template_circuit_and_its_losses() {
             e_off_ref: 40e-6,
             i_ref: 50.0,
             v_ref: 50.0,
+            e_on_tc: 0.0,
+            e_off_tc: 0.0,
         };
         let rect = if label == "synchronous" {
             BoostRectifier::Synchronous(fet.clone())

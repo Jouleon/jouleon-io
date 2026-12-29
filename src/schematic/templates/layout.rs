@@ -84,6 +84,8 @@ impl<'a> Context<'a> {
                 e_off_ref: 0.0,
                 i_ref: 1.0,
                 v_ref: 1.0,
+                e_on_tc: 0.0,
+                e_off_tc: 0.0,
             },
         }
     }

@@ -53,8 +53,9 @@ pub struct DeviceResult {
     pub conduction: f64,
     /// Switching (turn-on + turn-off) loss in W; 0 for a diode.
     pub switching: f64,
-    /// Reverse-recovery loss in W; 0 for a switch (the MOSFET models of buck and half bridge
-    /// do not include reverse recovery).
+    /// Reverse-recovery loss in W of a diode; 0 for a MOSFET. A datasheet measures E_on of a MOSFET with
+    /// a freewheeling diode, mostly the body diode of the same part, so the recovery of a hard-switched leg is
+    /// in [`Self::switching`] already.
     pub reverse_recovery: f64,
     /// Junction temperature in °C at the electro-thermal steady state.
     pub t_j: f64,

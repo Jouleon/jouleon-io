@@ -83,6 +83,8 @@ fn ideal_devices() -> Vec<TemplateDevice> {
         e_off_ref: 0.0,
         i_ref: 1.0,
         v_ref: 1.0,
+        e_on_tc: 0.0,
+        e_off_tc: 0.0,
     };
     let diode = DiodeParams::synchronous_rectifier(&ideal);
     vec![
