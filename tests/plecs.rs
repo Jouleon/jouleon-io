@@ -126,6 +126,7 @@ fn record_has_the_values_of_the_operating_point() {
     // 0.08 mJ at 25 °C.
     close(e.e_on_ref, 0.2e-3 * 1.5);
     close(e.e_on_tc, 0.001);
+    assert!(e.freewheel.is_empty());
     close(e.e_off_ref, 0.08e-3);
     let v = m
         .values(&at(50.0, 800.0, 125.0, &[("Rgon", 10.0)]))

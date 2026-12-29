@@ -36,7 +36,7 @@
 
 use std::collections::BTreeMap;
 
-use jouleon_core::losses::{MosfetParams, SwitchingEnergyTable};
+use jouleon_core::losses::{FreewheelData, FreewheelKind, MosfetParams, SwitchingEnergyTable};
 use jouleon_core::thermal::{Cauer, CauerElement, Foster, FosterElement};
 use jouleon_core::{Error, Result};
 use jouleon_library::{DatasheetRef, ExtractedBy, Source, Switch};
@@ -175,6 +175,9 @@ pub struct PlecsRecordInput {
     /// replaces it.
     #[serde(default)]
     pub v_ds_max: Option<f64>,
+    /// Freewheeling device of the E_on measurement, which the file does not state; `None`: not known.
+    #[serde(default)]
+    pub e_on_diode: Option<FreewheelKind>,
 }
 
 /// Table on a rectilinear grid; the first axis varies fastest.
@@ -855,6 +858,10 @@ impl PlecsModel {
                 v_ref: c.v,
                 e_on_tc: e_on.1,
                 e_off_tc: e_off.1,
+                freewheel: FreewheelData {
+                    e_on_diode: input.e_on_diode,
+                    ..Default::default()
+                },
             },
             z_th_jc: self
                 .z_th_jc

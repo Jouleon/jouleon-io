@@ -47,7 +47,7 @@ use jouleon_core::circuit::thermal_run::{
     periodic_junction_temperature, ThermalRunOptions, ThermalStart, ThermalTrace,
 };
 use jouleon_core::circuit::{Circuit, Control, ElementKind, Progress, SwitchingResult};
-use jouleon_core::losses::{DiodeParams, EnergyScaling};
+use jouleon_core::losses::{DiodeParams, EnergyScaling, TurnOnBasis};
 use jouleon_core::thermal::Foster;
 use jouleon_library::datasheet::LibraryRecord;
 use jouleon_library::Library;
@@ -127,6 +127,12 @@ pub struct CircuitDeviceResult {
     pub switching: f64,
     /// Reverse-recovery loss in W.
     pub reverse_recovery: f64,
+    /// As [`crate::DeviceResult::turn_on`], the worst case of the averaging window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_on: Option<TurnOnBasis>,
+    /// As [`crate::DeviceResult::recovery_free`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recovery_free: bool,
     /// Junction temperature in °C: the steady state, with temperatures over time
     /// ([`CircuitRun::thermal`]) the mean over the averaging window.
     pub t_j: f64,
@@ -180,7 +186,8 @@ pub struct CircuitProjectRun {
     /// over time).
     pub thermal_iterations: usize,
     /// Validity warnings (since v2.7.0): one `JunctionTemperatureAboveMaximum` per device
-    /// whose junction temperature exceeds its part's T_j,max, in device order. Text:
+    /// whose junction temperature exceeds its part's T_j,max, in device order, then each kind of
+    /// `TurnOnEnergyMismatch` once. Text:
     /// [`crate::loss_warning_message`].
     pub warnings: Vec<jouleon_core::losses::LossWarning>,
     /// Losses of the passive parts with data (`study.analysis.passives`) and of every common-mode
@@ -267,6 +274,7 @@ fn drawn_diode(r_on: f64, v_f0: f64) -> DiodeParams {
         r_f_ref: r_on,
         r_f_tc: 0.0,
         e_rec_ref: 0.0,
+        recovery: None,
         e_scaling: EnergyScaling::linear(1.0, 1.0, 25.0),
     }
 }
@@ -467,6 +475,8 @@ struct Simulated {
     extra: RunExtra,
     p_sources: f64,
     element_losses: Vec<ElementLosses>,
+    /// Per device, as [`CircuitDeviceResult::turn_on`].
+    turn_on: Vec<Option<TurnOnBasis>>,
     /// Per device in °C, steady state or mean over the window.
     t_j: Vec<f64>,
     /// As `t_j`, of the nodes [`DeviceNetwork::recorded`].
@@ -635,6 +645,7 @@ pub fn simulate_circuit_project(
                 extra,
                 p_sources: r.losses.power.p_sources,
                 element_losses: r.element_losses,
+                turn_on: r.losses.devices.iter().map(|d| d.turn_on).collect(),
                 t_j,
                 nodes,
                 iterations: 0,
@@ -666,6 +677,7 @@ pub fn simulate_circuit_project(
                 extra: r.extra,
                 p_sources: r.losses.power.p_sources,
                 element_losses: r.element_losses,
+                turn_on: r.losses.devices.iter().map(|d| d.turn_on).collect(),
                 t_j: r.t_j,
                 nodes,
                 iterations: r.iterations,
@@ -710,6 +722,8 @@ pub fn simulate_circuit_project(
             conduction: cond,
             switching: sw,
             reverse_recovery: rr,
+            turn_on: s.turn_on[k],
+            recovery_free: false,
             t_j: s.t_j[k],
             t_j_peak: peak
                 .transpose()
@@ -718,14 +732,22 @@ pub fn simulate_circuit_project(
             t_j_max: None,
         });
     }
-    let (limits, warnings) = crate::junction_limits(
+    let (limits, mut warnings) = crate::junction_limits(
         components,
         (results.iter()).map(|d| (d.library_id.as_str(), d.t_j_peak.unwrap_or(d.t_j))),
     )
     .map_err(|e| CircuitRunError::Setup(e.to_string()))?;
     for (d, m) in results.iter_mut().zip(limits) {
         d.t_j_max = m;
+        let kind = project.part(&d.part).map_or(PartKind::Diode, |p| p.kind);
+        // The diode of an IGBT symbol is a device of its own with the part of the symbol.
+        let kind = match d.name.ends_with(".diode") {
+            true => PartKind::Diode,
+            false => kind,
+        };
+        d.recovery_free = crate::part_recovery_free(components, &d.library_id, kind);
     }
+    warnings.extend(crate::turn_on_warnings(results.iter().map(|d| d.turn_on)));
     let t_ambient = net.as_ref().map(|n| n.thermal.t_ambient);
     // The recorded nodes: the sink, then those with a name.
     let has_sink = net.as_ref().is_some_and(|n| n.sink.is_some());

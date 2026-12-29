@@ -9,6 +9,7 @@
 //! expected losses are the independent closed-form values of that reference case (its
 //! `case.json`, with its own tolerances), not values produced by the code under test.
 
+use jouleon_core::losses::TurnOnBasis;
 use jouleon_io::{
     evaluate, evaluate_document, resolve_component, ComponentOrigin, IoError, PartKind, Project,
     ProjectDocument, ProjectFile, ProjectResult, Study, FORMAT_VERSION,
@@ -33,7 +34,7 @@ const V8: &str = include_str!("golden/v8.jouleon");
 /// `text` with its `"format_version": 7` replaced by the current version 16: the migrations
 /// v7 → v8 → … → v13 change nothing else.
 fn as_v8(text: &str) -> String {
-    let s = text.replacen("\"format_version\": 7,", "\"format_version\": 22,", 1);
+    let s = text.replacen("\"format_version\": 7,", "\"format_version\": 23,", 1);
     assert_ne!(s, text);
     s
 }
@@ -75,7 +76,7 @@ fn check_reference_case(r: &ProjectResult, file: &str) {
 
 #[test]
 fn golden_files_have_their_version() {
-    assert_eq!(FORMAT_VERSION, 22);
+    assert_eq!(FORMAT_VERSION, 23);
     for (version, text) in GOLDEN {
         let v: Value = serde_json::from_str(text).unwrap();
         assert_eq!(v["format_version"], version);
@@ -96,7 +97,7 @@ fn every_golden_file_loads_migrates_and_evaluates_to_the_reference_case() {
         // Migrated to the current version: written as version 16, read back equal, and
         // written again byte for byte.
         let s = doc.to_json().unwrap();
-        assert!(s.starts_with("{\n  \"format_version\": 22,"), "{file}");
+        assert!(s.starts_with("{\n  \"format_version\": 23,"), "{file}");
         let again = ProjectDocument::from_json(&s).unwrap();
         assert_eq!(again, doc, "{file}");
         assert_eq!(again.to_json().unwrap(), s, "{file}");
@@ -166,7 +167,7 @@ fn v7_round_trip_is_byte_stable() {
     let v8 = ProjectDocument::from_json(V8).unwrap();
     assert_eq!(
         v8.to_json().unwrap(),
-        V8.replacen("\"format_version\": 8,", "\"format_version\": 22,", 1)
+        V8.replacen("\"format_version\": 8,", "\"format_version\": 23,", 1)
     );
     assert!(v8.project.load_profile.is_some() && v8.project.optimizer.is_some());
     let mut stripped = v8.clone();
@@ -180,9 +181,12 @@ fn v7_round_trip_is_byte_stable() {
     builtin.id = embedded.id.clone();
     builtin.description = embedded.description.clone();
     builtin.source = embedded.source.clone();
-    // The stored v7 file predates T_j,max (v2.7.0): its copies state none.
+    // The stored v7 file predates T_j,max (v2.7.0) and the freewheeling device of E_on (v3.17.2): its copies
+    // state none.
     assert_eq!(embedded.t_j_max, None);
     builtin.t_j_max = None;
+    assert!(embedded.electrical.freewheel.is_empty());
+    builtin.electrical.freewheel = Default::default();
     assert_eq!(embedded, &builtin);
     let mut builtin_igbt = jouleon_library::find_igbt("example-igbt-1200v").unwrap();
     let embedded_igbt = &doc.components.igbts[0];
@@ -199,13 +203,18 @@ fn v7_with_embedded_part_gives_the_losses_of_the_builtin_part() {
     let v1 = Project::from_json(GOLDEN[0].1).unwrap();
     let a = evaluate_document(&doc).unwrap();
     let mut b = evaluate(&v1).unwrap();
-    // Same losses and temperatures; only the limit differs: the stored v7 copy of the part
-    // predates T_j,max (v2.7.0) and states none, the built-in part 175 °C (far above T_j).
+    // Same losses and temperatures; only the limit and the statement on the turn-on energy differ: the stored
+    // v7 copy of the part predates T_j,max (v2.7.0) and the freewheeling device of E_on (v3.17.2) and states
+    // none, the built-in part 175 °C (far above T_j) and the usual body diode.
     assert!(a.devices.iter().all(|d| d.t_j_max.is_none()));
     assert!(b
         .devices
         .iter()
         .all(|d| d.t_j_max == Some(175.0) && d.t_j < 175.0));
+    let not_stated = Some(TurnOnBasis::NotStated);
+    assert_eq!(a.devices[0].turn_on, not_stated);
+    assert_eq!(b.devices[0].turn_on, Some(TurnOnBasis::IncludesRecovery));
+    b.devices[0].turn_on = not_stated;
     for d in &mut b.devices {
         d.t_j_max = None;
     }
@@ -215,7 +224,7 @@ fn v7_with_embedded_part_gives_the_losses_of_the_builtin_part() {
 #[test]
 fn example_user_component_evaluates_like_the_builtin_part() {
     let doc = ProjectDocument::from_json(EXAMPLE).unwrap();
-    // The file is in the canonical format of the current version (22, with the stored
+    // The file is in the canonical format of the current version (23, with the stored
     // template schematic since V23-IO-01) and is written back byte for byte.
     assert_eq!(doc.to_json().unwrap(), EXAMPLE);
     // The embedded part is a generic example part (named and sourced as such).
@@ -262,7 +271,7 @@ fn project_from_json_refuses_to_drop_embedded_components() {
 
 #[test]
 fn newer_version_is_a_typed_error() {
-    for v in [23_u64, 1000] {
+    for v in [24_u64, 1000] {
         let text = V8.replacen(
             "\"format_version\": 8,",
             &format!("\"format_version\": {v},"),

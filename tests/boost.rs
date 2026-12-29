@@ -242,6 +242,7 @@ fn schematic_circuit_equals_the_template_circuit_and_its_losses() {
             v_ref: 50.0,
             e_on_tc: 0.0,
             e_off_tc: 0.0,
+            freewheel: Default::default(),
         };
         let rect = if label == "synchronous" {
             BoostRectifier::Synchronous(fet.clone())
@@ -253,6 +254,7 @@ fn schematic_circuit_equals_the_template_circuit_and_its_losses() {
                 r_f_ref: 0.0,
                 r_f_tc: 0.0,
                 e_rec_ref: 4e-3,
+                recovery: None,
                 e_scaling: jouleon_core::losses::EnergyScaling::linear(150.0, 600.0, 125.0),
             })
         };

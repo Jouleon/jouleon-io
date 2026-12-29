@@ -86,6 +86,7 @@ impl<'a> Context<'a> {
                 v_ref: 1.0,
                 e_on_tc: 0.0,
                 e_off_tc: 0.0,
+                freewheel: Default::default(),
             },
         }
     }
@@ -123,6 +124,7 @@ impl<'a> Context<'a> {
             r_f_ref: 0.0,
             r_f_tc: 0.0,
             e_rec_ref: 0.0,
+            recovery: None,
             e_scaling: EnergyScaling::linear(1.0, 1.0, SCHEMATIC_T_J),
         })
     }

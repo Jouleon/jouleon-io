@@ -412,8 +412,8 @@ pub fn unit_of_key(key: &str) -> Option<&'static str> {
         "t" | "t_ambient" | "t_j_max" | "t_j_ref" => "°C",
         "t_dead" | "t_stop" | "h_max" | "tau" | "t_sample" | "t_offset" | "t_delay"
         | "update_interval" => "s",
-        "e_on_ref" | "e_off_ref" | "e_rec_ref" => "J",
-        "r_ds_on_tc" | "e_on_tc" | "e_off_tc" => "1/K",
+        "e_on_ref" | "e_off_ref" | "e_rec_ref" | "e_ref" => "J",
+        "r_ds_on_tc" | "e_on_tc" | "e_off_tc" | "tc" => "1/K",
         "b_peak_max" | "b_peak_min" | "b_sat" => "T",
         "gap" | "l_g" | "l_e" | "d" | "d_outer" | "thickness" | "insulation" | "length"
         | "height" | "distance" => "m",

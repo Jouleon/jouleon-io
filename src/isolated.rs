@@ -8,7 +8,10 @@ use jouleon_core::thermal::{Foster, HeatsinkDevice, SharedHeatsink, ThermalNetwo
 use jouleon_core::topology::FlybackOperatingPoint;
 use jouleon_library::Library;
 
-use crate::evaluate::{junction_case, library_igbt, library_mosfet, DeviceResult, ProjectResult};
+use crate::evaluate::{
+    diode_result, junction_case, library_igbt, library_mosfet, switch_result, DeviceResult,
+    ProjectResult,
+};
 use crate::{IoError, PartKind, Project, PushPullPoint, SimulationMode, ThermalSetup};
 
 /// A resolved device of the study: placement id, whether it is a diode position (its
@@ -170,13 +173,9 @@ fn coupled(
         .iter()
         .zip(&losses)
         .zip(&t_j)
-        .map(|((d, l), &t)| DeviceResult {
-            part: d.id.clone(),
-            conduction: l.conduction,
-            switching: if d.is_diode { 0.0 } else { l.switching },
-            reverse_recovery: if d.is_diode { l.switching } else { 0.0 },
-            t_j: t,
-            t_j_max: None,
+        .map(|((d, l), &t)| match d.is_diode {
+            true => diode_result(&d.id, l, t),
+            false => switch_result(&d.id, l, t, None),
         })
         .collect();
     Ok((results, sink.map(|s| r.node_temperatures[s])))
@@ -225,10 +224,11 @@ pub(crate) fn analytic_flyback(
     rectifier_id: &str,
 ) -> Result<ProjectResult, IoError> {
     let (s, r, placed) = flyback_parts(project, components, switch_id, rectifier_id)?;
-    let (devices, t_sink) = coupled(project, &placed, |t| {
+    let (mut devices, t_sink) = coupled(project, &placed, |t| {
         let l = op.losses(&s, &r, (t[0], t[1]))?;
         Ok(vec![l.switch, l.rectifier])
     })?;
+    devices[0].turn_on = op.turn_on_basis(&s, &r).map_err(IoError::Calculation)?;
     // The core's total (semiconductors + clamp) at the final junction temperatures.
     let l = op
         .losses(&s, &r, (devices[0].t_j, devices[1].t_j))
@@ -264,7 +264,7 @@ pub(crate) fn analytic_push_pull(
 ) -> Result<ProjectResult, IoError> {
     let (s, r, placed) = push_pull_parts(project, components, switches, rectifiers)?;
     let losses = |t: &[f64]| op.losses(&s, &r, [t[0], t[1], t[2], t[3]]);
-    let (devices, t_sink) = coupled(project, &placed, |t| {
+    let (mut devices, t_sink) = coupled(project, &placed, |t| {
         let l = losses(t)?;
         Ok(vec![
             l.switches[0],
@@ -273,6 +273,11 @@ pub(crate) fn analytic_push_pull(
             l.rectifiers[1],
         ])
     })?;
+    let basis = op.turn_on_basis([&s[0], &s[1]], [&r[0], &r[1]]);
+    let basis = basis.map_err(IoError::Calculation)?;
+    for (d, b) in devices.iter_mut().zip(basis) {
+        d.turn_on = b;
+    }
     let t: Vec<f64> = devices.iter().map(|d| d.t_j).collect();
     let l = losses(&t).map_err(IoError::Calculation)?;
     let clamp = op.leakage().and_then(|l| op.clamp_loss(l));

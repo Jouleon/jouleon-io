@@ -1,0 +1,89 @@
+{
+  "format_version": 22,
+  "name": "Boost 400→800 V, 10 A",
+  "units": "si",
+  "parts": [
+    {
+      "id": "high_side",
+      "library_id": "fixture-sic",
+      "kind": "mosfet"
+    },
+    {
+      "id": "low_side",
+      "library_id": "fixture-sic",
+      "kind": "mosfet"
+    }
+  ],
+  "thermal": {
+    "type": "per_device",
+    "t_ambient": 40.0,
+    "devices": [
+      {
+        "part": "high_side",
+        "r_case_ambient": 2.0
+      },
+      {
+        "part": "low_side",
+        "r_case_ambient": 2.0
+      }
+    ]
+  },
+  "study": {
+    "type": "boost",
+    "operating_point": {
+      "v_in": 400.0,
+      "v_out": 800.0,
+      "i_out": 10.0,
+      "i_ripple": 8.0,
+      "f_sw": 100000.0
+    },
+    "high_side": "high_side",
+    "low_side": "low_side"
+  },
+  "simulation": {
+    "mode": "analytic"
+  },
+  "components": {
+    "parts": [
+      {
+        "id": "fixture-sic",
+        "description": "Generic 1200 V SiC MOSFET (example values)",
+        "technology": "SiC MOSFET",
+        "v_ds_max": 1200.0,
+        "electrical": {
+          "r_ds_on_25": 0.025,
+          "r_ds_on_tc": 0.004,
+          "e_on_ref": 0.0005,
+          "e_off_ref": 0.00015,
+          "i_ref": 40.0,
+          "v_ref": 800.0
+        },
+        "z_th_jc": {
+          "elements": [
+            {
+              "r": 0.1,
+              "tau": 0.0005
+            },
+            {
+              "r": 0.25,
+              "tau": 0.01
+            }
+          ]
+        },
+        "t_j_max": 175.0,
+        "source": {
+          "kind": "datasheet",
+          "title": "Fictional test datasheet",
+          "manufacturer": "Fictional Test Manufacturer",
+          "revision": "Rev. 1.0",
+          "page": "p. 1",
+          "extracted_by": {
+            "method": "manual",
+            "by": "test"
+          }
+        }
+      }
+    ],
+    "igbts": []
+  }
+}

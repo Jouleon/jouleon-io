@@ -180,7 +180,7 @@ fn expected_shooting() -> Project {
 
 #[test]
 fn stored_v5_files_open_and_round_trip_losslessly() {
-    assert_eq!(FORMAT_VERSION, 22);
+    assert_eq!(FORMAT_VERSION, 23);
     for (text, expected) in [
         (V5_TABLE, expected_table()),
         (V5_HEATSINK, expected_heatsink()),

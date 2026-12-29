@@ -5,7 +5,7 @@
 //! older versions are migrated on load, newer ones are rejected with a clear error.
 //!
 //! The schema of the 1.x format (version 7) is specified in `docs/project-format.md`; the
-//! current version ([`FORMAT_VERSION`] = 22) adds optional sections (8), the own-circuit
+//! current version ([`FORMAT_VERSION`] = 23) adds optional sections (8), the own-circuit
 //! study (9, [`Study::Circuit`], run by [`simulate_schematic`]), library parts in the
 //! schematic (10), the v2.3.0 converter templates with a stored schematic on every
 //! template study (11, [`registry`]) and the transformer, core-material and lifetime keys
@@ -16,7 +16,8 @@
 //! (16, [`emc`]), the common-mode choke, the losses of passive parts and the EMC filter (17), the estimate of
 //! the radiated emission (18), its currents from the schematic (19) and non-linear inductors and
 //! capacitors, a drawn thermal network and temperatures over time (20) and further outputs and comparators of the
-//! controller, the thyristor and the frequency response (21, [`analyse_frequency`]); the
+//! controller, the thyristor and the frequency response (21, [`analyse_frequency`]) and data on the freewheeling
+//! device of the turn-on energy (23); the
 //! migration history is in `SCHEMA.md`. This crate only stores data: it holds no
 //! physics and checks only structure (finite numbers, unique and resolvable ids), never
 //! physical validity, which `jouleon-core` checks when it calculates.
@@ -134,8 +135,8 @@ pub use evaluate::{
     evaluate_file_with_waveforms_observed, evaluate_with, evaluate_with_waveforms,
     evaluate_with_waveforms_observed, inductor_b_sat, inductor_b_sat_at, inductor_fit_range,
     inductor_params, inductor_saturation_warnings, junction_limits, loss_warning_json,
-    loss_warning_message, part_t_j_max, periodic_inputs, DeviceResult, Evaluation, InductorResult,
-    PeriodicStats, ProjectResult,
+    loss_warning_message, part_recovery_free, part_t_j_max, periodic_inputs, turn_on_warnings,
+    DeviceResult, Evaluation, InductorResult, PeriodicStats, ProjectResult,
 };
 pub use frequency::{
     analyse_document_frequency, analyse_frequency, new_frequency_analysis, new_loop_frequencies,
@@ -194,7 +195,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Current project format version, written by [`ProjectFile::to_json`] and [`Project::to_json`].
-pub const FORMAT_VERSION: u32 = 22;
+pub const FORMAT_VERSION: u32 = 23;
 
 /// Oldest project format version that [`Project::from_json`] can still open (and migrate).
 pub const OLDEST_SUPPORTED_VERSION: u32 = 1;
@@ -1309,6 +1310,16 @@ pub(crate) fn read_document(s: &str) -> Result<(Project, Library), IoError> {
                      (added in version 22); set format_version to 22 to keep them"
                 )));
             }
+            let freewheel = |s: &jouleon_library::Switch| !s.electrical.freewheel.is_empty();
+            if version < 23
+                && (library.parts.iter().any(freewheel)
+                    || library.igbts.iter().any(|r| r.diode.recovery_free))
+            {
+                return Err(IoError::Invalid(format!(
+                    "format version {version} has no electrical.freewheel and diode.recovery_free in \
+                     \"components\" (added in version 23); set format_version to 23 to keep them"
+                )));
+            }
             library
         }
         // An older Jouleon would have ignored the key and lost the records on the next save;
@@ -1409,7 +1420,9 @@ pub(crate) fn read_document(s: &str) -> Result<(Project, Library), IoError> {
         // Version 22 adds `study.operating_point.l_lk` of the push-pull, `c_oss` of the flyback and the
         // temperature coefficients `e_on_tc` and `e_off_tc` of an embedded MOSFET (migration v21 → v22:
         // nothing but the version).
-        9..=22 => serde_json::from_value::<Project>(value)?,
+        // Version 23 adds `freewheel` of an embedded MOSFET and `recovery_free` of an embedded diode (migration
+        // v22 → v23: nothing but the version).
+        9..=23 => serde_json::from_value::<Project>(value)?,
         v => return Err(IoError::UnsupportedVersion(v)),
     };
     if version < 22 {
@@ -1909,7 +1922,7 @@ mod tests {
     fn round_trip_is_lossless() {
         let p = full_project();
         let s = p.to_json().unwrap();
-        assert!(s.trim_start().starts_with("{\n  \"format_version\": 22,"));
+        assert!(s.trim_start().starts_with("{\n  \"format_version\": 23,"));
         let q = Project::from_json(&s).unwrap();
         assert_eq!(q, p);
         // Writing again gives the identical text.
@@ -1944,9 +1957,9 @@ mod tests {
 
     #[test]
     fn newer_version_is_rejected_with_clear_message() {
-        let s = edit(|v| v["format_version"] = 23.into());
+        let s = edit(|v| v["format_version"] = 24.into());
         let e = Project::from_json(&s).unwrap_err();
-        assert!(matches!(e, IoError::UnsupportedVersion(23)));
+        assert!(matches!(e, IoError::UnsupportedVersion(24)));
         assert!(e.is_newer_version());
         assert!(e.to_string().contains("newer"), "{e}");
         assert!(e.to_string().contains("update Jouleon"), "{e}");

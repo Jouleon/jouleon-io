@@ -31,6 +31,7 @@ fn buck_template() -> PeriodicTemplate {
         v_ref: 48.0,
         e_on_tc: 0.0,
         e_off_tc: 0.0,
+        freewheel: Default::default(),
     };
     let fet = TemplateDevice::Mosfet {
         params: m,

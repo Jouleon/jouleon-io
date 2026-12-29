@@ -11,8 +11,8 @@ use jouleon_core::topology::{BoostOperatingPoint, BoostRectifier};
 use jouleon_library::Library;
 
 use super::{
-    eta, invalid, library_igbt, library_mosfet, options, per_device_r_th_ja, required,
-    switch_result, two_device_thermal, DeviceResult, MosfetThermal, ProjectResult, TemplateSetup,
+    diode_result, eta, invalid, library_igbt, library_mosfet, options, per_device_r_th_ja,
+    required, switch_result, two_device_thermal, MosfetThermal, ProjectResult, TemplateSetup,
 };
 use crate::{IoError, PartKind, Project, Simulation, SimulationMode};
 
@@ -101,21 +101,17 @@ pub(super) fn analytic(
             (r.losses, (t.t_j[0], t.t_j[1]), Some(t.t_sink))
         }
     };
+    let basis = op.turn_on_basis(&p.rectifier, &p.low_side).map_err(calc)?;
     let rectifier = if p.is_diode() {
-        // The core reports the diode's recovery loss as `switching`.
-        DeviceResult {
-            part: high_side.into(),
-            conduction: losses.high_side.conduction,
-            switching: 0.0,
-            reverse_recovery: losses.high_side.switching,
-            t_j: t_j.0,
-            t_j_max: None,
-        }
+        diode_result(high_side, &losses.high_side, t_j.0)
     } else {
-        switch_result(high_side, &losses.high_side, t_j.0)
+        switch_result(high_side, &losses.high_side, t_j.0, basis.0)
     };
     Ok(ProjectResult {
-        devices: vec![rectifier, switch_result(low_side, &losses.low_side, t_j.1)],
+        devices: vec![
+            rectifier,
+            switch_result(low_side, &losses.low_side, t_j.1, basis.1),
+        ],
         total_loss: losses.total(),
         efficiency: eta(op.p_out(), losses.total())?,
         t_sink,
