@@ -125,6 +125,7 @@ fn ideal_devices() -> Vec<TemplateDevice> {
         v_ref: 1.0,
         e_on_tc: 0.0,
         e_off_tc: 0.0,
+        freewheel: Default::default(),
     };
     let d = synchronous_rectifier(&m);
     (0..FULL_BRIDGE_DEVICES)

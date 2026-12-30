@@ -1,6 +1,6 @@
 # `.jouleon` project file schema
 
-The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, version 12 the v2.10.0 transformer and lifetime keys, version 13 the multi-parameter sweep, version 14 the controller script of an own circuit, version 15 the inductor of every topology with a filter inductor and the ESR of the output capacitor, version 16 the EMC analysis, version 17 the common-mode choke, the losses of passive parts and the EMC filter, version 18 the estimate of the radiated emission, version 19 its currents from the schematic, version 20 non-linear inductors and capacitors, the drawn thermal network and temperatures over time, version 21 further outputs of the controller, the thyristor and the frequency response, and version 22 the leakage inductance of the push-pull, the output capacitance of the flyback and switching energies over the temperature, below), every field with units and the compatibility promise:
+The frozen 1.x format (version 7; version 8 adds optional sections, version 9 the own-circuit study, version 10 its library parts, thermal coupling and sweep, version 11 the v2.3.0 converter templates with a stored schematic, version 12 the v2.10.0 transformer and lifetime keys, version 13 the multi-parameter sweep, version 14 the controller script of an own circuit, version 15 the inductor of every topology with a filter inductor and the ESR of the output capacitor, version 16 the EMC analysis, version 17 the common-mode choke, the losses of passive parts and the EMC filter, version 18 the estimate of the radiated emission, version 19 its currents from the schematic, version 20 non-linear inductors and capacitors, the drawn thermal network and temperatures over time, version 21 further outputs of the controller, the thyristor and the frequency response, version 22 the leakage inductance of the push-pull, the output capacitance of the flyback and switching energies over the temperature, and version 23 the freewheeling device of the turn-on energy, below), every field with units and the compatibility promise:
 [`docs/project-format.md`](https://github.com/jouleon/jouleon/blob/main/docs/project-format.md). This file is the development
 history of each version.
 
@@ -23,7 +23,27 @@ Rules for every version:
   `jouleon-library`; since version 7 a project may embed further component records (with
   their provenance) in `components`.
 
-## Version 22 (current)
+## Version 23 (current)
+
+Version 23 is version 22 plus the optional keys below, all in embedded components (library format 6). A file of
+version 7 to 22 that has one of them is `IoError::Invalid` ("… added in version 23; set format_version to 23 to keep
+them"). Migration of a version-22 file: nothing but the version.
+
+```jsonc
+"components": {
+  "parts": [ { "electrical": { ..., "freewheel": {
+      "e_on_diode": "with_recovery",                   // or "without_recovery": freewheeling device of the E_on test
+      "e_on_other": { "e_ref": 2.4e-4, "tc": 0 },      // J at 25 °C and 1/K, E_on measured with the other kind
+      "recovery_free": false } } } ],                  // true: conducts in reverse without stored charge (GaN HEMT)
+  "igbts": [ { "diode": { ..., "recovery_free": true } } ]   // SiC Schottky diode; then without "recovery"
+}
+```
+
+A hard turn-on uses the energy that was measured with the kind of freewheeling device of the circuit, in every mode
+and in an own circuit. If it is not known, `e_on_ref` counts as before and the result has a `TurnOnEnergyMismatch`
+warning with the direction of the error. Without the keys the losses are those of version 22.
+
+## Version 22
 
 Version 22 is version 21 plus the optional keys below. A file of version 1 to 21 that has one of them is
 `IoError::Invalid` ("… added in version 22; set format_version to 22 to keep it"). Migration of a version-21 file:

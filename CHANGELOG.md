@@ -4,6 +4,21 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [14.0.0] - 2026-12-29
+
+### Added
+
+- The turn-on energy of a MOSFET fits the freewheeling device of the converter or of the own circuit
+  (jouleon/jouleon#466). `DeviceResult::turn_on` and `CircuitDeviceResult::turn_on` say whether it contains a recovery,
+  `recovery_free` whether a device has none; an energy that does not fit gives the warning `turn_on_energy_mismatch`.
+- `part_recovery_free`, `turn_on_warnings`; `PlecsRecordInput::freewheel`.
+
+### Changed
+
+- **Breaking:** project format 23: embedded components have the optional keys `electrical.freewheel` and
+  `diode.recovery_free` of library format 6. New fields in `DeviceResult` and `CircuitDeviceResult`.
+- Pin jouleon-core 5.0.0 and jouleon-library 5.0.0.
+
 ## [13.0.0] - 2026-12-29
 
 ### Added

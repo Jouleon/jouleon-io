@@ -151,7 +151,7 @@ pub(crate) fn analytic(
     let devices = ids
         .iter()
         .zip(losses.switches.iter().zip(&t_j))
-        .map(|(id, (s, &t))| switch_result(id, &s.losses, t))
+        .map(|(id, (s, &t))| switch_result(id, &s.losses, t, s.turn_on))
         .collect();
     let total = losses.total();
     Ok(ProjectResult {

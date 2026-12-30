@@ -126,6 +126,7 @@ fn record_has_the_values_of_the_operating_point() {
     // 0.08 mJ at 25 °C.
     close(e.e_on_ref, 0.2e-3 * 1.5);
     close(e.e_on_tc, 0.001);
+    assert!(e.freewheel.is_empty());
     close(e.e_off_ref, 0.08e-3);
     let v = m
         .values(&at(50.0, 800.0, 125.0, &[("Rgon", 10.0)]))
@@ -145,6 +146,14 @@ fn record_has_the_values_of_the_operating_point() {
         panic!("{:?}", s.source)
     };
     assert_eq!(d.title, "PLECS thermal model example-sic-mosfet");
+    assert!(!d.page.contains("user input"));
+    let mut stated = input();
+    stated.freewheel.e_on_diode = Some(jouleon_core::losses::FreewheelKind::WithRecovery);
+    let s = m
+        .mosfet_record(&at(50.0, 800.0, 125.0, &[("Rgon", 10.0)]), &stated)
+        .unwrap();
+    assert!(matches!(&s.source, Source::Datasheet(d)
+        if d.page.ends_with("user input: freewheeling diode of E_on")));
     assert!(d.page.contains("50 A, 800 V, 125 °C") && d.page.contains("Rgon = 10"));
     // At 25 °C the slope comes from the highest temperature of the file.
     let s = m

@@ -24,7 +24,8 @@ use jouleon_core::coupling::FixedPointOptions;
 use jouleon_core::losses::{
     b_sat_at, saturation_warning, AcFactorTable, AcResistanceFactor, BsatPoint, DiodeParams,
     FitQuantity, IgbtParams, InductorLosses, InductorParams, InductorWaveformThermalResult,
-    LossWarning, Losses, MosfetParams, SteinmetzFitRange, WindingResistance, COPPER_TC,
+    LossWarning, Losses, MosfetParams, SteinmetzFitRange, TurnOnBasis, WindingResistance,
+    COPPER_TC,
 };
 use jouleon_core::thermal::{Foster, HeatsinkDevice, SharedHeatsink, ThermalPath};
 use jouleon_core::topology::{
@@ -53,10 +54,18 @@ pub struct DeviceResult {
     pub conduction: f64,
     /// Switching (turn-on + turn-off) loss in W; 0 for a diode.
     pub switching: f64,
-    /// Reverse-recovery loss in W of a diode; 0 for a MOSFET. A datasheet measures E_on of a MOSFET with
-    /// a freewheeling diode, mostly the body diode of the same part, so the recovery of a hard-switched leg is
-    /// in [`Self::switching`] already.
+    /// Reverse-recovery loss in W of a diode; 0 for a MOSFET, where [`Self::turn_on`] says whether the recovery
+    /// of a hard-switched leg is in [`Self::switching`].
     pub reverse_recovery: f64,
+    /// Whether the turn-on energy in [`Self::switching`] contains a recovery and fits the freewheeling device
+    /// (`jouleon_core::losses::turn_on`); `None` for a diode, an IGBT and a switch without a hard turn-on. An energy
+    /// that does not fit gives a `TurnOnEnergyMismatch` in [`ProjectResult::warnings`]. Not written when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_on: Option<TurnOnBasis>,
+    /// The device has no reverse recovery when it turns off (SiC Schottky diode, GaN HEMT), by the record of
+    /// its part. Not written when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recovery_free: bool,
     /// Junction temperature in °C at the electro-thermal steady state.
     pub t_j: f64,
     /// Maximum junction temperature T_j,max in °C of the placed part (library record,
@@ -223,6 +232,35 @@ pub fn loss_warning_message(w: &LossWarning) -> String {
             sig4(*t_j),
             sig4(*t_j_max)
         ),
+        LossWarning::TurnOnEnergyMismatch { basis } => turn_on_message(*basis).into(),
+    }
+}
+
+/// Text of a turn-on energy that does not fit or may not fit the freewheeling device.
+fn turn_on_message(basis: TurnOnBasis) -> &'static str {
+    match basis {
+        TurnOnBasis::TooHigh => {
+            "the turn-on loss of a MOSFET is too high: its E_on contains the reverse recovery of a body diode, but \
+             the freewheeling device of this circuit has none; use a part that also has the E_on measured with \
+             a diode without recovery"
+        }
+        TurnOnBasis::TooLow => {
+            "the turn-on loss of a MOSFET is too low: its E_on was measured with a freewheeling device without \
+             reverse recovery, but the one of this circuit has a recovery; use a part that also has the E_on \
+             measured with a body diode"
+        }
+        TurnOnBasis::MaybeTooHigh => {
+            "the turn-on loss of a MOSFET may be too high: its E_on may contain a reverse recovery that the \
+             freewheeling device of this circuit does not have; the data of the parts do not say"
+        }
+        TurnOnBasis::MaybeTooLow => {
+            "the turn-on loss of a MOSFET may be too low: its E_on contains no reverse recovery, and the data of \
+             the freewheeling device do not say whether it has one"
+        }
+        TurnOnBasis::NoRecovery | TurnOnBasis::IncludesRecovery => {
+            "the turn-on energy fits the freewheeling device"
+        }
+        TurnOnBasis::NotStated => "the freewheeling device of the E_on measurement is not stated",
     }
 }
 
@@ -241,7 +279,9 @@ pub fn loss_warning_message(w: &LossWarning) -> String {
 /// - `FluxDensityAboveSaturation` → `{"code": "flux_density_above_saturation", "b_max_t",
 ///   "b_sat_t"}` (T);
 /// - `JunctionTemperatureAboveMaximum` → `{"code": "junction_temperature_above_maximum",
-///   "t_j_c", "t_j_max_c"}` (°C).
+///   "t_j_c", "t_j_max_c"}` (°C);
+/// - `TurnOnEnergyMismatch` → `{"code": "turn_on_energy_mismatch", "basis"}` with `basis` =
+///   "too_high" | "too_low" | "maybe_too_high" | "maybe_too_low".
 ///
 /// The codes and keys are a contract (additive changes only).
 pub fn loss_warning_json(w: &LossWarning) -> serde_json::Value {
@@ -287,6 +327,10 @@ pub fn loss_warning_json(w: &LossWarning) -> serde_json::Value {
             "t_j_c": t_j,
             "t_j_max_c": t_j_max,
         }),
+        LossWarning::TurnOnEnergyMismatch { basis } => json!({
+            "code": "turn_on_energy_mismatch",
+            "basis": basis,
+        }),
     }
 }
 
@@ -327,9 +371,32 @@ pub fn junction_limits<'a>(
     Ok((limits, warnings))
 }
 
-/// Fills [`DeviceResult::t_j_max`] from the placed parts and appends the junction-limit
-/// warnings to [`ProjectResult::warnings`].
-fn apply_junction_limits(
+/// Whether the component `library_id` has no reverse recovery when it turns off: a MOSFET record with
+/// `freewheel.recovery_free` or, as a diode, the diode of an IGBT record with `recovery_free`.
+pub fn part_recovery_free(components: &Library, library_id: &str, kind: PartKind) -> bool {
+    match resolve_component(components, library_id).map(|c| c.record) {
+        Some(LibraryRecord::Mosfet(s)) => s.electrical.freewheel.recovery_free,
+        Some(LibraryRecord::Igbt(r)) => kind == PartKind::Diode && r.diode.recovery_free,
+        None => false,
+    }
+}
+
+/// Warnings of the turn-on energies (the core's `turn_on_warning`), each kind once.
+pub fn turn_on_warnings(
+    devices: impl IntoIterator<Item = Option<TurnOnBasis>>,
+) -> Vec<LossWarning> {
+    let mut out: Vec<LossWarning> = Vec::new();
+    for w in (devices.into_iter().flatten()).filter_map(jouleon_core::losses::turn_on_warning) {
+        if !out.contains(&w) {
+            out.push(w);
+        }
+    }
+    out
+}
+
+/// Fills [`DeviceResult::t_j_max`] and [`DeviceResult::recovery_free`] from the placed parts and appends the
+/// junction-limit and turn-on warnings to [`ProjectResult::warnings`].
+fn apply_part_data(
     project: &Project,
     components: &Library,
     result: &mut ProjectResult,
@@ -340,8 +407,11 @@ fn apply_junction_limits(
         };
         let (limits, warnings) = junction_limits(components, [(part.library_id.as_str(), d.t_j)])?;
         d.t_j_max = limits[0];
+        d.recovery_free = part_recovery_free(components, &part.library_id, part.kind);
         result.warnings.extend(warnings);
     }
+    let basis = result.devices.iter().map(|d| d.turn_on);
+    result.warnings.extend(turn_on_warnings(basis));
     Ok(())
 }
 
@@ -595,7 +665,7 @@ pub(crate) fn run(
         &mut evaluation.result,
         evaluation.periodic.as_ref(),
     )?;
-    apply_junction_limits(project, components, &mut evaluation.result)?;
+    apply_part_data(project, components, &mut evaluation.result)?;
     Ok(evaluation)
 }
 
@@ -899,6 +969,7 @@ fn analytic(project: &Project, components: &Library) -> Result<ProjectResult, Io
                     (r.losses, (t.t_j[0], t.t_j[1]), Some(t.t_sink))
                 }
             };
+            let basis = op.turn_on_basis(hs, ls).map_err(IoError::Calculation)?;
             let inductor = inductor_result(&op, inductor, t_a, t_sink)?;
             let mut warnings = op.model_warnings().map_err(IoError::Calculation)?;
             if let Some(l) = &inductor {
@@ -910,8 +981,8 @@ fn analytic(project: &Project, components: &Library) -> Result<ProjectResult, Io
                 .map_err(IoError::Calculation)?;
             Ok(ProjectResult {
                 devices: vec![
-                    switch_result(high_side, &losses.high_side, t_j.0),
-                    switch_result(low_side, &losses.low_side, t_j.1),
+                    switch_result(high_side, &losses.high_side, t_j.0, basis.0),
+                    switch_result(low_side, &losses.low_side, t_j.1, basis.1),
                 ],
                 total_loss: total.total,
                 efficiency: eta(op.p_out(), total.total)?,
@@ -947,10 +1018,11 @@ fn analytic(project: &Project, components: &Library) -> Result<ProjectResult, Io
                     (r.losses, (t.t_j[0], t.t_j[1]), Some(t.t_sink))
                 }
             };
+            let basis = op.turn_on_basis(hs, ls).map_err(IoError::Calculation)?;
             Ok(ProjectResult {
                 devices: vec![
-                    switch_result(high_side, &losses.high_side.losses, t_j.0),
-                    switch_result(low_side, &losses.low_side.losses, t_j.1),
+                    switch_result(high_side, &losses.high_side.losses, t_j.0, basis.0),
+                    switch_result(low_side, &losses.low_side.losses, t_j.1, basis.1),
                 ],
                 total_loss: losses.total(),
                 efficiency: eta(op.p_out(), losses.total())?,
@@ -979,17 +1051,9 @@ fn analytic(project: &Project, components: &Library) -> Result<ProjectResult, Io
                 .enumerate()
                 .map(|(k, (id, (l, &t_j)))| {
                     if k < igbts.len() {
-                        switch_result(id, l, t_j)
+                        switch_result(id, l, t_j, None)
                     } else {
-                        // The core reports the diode's recovery loss as `switching`.
-                        DeviceResult {
-                            part: id.clone(),
-                            conduction: l.conduction,
-                            switching: 0.0,
-                            reverse_recovery: l.switching,
-                            t_j,
-                            t_j_max: None,
-                        }
+                        diode_result(id, l, t_j)
                     }
                 })
                 .collect();
@@ -1057,7 +1121,11 @@ fn analytic(project: &Project, components: &Library) -> Result<ProjectResult, Io
                 .ids
                 .iter()
                 .zip(losses.devices().iter().zip(&t_j))
-                .map(|((id, is_diode), (l, &t_j))| device_result(id, *is_diode, l, t_j))
+                .map(|((id, is_diode), (l, &t_j))| match is_diode {
+                    true => diode_result(id, l, t_j),
+                    // The primary switches at zero voltage.
+                    false => switch_result(id, l, t_j, None),
+                })
                 .collect();
             Ok(ProjectResult {
                 devices,
@@ -1084,23 +1152,6 @@ fn analytic(project: &Project, components: &Library) -> Result<ProjectResult, Io
             crate::resonant::analytic(project, components, op, &ids)
         }
         Study::Circuit { .. } => Err(circuit_unsupported()),
-    }
-}
-
-/// Result of a template device: a switch with its switching loss, or a diode whose
-/// recovery loss the core reports as `switching`.
-fn device_result(id: &str, is_diode: bool, l: &Losses, t_j: f64) -> DeviceResult {
-    if is_diode {
-        DeviceResult {
-            part: id.into(),
-            conduction: l.conduction,
-            switching: 0.0,
-            reverse_recovery: l.switching,
-            t_j,
-            t_j_max: None,
-        }
-    } else {
-        switch_result(id, l, t_j)
     }
 }
 
@@ -1241,14 +1292,31 @@ pub(crate) fn eta(
     Ok(jouleon_core::topology::efficiency(p_out, total_loss).ok())
 }
 
-pub(crate) fn switch_result(id: &str, l: &Losses, t_j: f64) -> DeviceResult {
+/// Result of a switch; `turn_on` is the core's statement on its turn-on energy.
+pub(crate) fn switch_result(
+    id: &str,
+    l: &Losses,
+    t_j: f64,
+    turn_on: Option<TurnOnBasis>,
+) -> DeviceResult {
     DeviceResult {
         part: id.into(),
         conduction: l.conduction,
         switching: l.switching,
         reverse_recovery: 0.0,
+        turn_on,
+        recovery_free: false,
         t_j,
         t_j_max: None,
+    }
+}
+
+/// Result of a diode, whose recovery loss the core reports as `switching`.
+pub(crate) fn diode_result(id: &str, l: &Losses, t_j: f64) -> DeviceResult {
+    DeviceResult {
+        switching: 0.0,
+        reverse_recovery: l.switching,
+        ..switch_result(id, l, t_j, None)
     }
 }
 
@@ -1909,17 +1977,9 @@ fn periodic(
         .zip(r.losses.devices.iter().zip(&r.t_j))
         .map(|((id, is_diode), (d, &t_j))| {
             if *is_diode {
-                // The core reports the diode's recovery loss as `switching`.
-                DeviceResult {
-                    part: id.clone(),
-                    conduction: d.losses.conduction,
-                    switching: 0.0,
-                    reverse_recovery: d.losses.switching,
-                    t_j,
-                    t_j_max: None,
-                }
+                diode_result(id, &d.losses, t_j)
             } else {
-                switch_result(id, &d.losses, t_j)
+                switch_result(id, &d.losses, t_j, d.turn_on)
             }
         })
         .collect();
