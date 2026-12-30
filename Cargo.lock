@@ -1540,16 +1540,16 @@ dependencies = [
 
 [[package]]
 name = "jouleon-core"
-version = "4.0.0"
-source = "git+https://github.com/jouleon/jouleon-core?tag=v4.0.0#0a42f6f2a04b9b5c4f09e488a2ceaeef366d782a"
+version = "5.0.0"
+source = "git+https://github.com/jouleon/jouleon-core?tag=v5.0.0#584c6a48bc9cecebda7c3c1b6ec83c040b6779ef"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "jouleon-fem2d"
-version = "3.2.3"
-source = "git+https://github.com/jouleon/jouleon-fem2d?tag=v3.2.3#be91104d72bc7aaab9ed88a8b89d1a08e1ef1dce"
+version = "3.2.4"
+source = "git+https://github.com/jouleon/jouleon-fem2d?tag=v3.2.4#c54f8427949bbda4c7dd326097280092446cfb14"
 dependencies = [
  "jouleon-core",
  "num-complex",
@@ -1559,7 +1559,7 @@ dependencies = [
 
 [[package]]
 name = "jouleon-io"
-version = "13.0.0"
+version = "14.0.0"
 dependencies = [
  "jouleon-core",
  "jouleon-fem2d",
@@ -1575,8 +1575,8 @@ dependencies = [
 
 [[package]]
 name = "jouleon-library"
-version = "4.0.0"
-source = "git+https://github.com/jouleon/jouleon-library?tag=v4.0.0#d47fad4e2b3265316a5a8633858a6164af29006f"
+version = "5.0.0"
+source = "git+https://github.com/jouleon/jouleon-library?tag=v5.0.0#65d9bb50a946bf0cc65ed88cb12a3446f4bb55a3"
 dependencies = [
  "jouleon-core",
  "pdf-extract",
@@ -1586,7 +1586,7 @@ dependencies = [
 
 [[package]]
 name = "jouleon-sketch"
-version = "13.0.0"
+version = "14.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1595,7 +1595,7 @@ dependencies = [
 
 [[package]]
 name = "jouleon-surrogate"
-version = "13.0.0"
+version = "14.0.0"
 dependencies = [
  "burn",
  "jouleon-core",
