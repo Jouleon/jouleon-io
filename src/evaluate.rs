@@ -241,13 +241,13 @@ fn turn_on_message(basis: TurnOnBasis) -> &'static str {
     match basis {
         TurnOnBasis::TooHigh => {
             "the turn-on loss of a MOSFET is too high: its E_on contains the reverse recovery of a body diode, but \
-             the freewheeling device of this circuit has none; add the E_on measured with a diode without \
-             recovery to the part"
+             the freewheeling device of this circuit has none; use a part that also has the E_on measured with \
+             a diode without recovery"
         }
         TurnOnBasis::TooLow => {
             "the turn-on loss of a MOSFET is too low: its E_on was measured with a freewheeling device without \
-             reverse recovery, but the one of this circuit has a recovery; add the E_on measured with a body \
-             diode to the part"
+             reverse recovery, but the one of this circuit has a recovery; use a part that also has the E_on \
+             measured with a body diode"
         }
         TurnOnBasis::MaybeTooHigh => {
             "the turn-on loss of a MOSFET may be too high: its E_on may contain a reverse recovery that the \
