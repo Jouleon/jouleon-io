@@ -39,6 +39,7 @@ use std::collections::BTreeMap;
 use jouleon_core::losses::{FreewheelData, MosfetParams, SwitchingEnergyTable};
 use jouleon_core::thermal::{Cauer, CauerElement, Foster, FosterElement};
 use jouleon_core::{Error, Result};
+use jouleon_library::datasheet::freewheel_entries;
 use jouleon_library::{DatasheetRef, ExtractedBy, Source, Switch};
 use roxmltree::{Document, Node};
 use serde::{Deserialize, Serialize};
@@ -836,6 +837,10 @@ impl PlecsModel {
                 s.trim().to_owned()
             }
         };
+        let user = match freewheel_entries(&input.freewheel).join(", ") {
+            s if s.is_empty() => s,
+            s => format!("; user input: {s}"),
+        };
         let record = Switch {
             id: input.id.trim().to_owned(),
             description: or(
@@ -877,7 +882,7 @@ impl PlecsModel {
                     "not stated in the file".to_owned(),
                 ),
                 page: format!(
-                    "E_on, E_off, R_DS(on) at {} A, {} V, {} °C{}{}; {slope}; thermal chain",
+                    "E_on, E_off, R_DS(on) at {} A, {} V, {} °C{}{}; {slope}; thermal chain{user}",
                     c.i,
                     c.v,
                     c.t_j,

@@ -127,7 +127,7 @@ pub struct CircuitDeviceResult {
     pub switching: f64,
     /// Reverse-recovery loss in W.
     pub reverse_recovery: f64,
-    /// As [`crate::DeviceResult::turn_on`], the worst case of the averaging window.
+    /// As [`crate::DeviceResult::turn_on`], the misfit with the most energy in the averaging window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_on: Option<TurnOnBasis>,
     /// As [`crate::DeviceResult::recovery_free`].
