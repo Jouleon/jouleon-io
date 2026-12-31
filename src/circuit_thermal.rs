@@ -46,13 +46,19 @@ impl DeviceNetwork {
         self.sink.into_iter().chain(named).collect()
     }
 
-    /// Steady-state temperatures in °C of all nodes of a network without semiconductor.
+    /// Steady-state temperatures in °C of all nodes of a network without semiconductor. Error for a
+    /// temperature below absolute zero: the heat sources take out more heat than can flow in.
     pub fn idle(&self) -> Result<Vec<f64>, CircuitRunError> {
-        (self
-            .thermal
-            .network
-            .idle_temperatures(self.thermal.t_ambient))
-        .map_err(CircuitRunError::Solver)
+        let t = (self.thermal.network)
+            .idle_temperatures(self.thermal.t_ambient)
+            .map_err(CircuitRunError::Solver)?;
+        match t.iter().find(|t| **t < -273.15) {
+            Some(t) => Err(CircuitRunError::Setup(format!(
+                "the heat sources would cool the thermal network to {t:.0} °C in the steady state, below \
+                 absolute zero"
+            ))),
+            None => Ok(t),
+        }
     }
 }
 

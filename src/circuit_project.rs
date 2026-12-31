@@ -175,14 +175,16 @@ pub struct CircuitProjectRun {
     pub devices: Vec<CircuitDeviceResult>,
     /// Power delivered by the independent sources in W over the window.
     pub p_sources: f64,
-    /// Ambient temperature in °C of the thermal coupling; `None` without coupling (no part,
-    /// or a fixed junction temperature).
+    /// Ambient temperature in °C of the thermal coupling and of a thermal network without part; `None`
+    /// without either (or with parts at a fixed junction temperature).
     pub t_ambient: Option<f64>,
     /// Temperature in °C of the shared heat sink of the thermal setup (as [`CircuitDeviceResult::t_j`]
     /// the steady state or a mean); `None` without one or without a device on it.
     pub t_sink: Option<f64>,
-    /// Temperatures of the drawn thermal network: its nets, then the probes on them. Empty without one
-    /// and with a fixed junction temperature.
+    /// Temperatures of the drawn thermal network: its nets, then the probes on them; as
+    /// [`CircuitDeviceResult::t_j`] the steady state, or the mean over the window with temperatures over
+    /// time. Without part always the steady state, which a transient ([`CircuitRun::thermal`]) may not have
+    /// reached at its end. Empty without a network and for parts at a fixed junction temperature.
     pub thermal_nodes: Vec<CircuitNodeTemperature>,
     /// Fixed-point iterations of the electro-thermal coupling (0 without coupling and with temperatures
     /// over time).

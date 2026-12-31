@@ -669,11 +669,12 @@ pub fn simulate_schematic_at(
 /// Proposal for [`CircuitAnalysis::t_stop`] in s of a drawn thermal network that no semiconductor heats:
 /// at least five times the sum of its time constants
 /// ([`jouleon_core::thermal::ThermalNetwork::time_constant_sum`]), rounded up to 1, 2 or 5 times a power of
-/// ten, so that the run reaches the steady state. `None` for another schematic, for one with errors and
-/// without a heat capacity.
+/// ten, so that the run reaches the steady state. `None` for another schematic, for one with errors,
+/// without a heat capacity, and next to an electrical circuit, whose time steps are far too short for it.
 pub fn heating_end_time(schematic: &Schematic) -> Option<f64> {
     let n = schematic.to_circuit().ok()?;
-    if n.thermal.is_empty() || !n.thermal.devices.is_empty() {
+    let alone = n.circuit.elements.is_empty() && n.thermal.devices.is_empty();
+    if n.thermal.is_empty() || !alone {
         return None;
     }
     let setup = ThermalSetup::PerDevice {

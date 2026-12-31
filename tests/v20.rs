@@ -548,6 +548,21 @@ fn the_end_time_of_a_thermal_network_alone() {
     assert_eq!(heating_end_time(&drawn(&parts)), None);
     assert_eq!(heating_end_time(&drawn(&with_drawn_sink())), None);
     assert_eq!(heating_end_time(&Schematic::default()), None);
+    // Next to an electrical circuit such a run would need far too many steps.
+    let mut parts = heated_plate("amb");
+    parts.push(("R1", "resistor", json!({ "r": 1.0 }), None, &["a", "0"]));
+    parts.push(("V1", "voltage_source", dc(1.0), None, &["a", "0"]));
+    assert_eq!(heating_end_time(&drawn(&parts)), None);
+}
+
+/// 200 W out of 2 K/W would end 400 K below ambient, also if the run stops long before that.
+#[test]
+fn no_temperatures_below_absolute_zero() {
+    let mut parts = heated_plate("amb");
+    parts[0].2 = json!({ "p": -200.0 });
+    let p = project(&drawn(&parts), json!({ "t_stop": 0.1, "h_max": 1e-6 }));
+    let e = simulate(&p).unwrap_err().to_string();
+    assert!(e.contains("-375 °C") && e.contains("absolute zero"), "{e}");
 }
 
 /// The start temperature counts without a semiconductor too, and a fixed junction temperature does not
