@@ -11,16 +11,17 @@ use jouleon_core::losses::AirGap;
 use jouleon_io::emc::{analyse_project_emission, EmcSettings, EmissionNote};
 use jouleon_io::schematic::{inductor_from_core, CapacitorBias, Saturation, Schematic, SymbolData};
 use jouleon_io::{
-    apply_edits, evaluate_mission, load_profile_csv_for, parse_load_profile_csv,
-    parse_load_profile_csv_for, simulate_circuit_project, CircuitAnalysisMode, CircuitProjectRun,
-    Edit, IoError, JunctionStart, Project, ProjectDocument, Study, ThermalSetup, FORMAT_VERSION,
+    apply_edits, evaluate_mission, heating_end_time, load_profile_csv_for, parse_load_profile_csv,
+    parse_load_profile_csv_for, simulate_circuit_project, simulate_schematic_at,
+    CircuitAnalysisMode, CircuitProjectRun, CircuitRun, Edit, IoError, JunctionStart, Project,
+    ProjectDocument, Study, ThermalSetup, FORMAT_VERSION,
 };
 use serde_json::{json, Value};
 
 const V19: &str = include_str!("data/v19_radiated.jouleon");
 const HALF_BRIDGE: &str = include_str!("data/v16_emc_half_bridge.jouleon");
 
-/// A part: name, kind, params, library part and nets ("0": ground).
+/// A part: name, kind, params, library part and nets ("0": ground, "": open).
 type Part<'a> = (&'a str, &'a str, Value, Option<&'a str>, &'a [&'a str]);
 
 /// A schematic of parts joined by net labels.
@@ -42,6 +43,7 @@ fn drawn(parts: &[Part]) -> Schematic {
         for (p, net) in pins.iter().zip(*nets) {
             let position = json!({ "x": p.x, "y": p.y });
             let label = match *net {
+                "" => continue,
                 "0" => json!({ "name": "", "kind": "ground", "position": position }),
                 net => json!({ "name": "", "kind": "net_label", "params": { "net": net },
                                "position": position }),
@@ -371,7 +373,13 @@ fn two_chips_heat_each_other() {
         ("Rt1", "thermal_resistor", r_th(2.0), None, &["j1", "plate"]),
         ("Rt2", "thermal_resistor", r_th(3.0), None, &["j2", "plate"]),
         ("Rt3", "thermal_resistor", r_th(4.0), None, &["j1", "j2"]),
-        ("P1", "heat_source", json!({ "p": 5.0 }), None, &["j2"]),
+        (
+            "P1",
+            "heat_source",
+            json!({ "p": 5.0 }),
+            None,
+            &["j2", "amb"],
+        ),
         (
             "T1",
             "fixed_temperature",
@@ -394,7 +402,13 @@ fn a_network_without_semiconductor() {
     let s = drawn(&[
         ("V1", "voltage_source", dc(1.0), None, &["a", "0"]),
         ("R1", "resistor", json!({ "r": 1.0 }), None, &["a", "0"]),
-        ("P1", "heat_source", json!({ "p": 10.0 }), None, &["n"]),
+        (
+            "P1",
+            "heat_source",
+            json!({ "p": 10.0 }),
+            None,
+            &["n", "amb"],
+        ),
         ("Rt1", "thermal_resistor", r_th(2.0), None, &["n", "amb"]),
         ("TA", "thermal_ambient", Value::Null, None, &["amb"]),
     ]);
@@ -456,7 +470,7 @@ fn wrong_thermal_networks_are_reported() {
             "thermal_capacitor",
             json!({ "c_th": 0.0 }),
             None,
-            &["hs"],
+            &["hs", "amb"],
         ))
     });
     assert!(e.contains("c_th = 0 J/K must be finite and > 0"), "{e}");
@@ -468,13 +482,173 @@ fn wrong_thermal_networks_are_reported() {
     );
 }
 
+/// 10 W into 3 J/K with 2 K/W to ambient: τ = 6 s and T = 25 °C + 20 K·(1 − e^(−t/τ)). `end` is the net of
+/// the second pins; "" leaves them open.
+fn heated_plate(end: &'static str) -> Vec<Part<'static>> {
+    let ends: &'static [&'static str] = match end {
+        "" => &["n", ""],
+        _ => &["n", "amb"],
+    };
+    vec![
+        ("P1", "heat_source", json!({ "p": 10.0 }), None, ends),
+        (
+            "C1",
+            "thermal_capacitor",
+            json!({ "c_th": 3.0 }),
+            None,
+            ends,
+        ),
+        ("Rt1", "thermal_resistor", r_th(2.0), None, &["n", "amb"]),
+        ("TA", "thermal_ambient", Value::Null, None, &["amb"]),
+    ]
+}
+
+/// Largest distance in K of `T(n)` from `want`(t in s).
+fn distance(run: &CircuitRun, want: impl Fn(f64) -> f64) -> f64 {
+    let t = run.signal("T(n)").unwrap().0;
+    assert_eq!(t.len(), run.waveforms.times.len());
+    (run.waveforms.times.iter().zip(&t))
+        .map(|(&x, t)| (t - want(x)).abs())
+        .fold(0.0, f64::max)
+}
+
+/// The default steps of an electrical circuit (1 µs) are no obstacle for a run of 12 s.
+#[test]
+fn a_thermal_network_alone_heats_up() {
+    let analysis = json!({ "t_stop": 12.0, "h_max": 1e-6 });
+    let heating = |t: f64| 25.0 + 20.0 * (1.0 - (-t / 6.0).exp());
+    for (end, open) in [("amb", 0), ("", 2)] {
+        let s = drawn(&heated_plate(end));
+        let warnings: Vec<_> = s.validate();
+        assert_eq!(warnings.len(), open, "{warnings:?}");
+        assert!(warnings.iter().all(|w| {
+            w.severity == jouleon_io::schematic::Severity::Warning
+                && w.message.contains("ref is open")
+        }));
+        let r = simulate(&project(&s, analysis.clone())).unwrap();
+        assert!(distance(&r.run, heating) < 1e-9);
+        assert_eq!(r.run.t_end, 12.0);
+        close(r.thermal_nodes[0].t, 45.0, 1e-12);
+        // The same without a project.
+        let settings = serde_json::from_value(analysis.clone()).unwrap();
+        let at = |t| simulate_schematic_at(&s, &settings, t, &mut |_| Control::Continue).unwrap();
+        assert!(distance(&at(25.0), heating) < 1e-9);
+        assert!(distance(&at(40.0), |t| heating(t) + 15.0) < 1e-9);
+    }
+}
+
+/// Five times 6 s, and only for a network without semiconductor that has a heat capacity.
+#[test]
+fn the_end_time_of_a_thermal_network_alone() {
+    let mut parts = heated_plate("amb");
+    assert_eq!(heating_end_time(&drawn(&parts)), Some(50.0));
+    parts[1].2 = json!({ "c_th": 2.0 });
+    assert_eq!(heating_end_time(&drawn(&parts)), Some(20.0));
+    parts.remove(1);
+    assert_eq!(heating_end_time(&drawn(&parts)), None);
+    assert_eq!(heating_end_time(&drawn(&with_drawn_sink())), None);
+    assert_eq!(heating_end_time(&Schematic::default()), None);
+}
+
+/// The start temperature counts without a semiconductor too, and a fixed junction temperature does not
+/// matter. In the periodic steady state the temperature is constant.
+#[test]
+fn starts_and_analyses_of_a_thermal_network_alone() {
+    let s = drawn(&heated_plate("amb"));
+    let run = |analysis: Value, t_j: Option<f64>| {
+        let mut p = project(&s, analysis);
+        if let Study::Circuit {
+            junction_temperature,
+            ..
+        } = &mut p.study
+        {
+            *junction_temperature = t_j;
+        }
+        simulate(&p).unwrap().run
+    };
+    let from = |start: Value| json!({ "t_stop": 12.0, "h_max": 1e-6, "junction_over_time": { "start": start } });
+    let r = run(from(json!({ "type": "temperature", "t": 95.0 })), None);
+    assert!(distance(&r, |t| 45.0 + 50.0 * (-t / 6.0).exp()) < 1e-9);
+    let r = run(from(json!({ "type": "steady_state" })), None);
+    assert!(distance(&r, |_| 45.0) < 1e-9);
+    let r = run(from(json!({ "type": "ambient" })), Some(100.0));
+    assert!(distance(&r, |t| 25.0 + 20.0 * (1.0 - (-t / 6.0).exp())) < 1e-9);
+    let periodic =
+        json!({ "mode": "periodic_shooting", "t_stop": 1.0, "h_max": 1e-6, "period": 1e-3 });
+    let r = run(periodic, None);
+    assert!(distance(&r, |_| 45.0) < 1e-9);
+    assert_eq!((r.t_end, r.residual), (1e-3, Some(0.0)));
+}
+
+/// Next to a circuit without library parts the temperatures have the times of its waveforms.
+#[test]
+fn a_thermal_network_next_to_a_circuit() {
+    let mut parts = heated_plate("amb");
+    parts.extend([
+        ("V1", "voltage_source", dc(1.0), None, &["a", "0"][..]),
+        ("R1", "resistor", json!({ "r": 1.0 }), None, &["a", "0"]),
+    ]);
+    let r = simulate(&project(
+        &drawn(&parts),
+        json!({ "t_stop": 6.0, "h_max": 0.1 }),
+    ))
+    .unwrap();
+    assert!(distance(&r.run, |t| 25.0 + 20.0 * (1.0 - (-t / 6.0).exp())) < 1e-9);
+    close(last(&r, "V(a)"), 1.0, 1e-9);
+}
+
+/// A heat source between two nets takes from one what it gives to the other, e.g. a Peltier element:
+/// 25 °C − 10 W · 1 K/W and 25 °C + 10 W · 2 K/W.
+#[test]
+fn a_heat_source_between_two_nets() {
+    let s = drawn(&[
+        (
+            "P1",
+            "heat_source",
+            json!({ "p": 10.0 }),
+            None,
+            &["hot", "cold"],
+        ),
+        ("Rt1", "thermal_resistor", r_th(2.0), None, &["hot", "amb"]),
+        ("Rt2", "thermal_resistor", r_th(1.0), None, &["cold", "amb"]),
+        ("TA", "thermal_ambient", Value::Null, None, &["amb"]),
+    ]);
+    let r = simulate(&project(&s, short())).unwrap();
+    let t = |name: &str| (r.thermal_nodes.iter().find(|n| n.name == name).unwrap()).t;
+    close(t("hot"), 45.0, 1e-9);
+    close(t("cold"), 15.0, 1e-9);
+}
+
+#[test]
+fn wrong_second_pins_are_reported() {
+    let message = |part: Part<'static>| {
+        let mut parts = heated_plate("amb");
+        parts.push(("Rt2", "thermal_resistor", r_th(1.0), None, &["m", "amb"]));
+        parts.push(part);
+        let e = drawn(&parts).to_circuit();
+        e.expect_err("the network is wrong").to_string()
+    };
+    let c = || json!({ "c_th": 1.0 });
+    let e = message(("C2", "thermal_capacitor", c(), None, &["n", "m"]));
+    assert!(e.contains("C2: a heat capacity stores heat against"), "{e}");
+    let e = message(("C2", "thermal_capacitor", c(), None, &["n", "n"]));
+    assert!(e.contains("both pins are on the same thermal net"), "{e}");
+    let e = message(("C2", "thermal_capacitor", c(), None, &["n", "0"]));
+    assert!(e.contains("a thermal net has no ground"), "{e}");
+    let e = message(("C2", "thermal_capacitor", c(), None, &["", "amb"]));
+    assert!(e.contains("pin t"), "{e}");
+    let p = json!({ "p": 1.0 });
+    let e = message(("P2", "heat_source", p, None, &["n", "n"]));
+    assert!(e.contains("both pins are on the same thermal net"), "{e}");
+}
+
 /// Names of the temperature signals are unique, and parts without effect are reported.
 #[test]
 fn names_and_parts_without_effect_in_the_thermal_network() {
     let mut parts = with_drawn_sink();
     parts.push(("Pa", "probe", Value::Null, None, &["amb"]));
     let c = json!({ "c_th": 1.0 });
-    parts.push(("Ct", "thermal_capacitor", c, None, &["amb"]));
+    parts.push(("Ct", "thermal_capacitor", c, None, &["amb", ""]));
     let found = drawn(&parts).validate();
     for name in ["Pa", "Ct"] {
         let of = |d: &&jouleon_io::schematic::Diagnostic| d.message.contains(name);
@@ -489,7 +663,13 @@ fn names_and_parts_without_effect_in_the_thermal_network() {
     }
     // The name of the shared heat sink of the thermal setup is taken while a device sits on it.
     let mut parts = two_switches();
-    parts.push(("P1", "heat_source", json!({ "p": 1.0 }), None, &["sink"]));
+    parts.push((
+        "P1",
+        "heat_source",
+        json!({ "p": 1.0 }),
+        None,
+        &["sink", "amb"],
+    ));
     parts.push(("Rt", "thermal_resistor", r_th(1.0), None, &["sink", "amb"]));
     parts.push(("TA", "thermal_ambient", Value::Null, None, &["amb"]));
     let mut p = project(&drawn(&parts), short());
@@ -545,7 +725,7 @@ fn the_start_temperatures() {
         "thermal_capacitor",
         json!({ "c_th": 0.005 }),
         None,
-        &["hs"],
+        &["hs", "amb"],
     ));
     let run = |start: Value, t_stop: f64| {
         let settings = json!({ "update_interval": 1e-3, "start": start });

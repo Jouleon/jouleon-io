@@ -13,7 +13,7 @@ use jouleon_core::circuit::electro_thermal::{CircuitThermal, SimulationOutput};
 use jouleon_core::circuit::losses::DeviceSpec;
 use jouleon_core::circuit::signal_expr::{evaluate, SignalRef};
 use jouleon_core::circuit::thermal_run::{
-    switching_transient_thermal, ThermalRun, ThermalRunOptions, ThermalTrace,
+    heating_times, switching_transient_thermal, ThermalRun, ThermalRunOptions, ThermalTrace,
 };
 use jouleon_core::circuit::thyristor::turn_offs;
 use jouleon_core::circuit::{
@@ -24,11 +24,13 @@ use serde::{Deserialize, Serialize};
 
 use jouleon_core::Error;
 
+use crate::circuit_thermal::{device_network, heating_trace};
 use crate::controller::{CircuitController, ControllerError, ControllerTrace, ScriptController};
 use crate::emc::EmcSettings;
 use crate::frequency::FrequencyAnalysis;
 use crate::passive_loss::PassivePart;
 use crate::schematic::{Schematic, SchematicError, SchematicNetlist};
+use crate::ThermalSetup;
 
 /// Which analysis runs the schematic of an own-circuit study.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -224,7 +226,8 @@ pub struct CircuitRun {
     pub controller: Option<ControllerTrace>,
     /// Junction temperatures and losses over time, at the times of [`Self::waveforms`]: of a run with
     /// [`JunctionOverTime`], and of a periodic steady state with thermal coupling, where they repeat
-    /// with the period. `None` for the other runs.
+    /// with the period, and of a thermal network without semiconductor ([`simulate_schematic_at`] and the
+    /// project run). `None` for the other runs.
     pub thermal: Option<ThermalTrace>,
     /// Hold-off time of every thyristor that turned off (since format version 21), in element order.
     pub thyristors: Vec<ThyristorHoldOff>,
@@ -504,6 +507,32 @@ impl Plan {
         observer: &mut dyn FnMut(Progress) -> Control,
     ) -> jouleon_core::Result<SimulationOutput<RunExtra>> {
         match *self {
+            // A thermal network alone: only the times of its temperatures.
+            Plan::Transient {
+                t_stop,
+                t_a,
+                controller: None,
+                ..
+            } if c.elements.is_empty() => {
+                let extra = RunExtra {
+                    t_end: t_stop,
+                    ..RunExtra::default()
+                };
+                Ok((
+                    without_elements(heating_times(t_stop)?),
+                    (t_a, t_stop),
+                    extra,
+                ))
+            }
+            Plan::Periodic { period, .. } if c.elements.is_empty() => {
+                let extra = RunExtra {
+                    t_end: period,
+                    residual: Some(0.0),
+                    controller: None,
+                };
+                let w = without_elements(vec![0.0, period]);
+                Ok((w, (0.0, period), extra))
+            }
             Plan::Transient {
                 t_stop,
                 h_max,
@@ -563,6 +592,30 @@ impl Plan {
     }
 }
 
+/// The run of a circuit without elements over `times` (s).
+fn without_elements(times: Vec<f64>) -> SwitchingResult {
+    SwitchingResult {
+        times,
+        node_voltages: Vec::new(),
+        element_currents: Vec::new(),
+        on_states: Vec::new(),
+        events: Vec::new(),
+        state_elements: Vec::new(),
+        final_state: Vec::new(),
+        steps_accepted: 0,
+        steps_rejected: 0,
+        steps_sdirk: 0,
+        smooth_sources: false,
+        late_events: 0,
+        start_redistributed: false,
+        abs_tol: 0.0,
+        factorizations: 0,
+        linear_solves: 0,
+        matrix_dim: 0,
+        nnz_lu: 0,
+    }
+}
+
 /// Runs `schematic` with `settings`: [`Schematic::to_circuit`], then the adaptive switching
 /// transient or the periodic steady state (shooting or brute force, default tolerances of
 /// `PeriodicOptions::new`), reporting progress to `observer` (which may stop the run).
@@ -583,6 +636,61 @@ pub fn simulate_schematic(
         .integrate(&n.circuit, &mut None, observer)
         .map_err(|e| plan.error(e))?;
     CircuitRun::new(schematic, n, w, window, extra)
+}
+
+/// [`simulate_schematic`] with the temperatures over time of a drawn thermal network that no semiconductor
+/// heats, at the ambient temperature `t_ambient` in °C: its heat sources, heat capacities and fixed
+/// temperatures are all it needs. They are in [`CircuitRun::thermal`]; a transient starts from
+/// [`JunctionOverTime::start`], without that at `t_ambient`. A schematic may hold a thermal network alone.
+///
+/// A network with a [`crate::schematic::SymbolData::DeviceHeat`] symbol needs the losses of library parts:
+/// use [`crate::simulate_circuit_project`]; here it gives no temperatures.
+pub fn simulate_schematic_at(
+    schematic: &Schematic,
+    settings: &CircuitAnalysis,
+    t_ambient: f64,
+    observer: &mut dyn FnMut(Progress) -> Control,
+) -> Result<CircuitRun, CircuitRunError> {
+    let mut run = simulate_schematic(schematic, settings, observer)?;
+    let drawn = &run.netlist.thermal;
+    if drawn.is_empty() || !drawn.devices.is_empty() {
+        return Ok(run);
+    }
+    let setup = ThermalSetup::PerDevice {
+        t_ambient,
+        devices: Vec::new(),
+    };
+    let net = device_network(&setup, schematic, drawn, &[], Some(0.0))?;
+    run.thermal = Some(heating_trace(&net, settings, &run.waveforms.times)?);
+    run.thermal_names = net.named.into_iter().map(|n| n.0).collect();
+    Ok(run)
+}
+
+/// Proposal for [`CircuitAnalysis::t_stop`] in s of a drawn thermal network that no semiconductor heats:
+/// at least five times the sum of its time constants
+/// ([`jouleon_core::thermal::ThermalNetwork::time_constant_sum`]), rounded up to 1, 2 or 5 times a power of
+/// ten, so that the run reaches the steady state. `None` for another schematic, for one with errors and
+/// without a heat capacity.
+pub fn heating_end_time(schematic: &Schematic) -> Option<f64> {
+    let n = schematic.to_circuit().ok()?;
+    if n.thermal.is_empty() || !n.thermal.devices.is_empty() {
+        return None;
+    }
+    let setup = ThermalSetup::PerDevice {
+        t_ambient: 25.0,
+        devices: Vec::new(),
+    };
+    let net = device_network(&setup, schematic, &n.thermal, &[], Some(0.0)).ok()?;
+    let t = 5.0 * net.thermal.network.time_constant_sum().ok()?;
+    if !(t.is_finite() && t > 0.0) {
+        return None;
+    }
+    let decade = 10f64.powf(t.log10().floor());
+    // A rounding error of the sum does not reach the next step.
+    let step = [1.0, 2.0, 5.0]
+        .into_iter()
+        .find(|s| t <= s * decade * (1.0 + 1e-9));
+    Some(step.unwrap_or(10.0) * decade)
 }
 
 impl CircuitRun {

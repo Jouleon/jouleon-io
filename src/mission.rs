@@ -870,7 +870,7 @@ fn circuit_mission(
     }
     let netlist = (schematic.to_circuit()).map_err(|e| IoError::Invalid(e.to_string()))?;
     let c_sink = Some(spec.c_sink.unwrap_or(0.0));
-    let net = device_network(project, schematic, &netlist.thermal, &devs, c_sink);
+    let net = device_network(&project.thermal, schematic, &netlist.thermal, &devs, c_sink);
     let net = net.map_err(run_error)?.thermal;
     let mut thermal =
         ThermalTransient::network(&net.network, &net.device_nodes, ThermalScheme::Exponential)

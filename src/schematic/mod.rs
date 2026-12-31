@@ -63,8 +63,8 @@
 //! net with pins of the circuit and of a thermal symbol is an error, and so is a ground symbol on a
 //! thermal net. Every thermal net needs a path through thermal resistances to the ambient symbol or a
 //! fixed temperature. [`SymbolData::DeviceHeat`] says which net a semiconductor of the circuit heats.
-//! The result is [`SchematicNetlist::thermal`]; the project run solves it together with the losses
-//! ([`crate::simulate_circuit_project`]).
+//! A schematic may hold a thermal network alone. The result is [`SchematicNetlist::thermal`]; the
+//! project run solves it together with the losses ([`crate::simulate_circuit_project`]).
 //!
 //! # Elements
 //!
@@ -426,13 +426,15 @@ pub enum SymbolData {
         /// Thermal resistance in K/W (finite, > 0).
         r_th: f64,
     },
-    /// Heat capacity of a thermal net, e.g. of a heat sink. It acts in runs with the temperature over
+    /// Heat capacity of a thermal net, e.g. of a heat sink. Its second pin belongs to ambient or a fixed
+    /// temperature; open, it counts as connected to ambient. It acts in runs with the temperature over
     /// time and in load profiles; the steady state does not depend on it.
     ThermalCapacitor {
         /// Heat capacity in J/K (finite, > 0).
         c_th: f64,
     },
-    /// Constant heat flow into a thermal net, e.g. of a part without a loss calculation.
+    /// Constant heat flow into the thermal net at pin `t`, e.g. of a part without a loss calculation. It
+    /// comes out of the net at pin `ref`; an open `ref` counts as connected to ambient.
     HeatSource {
         /// Heat flow in W (finite; negative: heat is taken away).
         p: f64,
