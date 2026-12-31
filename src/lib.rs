@@ -104,9 +104,9 @@ mod v4;
 pub mod workspace;
 
 pub use circuit::{
-    simulate_schematic, thyristor_hold_offs, CircuitAnalysis, CircuitAnalysisMode,
-    CircuitElementPower, CircuitRun, CircuitRunError, JunctionOverTime, JunctionStart,
-    ThyristorHoldOff,
+    heating_end_time, simulate_schematic, simulate_schematic_at, thyristor_hold_offs,
+    CircuitAnalysis, CircuitAnalysisMode, CircuitElementPower, CircuitRun, CircuitRunError,
+    JunctionOverTime, JunctionStart, ThyristorHoldOff,
 };
 pub use circuit_project::{
     check_circuit_sweep, circuit_sweep_of, simulate_circuit_document, simulate_circuit_project,

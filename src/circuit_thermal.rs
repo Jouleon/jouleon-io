@@ -7,17 +7,21 @@
 //! resistance counts; for temperatures over time it becomes a Cauer ladder with heat capacities
 //! ([`jouleon_core::thermal::Foster::to_cauer`]).
 //!
+//! A network without semiconductor needs no losses: [`heating_trace`] gives its temperatures over the times
+//! of a run.
+//!
 //! This module only maps data; the network is solved in `jouleon-core`.
 
 use jouleon_core::circuit::electro_thermal::CircuitThermal;
+use jouleon_core::circuit::thermal_run::{heating_curve, ThermalStart, ThermalTrace};
 use jouleon_core::coupling::FixedPointOptions;
 use jouleon_core::thermal::ThermalNetwork;
 
-use crate::circuit::CircuitRunError;
+use crate::circuit::{CircuitAnalysis, CircuitAnalysisMode, CircuitRunError, JunctionStart};
 use crate::circuit_project::Device;
 use crate::evaluate::junction_case;
 use crate::schematic::{HeatEntry, Schematic, ThermalNetlist, ThermalPlace};
-use crate::{JunctionCase, Project, ThermalSetup};
+use crate::{JunctionCase, ThermalSetup};
 
 fn setup(m: String) -> CircuitRunError {
     CircuitRunError::Setup(m)
@@ -41,6 +45,21 @@ impl DeviceNetwork {
         let named = self.named.iter().map(|n| n.1);
         self.sink.into_iter().chain(named).collect()
     }
+
+    /// Steady-state temperatures in °C of all nodes of a network without semiconductor. Error for a
+    /// temperature below absolute zero: the heat sources take out more heat than can flow in.
+    pub fn idle(&self) -> Result<Vec<f64>, CircuitRunError> {
+        let t = (self.thermal.network)
+            .idle_temperatures(self.thermal.t_ambient)
+            .map_err(CircuitRunError::Solver)?;
+        match t.iter().find(|t| **t < -273.15) {
+            Some(t) => Err(CircuitRunError::Setup(format!(
+                "the heat sources would cool the thermal network to {t:.0} °C in the steady state, below \
+                 absolute zero"
+            ))),
+            None => Ok(t),
+        }
+    }
 }
 
 /// What a branch ends at.
@@ -58,14 +77,14 @@ enum End {
 /// Network of the devices `devs` with their junction nodes. With `c_sink`, the heat capacity of the
 /// shared heat sink in J/K (0: none), the network has its heat capacities.
 pub(crate) fn device_network(
-    project: &Project,
+    thermal: &ThermalSetup,
     schematic: &Schematic,
     drawn: &ThermalNetlist,
     devs: &[Device],
     c_sink: Option<f64>,
 ) -> Result<DeviceNetwork, CircuitRunError> {
     let calc = |e: jouleon_core::Error| setup(format!("thermal setup: {e}"));
-    let (t_ambient, sink) = match &project.thermal {
+    let (t_ambient, sink) = match thermal {
         ThermalSetup::PerDevice { t_ambient, .. } => (*t_ambient, None),
         ThermalSetup::SharedHeatsink {
             t_ambient,
@@ -75,7 +94,7 @@ pub(crate) fn device_network(
     };
     // Resistance to the surroundings and junction-to-case model of a part in the thermal setup.
     let entry = |part: &str| -> Option<(f64, &Option<JunctionCase>)> {
-        match &project.thermal {
+        match thermal {
             ThermalSetup::PerDevice { devices, .. } => {
                 let d = devices.iter().find(|d| d.part == part)?;
                 Some((d.r_case_ambient, &d.junction_case))
@@ -231,4 +250,27 @@ pub(crate) fn device_network(
         sink: sink.map(|s| s.0),
         named: named.map(|(name, n)| (name, count + n)).collect(),
     })
+}
+
+/// Temperatures of the recorded nodes of `net`, a network with heat capacities and without semiconductor,
+/// at the `times` (s) of a run with the settings `analysis`. A transient starts from
+/// [`crate::JunctionOverTime::start`], without that at the ambient temperature; in a periodic steady state
+/// the temperatures are constant.
+pub(crate) fn heating_trace(
+    net: &DeviceNetwork,
+    analysis: &CircuitAnalysis,
+    times: &[f64],
+) -> Result<ThermalTrace, CircuitRunError> {
+    let start = match analysis.mode {
+        CircuitAnalysisMode::Transient => analysis.junction_over_time.unwrap_or_default().start,
+        _ => JunctionStart::SteadyState,
+    };
+    let start = match start {
+        JunctionStart::Ambient => ThermalStart::Ambient,
+        JunctionStart::Temperature { t } => ThermalStart::Uniform(t),
+        JunctionStart::SteadyState => ThermalStart::Nodes(net.idle()?),
+    };
+    let t = &net.thermal;
+    heating_curve(&t.network, t.t_ambient, &start, times, &net.recorded())
+        .map_err(CircuitRunError::Solver)
 }

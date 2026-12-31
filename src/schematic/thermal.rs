@@ -2,9 +2,12 @@
 //! checks and [`ThermalNetlist`].
 //!
 //! Thermal symbols are joined by the same wires and net labels as the circuit, but a net is either
-//! electrical or thermal. The potential of a thermal net is its temperature, the flow heat in W. Heat
-//! capacities, heat sources, ambient and fixed temperatures have one pin: their other side is the
-//! surroundings. The link to the circuit is [`super::SymbolData::DeviceHeat`]. The
+//! electrical or thermal. The potential of a thermal net is its temperature, the flow heat in W. Ambient
+//! and fixed temperatures have one pin: their other side is the surroundings. Heat capacities and heat
+//! sources have a second pin `ref` that closes the circuit; open, it is the surroundings too. A heat source
+//! takes its heat from `ref`, which may be any net. A heat capacity stores heat against a given
+//! temperature, never between two nets: a body does not pass heat on without a temperature of its own. The
+//! link to the circuit is [`super::SymbolData::DeviceHeat`]. The
 //! network is solved in `jouleon-core` ([`jouleon_core::thermal::ThermalNetwork`]).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -68,7 +71,7 @@ pub struct ThermalNetlist {
     pub links: Vec<ThermalLink>,
     /// Heat capacities: node index and J/K.
     pub capacities: Vec<(usize, f64)>,
-    /// Heat sources: node index and W.
+    /// Heat sources: node index and W; negative where a source takes its heat from.
     pub sources: Vec<(usize, f64)>,
     /// Semiconductors.
     pub devices: Vec<DeviceMount>,
@@ -138,6 +141,16 @@ pub(super) fn extract(s: &Schematic, nets: &Nets) -> (ThermalNetlist, Vec<Proble
             *pins.entry(*r).or_default() += 1;
         }
     }
+    // The second pin of a heat capacity or heat source with nothing at it: the surroundings.
+    let open_ref = |k: usize, j: usize| {
+        let r = nets.root[k][j];
+        let kind = s.symbols[k].kind();
+        j == 1
+            && matches!(kind, SymbolKind::ThermalCapacitor | SymbolKind::HeatSource)
+            && pins[&r] == 1
+            && !nets.electrical.contains(&r)
+            && nets.ground != Some(r)
+    };
     let given_temperature = |k: usize| -> Problem {
         let m = format!(
             "{}: this thermal net has a given temperature, so the part has no effect",
@@ -174,6 +187,11 @@ pub(super) fn extract(s: &Schematic, nets: &Nets) -> (ThermalNetlist, Vec<Proble
             }
         }
     }
+    for (k, _) in thermal() {
+        if nets.root[k].len() > 1 && open_ref(k, 1) {
+            fixed.insert(nets.root[k][1], ThermalPlace::Ambient);
+        }
+    }
     let mut auto = 0;
     let mut place_of: BTreeMap<usize, ThermalPlace> = fixed;
     // An automatic name is neither a net label nor the name of a symbol (a probe on the network).
@@ -202,6 +220,7 @@ pub(super) fn extract(s: &Schematic, nets: &Nets) -> (ThermalNetlist, Vec<Proble
     // --- Every symbol.
     let mut mixed: BTreeSet<usize> = BTreeSet::new();
     let mut mounted: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut open: Vec<(usize, usize)> = Vec::new();
     for (k, y) in thermal() {
         let root = &nets.root[k];
         if let Some(m) = range_problem(&y.data) {
@@ -224,6 +243,8 @@ pub(super) fn extract(s: &Schematic, nets: &Nets) -> (ThermalNetlist, Vec<Proble
                             .into(),
                     );
                 }
+            } else if open_ref(k, j) {
+                open.push((k, j));
             } else if pins[r] == 1 {
                 error(
                     k,
@@ -247,14 +268,30 @@ pub(super) fn extract(s: &Schematic, nets: &Nets) -> (ThermalNetlist, Vec<Proble
                     r_th: *r_th,
                 });
             }
-            SymbolData::ThermalCapacitor { c_th } => {
-                if let ThermalPlace::Node(n) = place {
+            SymbolData::ThermalCapacitor { c_th } => match (place, place_of[&root[1]]) {
+                _ if root[0] == root[1] => {
+                    error(k, None, "both pins are on the same thermal net".into())
+                }
+                (ThermalPlace::Node(_), ThermalPlace::Node(_)) => error(
+                    k,
+                    None,
+                    "a heat capacity stores heat against the surroundings: connect one of its pins to \
+                     ambient or to a fixed temperature"
+                        .into(),
+                ),
+                (ThermalPlace::Node(n), _) | (_, ThermalPlace::Node(n)) => {
                     out.capacities.push((n, *c_th));
                 }
-            }
+                _ => {}
+            },
             SymbolData::HeatSource { p } => {
-                if let ThermalPlace::Node(n) = place {
-                    out.sources.push((n, *p));
+                if root[0] == root[1] {
+                    error(k, None, "both pins are on the same thermal net".into());
+                }
+                for (place, p) in [(place, *p), (place_of[&root[1]], -*p)] {
+                    if let ThermalPlace::Node(n) = place {
+                        out.sources.push((n, p));
+                    }
                 }
             }
             SymbolData::DeviceHeat { device, at } => {
@@ -400,10 +437,22 @@ pub(super) fn extract(s: &Schematic, nets: &Nets) -> (ThermalNetlist, Vec<Proble
     }
     // --- Parts without effect.
     for (k, y) in thermal() {
-        let given = !matches!(place_of[&nets.root[k][0]], ThermalPlace::Node(_));
-        if given && matches!(y.data, SymbolData::ThermalCapacitor { .. }) {
+        let given = |r: &usize| !matches!(place_of[r], ThermalPlace::Node(_));
+        if matches!(y.data, SymbolData::ThermalCapacitor { .. }) && nets.root[k].iter().all(given) {
             problems.push(given_temperature(k));
         }
+    }
+    for (k, j) in open {
+        problems.push((
+            Severity::Warning,
+            k,
+            Some(j),
+            format!(
+                "{}: pin {} is open and counts as connected to ambient",
+                s.symbols[k].label(),
+                s.symbols[k].data.pin_offsets()[j].name
+            ),
+        ));
     }
     (out, problems)
 }

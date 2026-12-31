@@ -4,6 +4,22 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [14.1.0] - 2026-12-31
+
+### Added
+
+- A thermal network without semiconductor gives its temperatures over time, alone or next to a circuit, in the
+  project run and in the new `simulate_schematic_at`. A network alone needs no steps of the circuit solver.
+- Heat capacity and heat source have a second pin `ref`. A heat source takes its heat from the net at `ref`; that
+  of a heat capacity belongs to ambient or a fixed temperature. An open `ref` counts as connected to ambient, as
+  before, with a warning. The project format stays 23.
+- `heating_end_time`: a proposal for the end time of a thermal network without semiconductor.
+
+### Changed
+
+- A fixed junction temperature does not switch off a thermal network without semiconductor.
+- Pin jouleon-core 5.1.0, jouleon-library 5.0.2 and jouleon-fem2d 3.2.6.
+
 ## [14.0.1] - 2026-12-30
 
 ### Changed

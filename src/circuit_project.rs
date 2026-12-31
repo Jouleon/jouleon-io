@@ -35,7 +35,9 @@
 //! [`CircuitAnalysis::junction_over_time`] calculates them while the circuit runs
 //! ([`jouleon_core::circuit::thermal_run`]), with the junction-to-case Cauer ladders and all heat
 //! capacities. A periodic steady state with thermal coupling gets the temperatures over its period after
-//! the run, without feedback on the circuit within the period.
+//! the run, without feedback on the circuit within the period. A drawn network without semiconductor needs
+//! no losses, so every run gives its temperatures over time; a transient starts from
+//! [`JunctionOverTime::start`](crate::JunctionOverTime::start) or at the ambient temperature.
 //!
 //! This module only maps data; every formula is in `jouleon-core`.
 
@@ -56,7 +58,7 @@ use serde::{Deserialize, Serialize};
 use crate::circuit::{
     CircuitElementPower, CircuitRun, CircuitRunError, JunctionStart, Plan, RunExtra,
 };
-use crate::circuit_thermal::{device_network, DeviceNetwork};
+use crate::circuit_thermal::{device_network, heating_trace, DeviceNetwork};
 use crate::document::resolve_component;
 use crate::passive_loss::{needed_currents, passive_losses, PassiveLoss, PeriodCurrents};
 use crate::schematic::{set_symbol_parameter, symbol_parameters, Schematic, Symbol, SymbolData};
@@ -173,14 +175,16 @@ pub struct CircuitProjectRun {
     pub devices: Vec<CircuitDeviceResult>,
     /// Power delivered by the independent sources in W over the window.
     pub p_sources: f64,
-    /// Ambient temperature in °C of the thermal coupling; `None` without coupling (no part,
-    /// or a fixed junction temperature).
+    /// Ambient temperature in °C of the thermal coupling and of a thermal network without part; `None`
+    /// without either (or with parts at a fixed junction temperature).
     pub t_ambient: Option<f64>,
     /// Temperature in °C of the shared heat sink of the thermal setup (as [`CircuitDeviceResult::t_j`]
     /// the steady state or a mean); `None` without one or without a device on it.
     pub t_sink: Option<f64>,
-    /// Temperatures of the drawn thermal network: its nets, then the probes on them. Empty without one
-    /// and with a fixed junction temperature.
+    /// Temperatures of the drawn thermal network: its nets, then the probes on them; as
+    /// [`CircuitDeviceResult::t_j`] the steady state, or the mean over the window with temperatures over
+    /// time. Without part always the steady state, which a transient ([`CircuitRun::thermal`]) may not have
+    /// reached at its end. Empty without a network and for parts at a fixed junction temperature.
     pub thermal_nodes: Vec<CircuitNodeTemperature>,
     /// Fixed-point iterations of the electro-thermal coupling (0 without coupling and with temperatures
     /// over time).
@@ -589,12 +593,18 @@ pub fn simulate_circuit_project(
             "junction_temperature = {t} °C is not finite"
         )));
     }
-    let coupled = t_j_fixed.is_none() && (!devs.is_empty() || !netlist.thermal.is_empty());
+    // Without semiconductor there is no junction whose temperature could be fixed.
+    let heating = devs.is_empty() && !netlist.thermal.is_empty();
+    let coupled = heating || (t_j_fixed.is_none() && !devs.is_empty());
     let over_time = (analysis.junction_over_time.as_ref())
         .filter(|_| coupled && !devs.is_empty())
         .filter(|_| analysis.mode == CircuitAnalysisMode::Transient);
-    let c_sink = over_time.map(|j| j.c_sink.unwrap_or(0.0));
-    let network = |c_sink| device_network(project, schematic, &netlist.thermal, &devs, c_sink);
+    let c_sink = match over_time {
+        Some(j) => Some(j.c_sink.unwrap_or(0.0)),
+        None => heating.then_some(0.0),
+    };
+    let network =
+        |c_sink| device_network(&project.thermal, schematic, &netlist.thermal, &devs, c_sink);
     let net = coupled.then(|| network(c_sink)).transpose()?;
     // Periodic state of the last pass of the electro-thermal iteration.
     let mut warm = None;
@@ -664,14 +674,16 @@ pub fn simulate_circuit_project(
                     let t = match devs.is_empty() {
                         false => r.node_temperatures,
                         // Only heat sources and given temperatures.
-                        true => (net.thermal.network.idle_temperatures(net.thermal.t_ambient))
-                            .map_err(CircuitRunError::Solver)?,
+                        true => net.idle()?,
                     };
                     net.recorded().into_iter().map(|n| t[n]).collect()
                 }
             };
+            let trace = (net.as_ref().filter(|_| heating))
+                .map(|net| heating_trace(net, analysis, &r.waveforms.times));
             Simulated {
                 circuit: r.circuit,
+                thermal: trace.transpose()?,
                 waveforms: r.waveforms,
                 window: r.window,
                 extra: r.extra,
@@ -681,7 +693,6 @@ pub fn simulate_circuit_project(
                 t_j: r.t_j,
                 nodes,
                 iterations: r.iterations,
-                thermal: None,
             }
         }
     };

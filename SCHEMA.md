@@ -169,6 +169,14 @@ semiconductor without `device_heat` keeps its entry in `thermal`.
 { "kind": "device_heat", "params": { "device": "Q1", "at": "case" } }  // or "junction"
 ```
 
+Since v3.17.4 `heat_source` and `thermal_capacitor` have a second pin `ref`, two grid steps below the part
+(before rotation), that closes the circuit. The keys are the same: an open `ref` counts as connected to
+ambient, so older files give the same result, with a warning, unless a thermal wire or pin already lies on the
+place of the new pin. A heat source takes its heat from the net at
+`ref`; the `ref` of a heat capacity belongs to ambient or a fixed temperature. A network without
+`device_heat` runs alone or next to a circuit; if no part comes from the library, a transient gives its
+temperatures over time also without `junction_over_time`, of which only `start` counts then.
+
 **Junction temperatures over time** (jouleon/jouleon#421): `study.analysis.junction_over_time` of a transient.
 
 ```jsonc

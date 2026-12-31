@@ -222,8 +222,10 @@ const CM_CHOKE: [PinDef; 4] = [
 const GROUND: [PinDef; 1] = [pin("gnd", 0, 0)];
 const NET_LABEL: [PinDef; 1] = [pin("net", 0, 0)];
 const PROBE: [PinDef; 1] = [pin("p", 0, 0)];
-/// Heat capacity, heat source and fixed temperature: the symbol hangs below its pin.
-const THERMAL_BELOW: [PinDef; 1] = [pin("t", 0, -2)];
+/// Heat capacity and heat source: the thermal net on top, the other side below.
+const THERMAL_TWO_PIN: [PinDef; 2] = [pin("t", 0, -2), pin("ref", 0, 2)];
+/// Fixed temperature: the symbol hangs below its pin.
+const FIXED_TEMPERATURE: [PinDef; 1] = [pin("t", 0, -2)];
 const THERMAL_AMBIENT: [PinDef; 1] = [pin("t", 0, 0)];
 /// The semiconductor sits on its net.
 const DEVICE_HEAT: [PinDef; 1] = [pin("t", 0, 2)];
@@ -261,9 +263,10 @@ const DEVICE_HEAT: [PinDef; 1] = [pin("t", 0, 2)];
 /// Ground (`gnd`), net label (`net`) and probe (`p`) have one pin at (0, 0). The gate of a
 /// switch, MOSFET, IGBT or thyristor is a PWM parameter, not a pin.
 ///
-/// The thermal resistance has the pins `a` and `b` of a resistor. The other thermal kinds have the pin
-/// `t`: at (0, −2) for a heat capacity, heat source and fixed temperature, at (0, 0) for ambient, at
-/// (0, 2) for the place of a semiconductor.
+/// The thermal resistance has the pins `a` and `b` of a resistor. A heat capacity and a heat source have
+/// the pins `t` (0, −2) and `ref` (0, 2); heat flows from `ref` through the source to `t`. An open `ref` is
+/// the surroundings. The other thermal kinds have the pin `t`: at (0, −2) for a fixed temperature, at
+/// (0, 0) for ambient, at (0, 2) for the place of a semiconductor.
 ///
 /// A transformer has two pins per winding, in winding order, the dotted end `a_k` first
 /// (terminal `a` of the winding element). This table is the two-winding symbol; the
@@ -295,9 +298,8 @@ pub fn pin_offsets(kind: SymbolKind) -> &'static [PinDef] {
         SymbolKind::Ground => &GROUND,
         SymbolKind::NetLabel => &NET_LABEL,
         SymbolKind::Probe => &PROBE,
-        SymbolKind::ThermalCapacitor | SymbolKind::HeatSource | SymbolKind::FixedTemperature => {
-            &THERMAL_BELOW
-        }
+        SymbolKind::ThermalCapacitor | SymbolKind::HeatSource => &THERMAL_TWO_PIN,
+        SymbolKind::FixedTemperature => &FIXED_TEMPERATURE,
         SymbolKind::ThermalAmbient => &THERMAL_AMBIENT,
         SymbolKind::DeviceHeat => &DEVICE_HEAT,
     }
