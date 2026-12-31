@@ -4,6 +4,12 @@ All notable changes to `jouleon-surrogate` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [14.1.0](https://github.com/Jouleon/jouleon-io/compare/jouleon-surrogate-v14.0.1...jouleon-surrogate-v14.1.0) - 2026-12-31
+
+### Other
+
+- update Cargo.toml dependencies
+
 ## [3.1.1] - 2026-12-20
 
 ### Changed
