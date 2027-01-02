@@ -206,7 +206,7 @@ pub(super) fn schematic(study: &Study, c_out: Option<f64>) -> Result<Schematic, 
         // (30, 12).
         sym(
             "R_sn",
-            SymbolData::Resistor { r: t.r_snubber },
+            SymbolData::resistor(t.r_snubber),
             30,
             4,
             Rotation::R0,

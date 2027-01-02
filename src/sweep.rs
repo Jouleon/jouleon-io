@@ -638,11 +638,16 @@ fn evaluate(
                 for d in &r.devices {
                     values.push((c(&format!("t_j:{}", d.name)), Some(d.t_j)));
                 }
+                for x in &r.resistors {
+                    values.push((w(&format!("loss:{}", x.name)), Some(x.p)));
+                    values.push((c(&format!("t:{}", x.name)), Some(x.t)));
+                }
                 PointRecord {
                     values: values.into_iter().map(|((k, u), v)| (k, u, v)).collect(),
                     outcome: Outcome::Done(Ok(Evaluation::default())),
                     result: Some(SweepPointResult::Circuit(CircuitSweepValues {
                         devices: r.devices,
+                        resistors: r.resistors,
                         element_power: r.run.element_power,
                         p_sources: r.p_sources,
                         thermal_iterations: r.thermal_iterations,

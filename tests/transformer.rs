@@ -198,7 +198,7 @@ fn schematic_to_circuit_and_json() {
                 0,
             ),
             sym("T1", data, 0, 0),
-            sym("RL", SymbolData::Resistor { r: 2.0 }, 6, 0),
+            sym("RL", SymbolData::resistor(2.0), 6, 0),
             sym("", SymbolData::Ground, -6, 2),
         ],
         wires: vec![

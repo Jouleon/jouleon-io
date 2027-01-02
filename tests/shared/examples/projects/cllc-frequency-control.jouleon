@@ -1,5 +1,5 @@
 {
-  "format_version": 23,
+  "format_version": 24,
   "name": "CLLC converter with frequency control",
   "units": "si",
   "parts": [

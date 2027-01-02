@@ -27,7 +27,7 @@ fn shooting() -> Simulation {
 /// file only changes its version.
 #[test]
 fn leakage_round_trips_and_needs_version_22() {
-    assert_eq!(FORMAT_VERSION, 23);
+    assert_eq!(FORMAT_VERSION, 24);
     let p = push_pull(Some(40e-9));
     assert_eq!(template_value(&p.study, "l_lk"), Some(40e-9));
     let text = p.to_json().unwrap();
@@ -35,7 +35,7 @@ fn leakage_round_trips_and_needs_version_22() {
     assert_eq!(v["study"]["operating_point"]["l_lk"], 40e-9);
     assert_eq!(v["study"]["operating_point"]["v_in"], 24.0);
     assert_eq!(Project::from_json(&text).unwrap(), p);
-    let as_21 = |t: &str| t.replacen("\"format_version\": 23,", "\"format_version\": 21,", 1);
+    let as_21 = |t: &str| t.replacen("\"format_version\": 24,", "\"format_version\": 21,", 1);
     let e = Project::from_json(&as_21(&text)).unwrap_err().to_string();
     assert!(e.contains("l_lk") && e.contains("version 22"), "{e}");
 
@@ -131,7 +131,7 @@ fn output_capacitance_of_the_flyback() {
     let p = project(Some(10e-9));
     let text = p.to_json().unwrap();
     assert_eq!(Project::from_json(&text).unwrap(), p);
-    let as_21 = |t: &str| t.replacen("\"format_version\": 23,", "\"format_version\": 21,", 1);
+    let as_21 = |t: &str| t.replacen("\"format_version\": 24,", "\"format_version\": 21,", 1);
     let e = Project::from_json(&as_21(&text)).unwrap_err().to_string();
     assert!(e.contains("c_oss") && e.contains("version 22"), "{e}");
     let plain = project(None).to_json().unwrap();
@@ -181,7 +181,7 @@ fn switching_energies_over_the_temperature_of_an_embedded_part() {
     let hot = project(4e-3);
     let text = hot.to_json().unwrap();
     assert_eq!(ProjectDocument::from_json(&text).unwrap(), hot);
-    let old = text.replacen("\"format_version\": 23,", "\"format_version\": 21,", 1);
+    let old = text.replacen("\"format_version\": 24,", "\"format_version\": 21,", 1);
     let e = ProjectDocument::from_json(&old).unwrap_err().to_string();
     assert!(e.contains("e_on_tc") && e.contains("version 22"), "{e}");
     for sim in [Simulation::default(), shooting()] {

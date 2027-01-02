@@ -395,7 +395,7 @@ fn links(
     if let Some(d) = damping {
         let r = NewPart {
             prefix: "R",
-            data: SymbolData::Resistor { r: d.r_d },
+            data: SymbolData::resistor(d.r_d),
             parasitics: Parasitics::default(),
         };
         out.push(Link::AcrossInSeries([
@@ -452,7 +452,7 @@ fn drawn_c_y(schematic: &Schematic) -> Result<DrawnY, CircuitRunError> {
         match s.data {
             SymbolData::Inductor { .. } => line.push((pins[0], pins[1])),
             SymbolData::CmChoke(_) => line.extend([(pins[0], pins[1]), (pins[2], pins[3])]),
-            SymbolData::Resistor { r } => {
+            SymbolData::Resistor { r, .. } => {
                 if r <= LINE_R {
                     line.push((pins[0], pins[1]));
                 }

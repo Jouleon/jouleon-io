@@ -24,7 +24,7 @@ fn sym(name: &str, data: SymbolData, x: i32, y: i32, rotation: Rotation) -> Symb
 }
 
 fn r(name: &str, v: f64, x: i32, y: i32, rotation: Rotation) -> Symbol {
-    sym(name, SymbolData::Resistor { r: v }, x, y, rotation)
+    sym(name, SymbolData::resistor(v), x, y, rotation)
 }
 
 fn dc(name: &str, v: f64, x: i32, y: i32) -> Symbol {

@@ -865,7 +865,8 @@ fn circuit_mission(
     let devs = devices(project, &doc.components, schematic).map_err(run_error)?;
     if devs.is_empty() {
         return Err(invalid(
-            "it needs a semiconductor with a library part".into(),
+            "it needs a semiconductor with a library part or a resistor with a symbol for its heat"
+                .into(),
         ));
     }
     let netlist = (schematic.to_circuit()).map_err(|e| IoError::Invalid(e.to_string()))?;
@@ -899,7 +900,9 @@ fn circuit_mission(
         let now = devices(&work, &doc.components, schematic).map_err(run_error)?;
         if now.iter().zip(&specs).any(|(d, s)| d.spec != *s) {
             return Err(invalid(
-                "a channel cannot change the model of a semiconductor".into(),
+                "a channel cannot change the model of a semiconductor or of a resistor that heats the thermal \
+                 network"
+                    .into(),
             ));
         }
         let netlist = (schematic.to_circuit()).map_err(|e| IoError::Invalid(e.to_string()))?;
@@ -937,10 +940,12 @@ fn circuit_mission(
     .map_err(calc)?;
     let sources: Vec<usize> = (0..specs.len()).collect();
     let lifetime = match &spec.lifetime {
+        // The models are those of bond wires and solder: not for a resistor.
         Some(model) => mission_lifetime(model, &result, &sources, profile.duration())
             .map_err(calc)?
             .into_iter()
-            .map(Some)
+            .zip(&devs)
+            .map(|(l, d)| (!d.is_resistor()).then_some(l))
             .collect(),
         None => Vec::new(),
     };

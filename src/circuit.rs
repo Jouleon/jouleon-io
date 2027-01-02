@@ -17,8 +17,8 @@ use jouleon_core::circuit::thermal_run::{
 };
 use jouleon_core::circuit::thyristor::turn_offs;
 use jouleon_core::circuit::{
-    periodic_steady_state_observed, Circuit, Control, PeriodicMode, PeriodicOptions, Progress,
-    SwitchingOptions, SwitchingResult,
+    periodic_steady_state_observed, Circuit, Control, Element, ElementKind, PeriodicMode,
+    PeriodicOptions, Progress, SwitchingOptions, SwitchingResult, Waveform,
 };
 use serde::{Deserialize, Serialize};
 
@@ -29,8 +29,8 @@ use crate::controller::{CircuitController, ControllerError, ControllerTrace, Scr
 use crate::emc::EmcSettings;
 use crate::frequency::FrequencyAnalysis;
 use crate::passive_loss::PassivePart;
-use crate::schematic::{Schematic, SchematicError, SchematicNetlist};
-use crate::ThermalSetup;
+use crate::schematic::{Schematic, SchematicError, SchematicNetlist, SymbolData};
+use crate::{Project, Study, ThermalSetup};
 
 /// Which analysis runs the schematic of an own-circuit study.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -643,14 +643,21 @@ pub fn simulate_schematic(
 /// temperatures are all it needs. They are in [`CircuitRun::thermal`]; a transient starts from
 /// [`JunctionOverTime::start`], without that at `t_ambient`. A schematic may hold a thermal network alone.
 ///
-/// A network with a [`crate::schematic::SymbolData::DeviceHeat`] symbol needs the losses of library parts:
-/// use [`crate::simulate_circuit_project`]; here it gives no temperatures.
+/// Resistors with a [`crate::schematic::SymbolData::DeviceHeat`] symbol heat the network with their losses, and
+/// their resistance follows their temperature: the run is that of [`crate::simulate_circuit_project`], in a
+/// transient always with the temperatures over time. A network with such a symbol for a semiconductor needs
+/// the losses of library parts: use [`crate::simulate_circuit_project`]; here it gives no temperatures.
 pub fn simulate_schematic_at(
     schematic: &Schematic,
     settings: &CircuitAnalysis,
     t_ambient: f64,
     observer: &mut dyn FnMut(Progress) -> Control,
 ) -> Result<CircuitRun, CircuitRunError> {
+    if resistors_alone(schematic) {
+        let project = resistor_project(schematic, settings, t_ambient);
+        let r = crate::simulate_circuit_project(&project, &Default::default(), observer)?;
+        return Ok(r.run);
+    }
     let mut run = simulate_schematic(schematic, settings, observer)?;
     let drawn = &run.netlist.thermal;
     if drawn.is_empty() || !drawn.devices.is_empty() {
@@ -666,14 +673,68 @@ pub fn simulate_schematic_at(
     Ok(run)
 }
 
+/// True if resistors heat the drawn thermal network of `schematic` and no semiconductor does.
+fn resistors_alone(schematic: &Schematic) -> bool {
+    let resistors = schematic.heating_resistors();
+    let heats = |name: &str| (resistors.iter()).any(|(k, _)| schematic.symbols[*k].name == name);
+    !resistors.is_empty()
+        && (schematic.symbols.iter())
+            .all(|s| !matches!(&s.data, SymbolData::DeviceHeat { device, .. } if !heats(device)))
+}
+
+/// A project with the circuit `schematic` as drawn, without library parts and without data of passive parts.
+fn resistor_project(schematic: &Schematic, settings: &CircuitAnalysis, t_ambient: f64) -> Project {
+    let mut schematic = schematic.clone();
+    for s in &mut schematic.symbols {
+        s.part = None;
+    }
+    let mut analysis = settings.clone();
+    analysis.passives.clear();
+    if analysis.mode == CircuitAnalysisMode::Transient {
+        analysis.junction_over_time.get_or_insert_default();
+    }
+    Project {
+        name: String::new(),
+        units: Default::default(),
+        parts: Vec::new(),
+        thermal: ThermalSetup::PerDevice {
+            t_ambient,
+            devices: Vec::new(),
+        },
+        study: Study::Circuit {
+            schematic,
+            analysis,
+            junction_temperature: None,
+        },
+        simulation: Default::default(),
+        load_profile: None,
+        optimizer: None,
+        transformer: None,
+        sweep: None,
+    }
+}
+
 /// Proposal for [`CircuitAnalysis::t_stop`] in s of a drawn thermal network that no semiconductor heats:
 /// at least five times the sum of its time constants
 /// ([`jouleon_core::thermal::ThermalNetwork::time_constant_sum`]), rounded up to 1, 2 or 5 times a power of
 /// ten, so that the run reaches the steady state. `None` for another schematic, for one with errors,
-/// without a heat capacity, and next to an electrical circuit, whose time steps are far too short for it.
+/// without a heat capacity, and next to an electrical circuit, whose time steps are far too short for it. The
+/// exception is a circuit of DC sources and resistors that heat the network: it has no time steps of its own.
 pub fn heating_end_time(schematic: &Schematic) -> Option<f64> {
     let n = schematic.to_circuit().ok()?;
-    let alone = n.circuit.elements.is_empty() && n.thermal.devices.is_empty();
+    let steady = |e: &Element| {
+        matches!(
+            e.kind,
+            ElementKind::Resistor { .. }
+                | ElementKind::VoltageSource(Waveform::Dc { .. })
+                | ElementKind::CurrentSource(Waveform::Dc { .. })
+        )
+    };
+    let alone = if resistors_alone(schematic) {
+        n.circuit.elements.iter().all(steady)
+    } else {
+        n.circuit.elements.is_empty() && n.thermal.devices.is_empty()
+    };
     if n.thermal.is_empty() || !alone {
         return None;
     }

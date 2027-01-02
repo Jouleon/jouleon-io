@@ -182,7 +182,7 @@ impl<'c> Layout<'c> {
     ) -> Result<(), IoError> {
         let e = self.find(name)?;
         let data = match &e.kind {
-            ElementKind::Resistor { r } => SymbolData::Resistor { r: *r },
+            ElementKind::Resistor { r } => SymbolData::resistor(*r),
             ElementKind::Capacitor { c, v0 } => SymbolData::capacitor(*c, *v0),
             ElementKind::Inductor { l, i0 } => SymbolData::inductor(*l, *i0),
             ElementKind::VoltageSource(w) => SymbolData::VoltageSource {

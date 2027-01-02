@@ -543,10 +543,20 @@ pub fn controller_signals(schematic: &Schematic) -> Vec<String> {
             add(format!("i({})", s.name));
         }
     }
-    for name in schematic.symbols.iter().flat_map(devices_of) {
+    for name in measured_devices(schematic) {
         add(format!("t({name})"));
     }
     out
+}
+
+/// Names of the devices whose temperature a controller can read: those with a library part and the resistors that
+/// heat the drawn thermal network.
+fn measured_devices(s: &Schematic) -> Vec<String> {
+    let resistors = s.heating_resistors().into_iter();
+    let resistors = resistors.map(|(k, _)| s.symbols[k].name.clone());
+    (s.symbols.iter().flat_map(devices_of))
+        .chain(resistors)
+        .collect()
 }
 
 /// Names of the devices of a symbol with a library part: it, and the diode of an IGBT.
@@ -1241,9 +1251,10 @@ pub(crate) fn parse_signal(
         ));
     }
     if let Some(name) = inner("t") {
-        if !(s.symbols.iter().flat_map(devices_of)).any(|d| d == name) {
+        if !measured_devices(s).iter().any(|d| d == name) {
             return Err(format!(
-                "there is no semiconductor \"{name}\" with a library part, which a junction temperature needs"
+                "there is no semiconductor \"{name}\" with a library part and no resistor of this name with a \
+                 symbol for its heat, which a temperature needs"
             ));
         }
         return Ok((

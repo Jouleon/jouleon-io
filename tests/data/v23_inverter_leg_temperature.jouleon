@@ -1,0 +1,515 @@
+{
+  "format_version": 23,
+  "name": "Junction temperatures of an inverter leg",
+  "units": "si",
+  "parts": [
+    {
+      "id": "S1",
+      "library_id": "example-igbt-1200v-100a",
+      "kind": "igbt"
+    },
+    {
+      "id": "S2",
+      "library_id": "example-igbt-1200v-100a",
+      "kind": "igbt"
+    }
+  ],
+  "thermal": {
+    "type": "per_device",
+    "t_ambient": 40.0,
+    "devices": []
+  },
+  "study": {
+    "type": "circuit",
+    "schematic": {
+      "title": "Inverter leg with a drawn heat sink",
+      "symbols": [
+        {
+          "name": "V1",
+          "kind": "voltage_source",
+          "params": {
+            "waveform": {
+              "Dc": {
+                "value": 300.0
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": -4
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "V2",
+          "kind": "voltage_source",
+          "params": {
+            "waveform": {
+              "Dc": {
+                "value": 300.0
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "S1",
+          "kind": "igbt",
+          "params": {
+            "r_on": 0.01,
+            "r_off": 100000000.0,
+            "v_ce0": 0.8,
+            "gate": {
+              "f_sw": 10000.0,
+              "duty": 0.5,
+              "phase": 0.0,
+              "t_dead": 0.0,
+              "complementary": false,
+              "sine": {
+                "amplitude": 0.45,
+                "f_m": 50.0,
+                "angle": 0.0
+              }
+            },
+            "diode": {
+              "r_on": 0.008,
+              "v_f0": 1.0
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": -4
+          },
+          "rotation": 0,
+          "mirror": false,
+          "part": "S1"
+        },
+        {
+          "name": "S2",
+          "kind": "igbt",
+          "params": {
+            "r_on": 0.01,
+            "r_off": 100000000.0,
+            "v_ce0": 0.8,
+            "gate": {
+              "f_sw": 10000.0,
+              "duty": 0.5,
+              "phase": 0.0,
+              "t_dead": 0.0,
+              "complementary": true,
+              "sine": {
+                "amplitude": 0.45,
+                "f_m": 50.0,
+                "angle": 0.0
+              }
+            },
+            "diode": {
+              "r_on": 0.008,
+              "v_f0": 1.0
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 4
+          },
+          "rotation": 0,
+          "mirror": false,
+          "part": "S2"
+        },
+        {
+          "name": "L1",
+          "kind": "inductor",
+          "params": {
+            "l": 0.002,
+            "i0": 0.0,
+            "saturation": {
+              "type": "soft_knee",
+              "i_sat": 80.0,
+              "drop": 0.3,
+              "l_min": 0.0001
+            }
+          },
+          "position": {
+            "x": 13,
+            "y": 0
+          },
+          "rotation": 270,
+          "mirror": false
+        },
+        {
+          "name": "R1",
+          "kind": "resistor",
+          "params": {
+            "r": 4.0
+          },
+          "position": {
+            "x": 20,
+            "y": 0
+          },
+          "rotation": 270,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "ground",
+          "position": {
+            "x": 3,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "ground",
+          "position": {
+            "x": 23,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "",
+          "kind": "net_label",
+          "params": {
+            "net": "out"
+          },
+          "position": {
+            "x": 9,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "H1",
+          "kind": "device_heat",
+          "params": {
+            "device": "S1",
+            "at": "case"
+          },
+          "position": {
+            "x": 30,
+            "y": -6
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "Rth1",
+          "kind": "thermal_resistor",
+          "params": {
+            "r_th": 0.1
+          },
+          "position": {
+            "x": 30,
+            "y": -2
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "H2",
+          "kind": "device_heat",
+          "params": {
+            "device": "S1.diode",
+            "at": "case"
+          },
+          "position": {
+            "x": 37,
+            "y": -6
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "Rth2",
+          "kind": "thermal_resistor",
+          "params": {
+            "r_th": 0.2
+          },
+          "position": {
+            "x": 37,
+            "y": -2
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "H3",
+          "kind": "device_heat",
+          "params": {
+            "device": "S2",
+            "at": "case"
+          },
+          "position": {
+            "x": 44,
+            "y": -6
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "Rth3",
+          "kind": "thermal_resistor",
+          "params": {
+            "r_th": 0.1
+          },
+          "position": {
+            "x": 44,
+            "y": -2
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "H4",
+          "kind": "device_heat",
+          "params": {
+            "device": "S2.diode",
+            "at": "case"
+          },
+          "position": {
+            "x": 51,
+            "y": -6
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "Rth4",
+          "kind": "thermal_resistor",
+          "params": {
+            "r_th": 0.2
+          },
+          "position": {
+            "x": 51,
+            "y": -2
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "Rth5",
+          "kind": "thermal_resistor",
+          "params": {
+            "r_th": 0.25
+          },
+          "position": {
+            "x": 33,
+            "y": 2
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "TA1",
+          "kind": "thermal_ambient",
+          "position": {
+            "x": 33,
+            "y": 4
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "Cth1",
+          "kind": "thermal_capacitor",
+          "params": {
+            "c_th": 400.0
+          },
+          "position": {
+            "x": 40,
+            "y": 2
+          },
+          "rotation": 0,
+          "mirror": false
+        },
+        {
+          "name": "sink",
+          "kind": "probe",
+          "position": {
+            "x": 47,
+            "y": 0
+          },
+          "rotation": 0,
+          "mirror": false
+        }
+      ],
+      "wires": [
+        {
+          "points": [
+            {
+              "x": 0,
+              "y": -6
+            },
+            {
+              "x": 8,
+              "y": -6
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 0,
+              "y": 6
+            },
+            {
+              "x": 8,
+              "y": 6
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 0,
+              "y": -2
+            },
+            {
+              "x": 0,
+              "y": 2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 8,
+              "y": -2
+            },
+            {
+              "x": 8,
+              "y": 2
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 8,
+              "y": 0
+            },
+            {
+              "x": 11,
+              "y": 0
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 15,
+              "y": 0
+            },
+            {
+              "x": 18,
+              "y": 0
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 0,
+              "y": 0
+            },
+            {
+              "x": 3,
+              "y": 0
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 22,
+              "y": 0
+            },
+            {
+              "x": 23,
+              "y": 0
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 30,
+              "y": 0
+            },
+            {
+              "x": 51,
+              "y": 0
+            }
+          ]
+        },
+        {
+          "points": [
+            {
+              "x": 33,
+              "y": 4
+            },
+            {
+              "x": 40,
+              "y": 4
+            }
+          ]
+        }
+      ],
+      "junctions": [
+        {
+          "x": 8,
+          "y": 0
+        },
+        {
+          "x": 0,
+          "y": 0
+        },
+        {
+          "x": 37,
+          "y": 0
+        },
+        {
+          "x": 44,
+          "y": 0
+        },
+        {
+          "x": 33,
+          "y": 0
+        },
+        {
+          "x": 40,
+          "y": 0
+        },
+        {
+          "x": 47,
+          "y": 0
+        }
+      ]
+    },
+    "analysis": {
+      "mode": "transient",
+      "t_stop": 0.06,
+      "h_max": 2e-6,
+      "period": 0.02,
+      "dc_start": false,
+      "junction_over_time": {
+        "start": {
+          "type": "steady_state"
+        }
+      }
+    }
+  },
+  "simulation": {
+    "mode": "analytic"
+  }
+}
