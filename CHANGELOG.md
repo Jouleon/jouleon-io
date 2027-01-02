@@ -4,6 +4,30 @@ All notable changes to `jouleon-io` are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [15.0.0] - 2027-01-02
+
+### Added
+
+- A resistor heats the thermal network drawn in the schematic (jouleon/jouleon#474): `SymbolData::DeviceHeat` takes
+  its name too, its net is the body of the resistor. `CircuitProjectRun::resistors` has its loss, resistance and
+  temperature (`CircuitResistorResult`), the plot `P(R1)` and `T(R1)`, a sweep `loss:R1` and `t:R1`, a controller reads
+  `t(R1)`. It needs no library part.
+- `SymbolData::Resistor` has a temperature coefficient `tc` in 1/K and its reference temperature `t_ref` in °C. Without a
+  symbol for the heat of the resistor they have no effect, which the editor says in a warning.
+- A load profile of an own circuit runs with a resistor alone. Its lifetime is `None`.
+- `simulate_schematic_at` calculates the temperatures if only resistors heat the network, and `heating_end_time` proposes
+  an end time for a circuit of resistors and DC sources.
+- The frequency response uses R(T) of the operating point.
+- Project format 24 (see `SCHEMA.md`).
+
+### Changed
+
+- **Breaking:** the new fields of `SymbolData::Resistor` (use `SymbolData::resistor` for a constant one),
+  `CircuitProjectRun::resistors` and `CircuitSweepValues::resistors`.
+- A heating resistor has the fixed junction temperature of the study, if there is a semiconductor.
+- Pin jouleon-core 6.0.0, jouleon-library 6.0.0 and jouleon-fem2d 3.2.7. The proposed end time of a network whose first
+  nodes have no heat capacity is right now (jouleon-core).
+
 ## [14.1.0] - 2026-12-31
 
 ### Added
