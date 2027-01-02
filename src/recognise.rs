@@ -1039,7 +1039,7 @@ fn describe(
             return None;
         }
         match &y.data {
-            SymbolData::Resistor { r } => Some(*r),
+            SymbolData::Resistor { r, .. } => Some(*r),
             SymbolData::Capacitor { c, .. } => Some(*c),
             SymbolData::Inductor { l, .. } => Some(*l),
             SymbolData::VoltageSource {

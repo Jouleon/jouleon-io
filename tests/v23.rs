@@ -114,14 +114,14 @@ fn boost_with_a_schottky_diode_has_no_recovery_in_the_turn_on_loss() {
 /// need version 23.
 #[test]
 fn stored_v22_file_keeps_its_losses() {
-    assert_eq!(FORMAT_VERSION, 23);
+    assert_eq!(FORMAT_VERSION, 24);
     let old = ProjectDocument::from_json(V22).unwrap();
     let part = &old.components.parts[0];
     assert!(part.electrical.freewheel.is_empty());
     let text = old.to_json().unwrap();
     assert_eq!(
         text,
-        V22.replacen("\"format_version\": 22,", "\"format_version\": 23,", 1)
+        V22.replacen("\"format_version\": 22,", "\"format_version\": 24,", 1)
     );
     for r in both(&old) {
         let q = r.devices.iter().find(|d| d.part == "low_side").unwrap();
@@ -146,7 +146,7 @@ fn stored_v22_file_keeps_its_losses() {
     let text = new.to_json().unwrap();
     assert!(text.contains("\"e_on_diode\": \"with_recovery\""));
     assert_eq!(ProjectDocument::from_json(&text).unwrap(), new);
-    let as_22 = text.replacen("\"format_version\": 23,", "\"format_version\": 22,", 1);
+    let as_22 = text.replacen("\"format_version\": 24,", "\"format_version\": 22,", 1);
     let e = ProjectDocument::from_json(&as_22).unwrap_err().to_string();
     assert!(e.contains("freewheel") && e.contains("version 23"), "{e}");
 }
@@ -204,7 +204,7 @@ fn own_circuit_finds_its_freewheeling_diode() {
             }
         }
         let v = json!({
-            "format_version": 23, "name": "test", "units": "si",
+            "format_version": 24, "name": "test", "units": "si",
             "parts": [{ "id": "q", "library_id": "example-sic-1200v", "kind": "mosfet" },
                       { "id": "d", "library_id": diode, "kind": "diode" }],
             "thermal": { "type": "per_device", "t_ambient": 25.0, "devices": [] },

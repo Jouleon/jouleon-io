@@ -17,6 +17,10 @@
 //!   second device `"<name>.diode"` with the record's freewheeling-diode model.
 //! - Diode symbol + library IGBT record (kind `diode`): the record's freewheeling diode.
 //!
+//! - Resistor symbol with a symbol for its heat ([`SymbolData::DeviceHeat`], since format version 24,
+//!   jouleon/jouleon#474): a heat source of the drawn network without library part,
+//!   P = R(T)·I_rms². Its results are apart from those of the semiconductors ([`CircuitResistorResult`]).
+//!
 //! Switching and recovery energies are scaled with each event's simulated blocking voltage
 //! (`DeviceSpec::v_commutation` = `None`).
 //!
@@ -28,8 +32,9 @@
 //! [`ThermalSetup::SharedHeatsink`]: case → sink by `r_case_sink`, sink → ambient by
 //! `r_sink_ambient`. A device with a symbol for its heat ([`SymbolData::DeviceHeat`], since format
 //! version 20) sits on the thermal network drawn in the schematic instead, at its case or its junction.
-//! With [`CircuitStudy`-level] `junction_temperature` set, every device is
-//! evaluated at that fixed T_j instead and the thermal setup is not used.
+//! With [`CircuitStudy`-level] `junction_temperature` set, every device, a heating resistor too, is
+//! evaluated at that fixed temperature instead and the thermal setup is not used; without semiconductor the
+//! setting has no effect.
 //!
 //! **Temperatures over time** (since format version 20): a transient with
 //! [`CircuitAnalysis::junction_over_time`] calculates them while the circuit runs
@@ -155,6 +160,25 @@ impl CircuitDeviceResult {
     }
 }
 
+/// Loss and temperature of a resistor that heats the thermal network drawn in the schematic (since format
+/// version 24).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CircuitResistorResult {
+    /// Name of the symbol.
+    pub name: String,
+    /// Index of the symbol in [`Schematic::symbols`].
+    pub symbol: usize,
+    /// Loss in W (average over the window).
+    pub p: f64,
+    /// Resistance in Ω at `t`.
+    pub r: f64,
+    /// Temperature of its body in °C, as [`CircuitDeviceResult::t_j`] the steady state or a mean.
+    pub t: f64,
+    /// As [`CircuitDeviceResult::t_j_peak`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_peak: Option<f64>,
+}
+
 /// Temperature of a node of the thermal network drawn in the schematic.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CircuitNodeTemperature {
@@ -173,6 +197,8 @@ pub struct CircuitProjectRun {
     pub run: CircuitRun,
     /// One entry per device of a symbol with a library part, in symbol order.
     pub devices: Vec<CircuitDeviceResult>,
+    /// The resistors that heat the drawn thermal network, in symbol order.
+    pub resistors: Vec<CircuitResistorResult>,
     /// Power delivered by the independent sources in W over the window.
     pub p_sources: f64,
     /// Ambient temperature in °C of the thermal coupling and of a thermal network without part; `None`
@@ -202,7 +228,7 @@ pub struct CircuitProjectRun {
 }
 
 impl CircuitProjectRun {
-    /// Total device loss in W.
+    /// Total loss of the semiconductors in W.
     pub fn device_loss(&self) -> f64 {
         self.devices.iter().map(CircuitDeviceResult::total).sum()
     }
@@ -224,6 +250,8 @@ impl CircuitProjectRun {
 pub struct CircuitSweepValues {
     /// Devices as in [`CircuitProjectRun::devices`].
     pub devices: Vec<CircuitDeviceResult>,
+    /// Resistors as in [`CircuitProjectRun::resistors`].
+    pub resistors: Vec<CircuitResistorResult>,
     /// Average power per element (as in [`CircuitRun::element_power`]).
     pub element_power: Vec<CircuitElementPower>,
     /// Power delivered by the sources in W.
@@ -283,7 +311,7 @@ fn drawn_diode(r_on: f64, v_f0: f64) -> DiodeParams {
     }
 }
 
-/// One device of the run and the thermal data it needs.
+/// One device of the run and the thermal data it needs; `part` and `library_id` are empty for a resistor.
 pub(crate) struct Device {
     pub spec: DeviceSpec,
     pub symbol: usize,
@@ -293,6 +321,13 @@ pub(crate) struct Device {
     pub z_th_jc: Foster,
     /// Whether the thermal entry's junction-case override applies (not for an IGBT's diode).
     pub use_override: bool,
+}
+
+impl Device {
+    /// True for a resistor, false for a semiconductor.
+    pub fn is_resistor(&self) -> bool {
+        self.spec.resistor.is_some()
+    }
 }
 
 fn expected_kind(s: &Symbol) -> Option<PartKind> {
@@ -305,7 +340,8 @@ fn expected_kind(s: &Symbol) -> Option<PartKind> {
     }
 }
 
-/// The devices of the schematic's symbols with a part, in symbol order.
+/// The devices of the schematic's symbols with a part, in symbol order, then the resistors that heat the drawn
+/// thermal network.
 pub(crate) fn devices(
     project: &Project,
     components: &Library,
@@ -343,6 +379,7 @@ pub(crate) fn devices(
                     diode: Some((s.name.clone(), r.conduction_params())),
                     v_commutation: None,
                     c_oss: 0.0,
+                    resistor: None,
                 },
                 symbol: k,
                 part: id.clone(),
@@ -394,6 +431,7 @@ pub(crate) fn devices(
                         diode: Some((name, DiodeParams::synchronous_rectifier(&m.electrical))),
                         v_commutation: None,
                         c_oss: 0.0,
+                        resistor: None,
                     },
                     &m.z_th_jc,
                     true,
@@ -410,6 +448,7 @@ pub(crate) fn devices(
                         diode,
                         v_commutation: None,
                         c_oss: 0.0,
+                        resistor: None,
                     },
                     &m.z_th_jc,
                     true,
@@ -424,6 +463,7 @@ pub(crate) fn devices(
                         diode: None,
                         v_commutation: None,
                         c_oss: 0.0,
+                        resistor: None,
                     },
                     &r.igbt.z_th_jc,
                     true,
@@ -438,6 +478,7 @@ pub(crate) fn devices(
                             diode: Some((dn, d)),
                             v_commutation: None,
                             c_oss: 0.0,
+                            resistor: None,
                         },
                         &r.diode.z_th_jc,
                         false,
@@ -453,6 +494,7 @@ pub(crate) fn devices(
                         diode: Some((name, d)),
                         v_commutation: None,
                         c_oss: 0.0,
+                        resistor: None,
                     },
                     &r.diode.z_th_jc,
                     true,
@@ -466,6 +508,19 @@ pub(crate) fn devices(
                 )))
             }
         }
+    }
+    for (k, params) in schematic.heating_resistors() {
+        let name = &schematic.symbols[k].name;
+        out.push(Device {
+            spec: DeviceSpec::of_resistor(name, name, params),
+            symbol: k,
+            part: String::new(),
+            library_id: String::new(),
+            z_th_jc: Foster {
+                elements: Vec::new(),
+            },
+            use_override: false,
+        });
     }
     Ok(out)
 }
@@ -594,6 +649,8 @@ pub fn simulate_circuit_project(
         )));
     }
     // Without semiconductor there is no junction whose temperature could be fixed.
+    let semiconductors = devs.iter().filter(|d| !d.is_resistor()).count();
+    let t_j_fixed = t_j_fixed.filter(|_| semiconductors > 0);
     let heating = devs.is_empty() && !netlist.thermal.is_empty();
     let coupled = heating || (t_j_fixed.is_none() && !devs.is_empty());
     let over_time = (analysis.junction_over_time.as_ref())
@@ -713,7 +770,8 @@ pub fn simulate_circuit_project(
         .map_err(CircuitRunError::Solver)?;
         s.thermal = Some(at_all_points(trace, &s.waveforms.times));
     }
-    let mut results = Vec::with_capacity(devs.len());
+    let mut results = Vec::with_capacity(semiconductors);
+    let mut resistors = Vec::new();
     for (k, d) in devs.iter().enumerate() {
         let (mut cond, mut sw, mut rr) = (0.0, 0.0, 0.0);
         for e in s.element_losses.iter().filter(|e| e.device == d.spec.name) {
@@ -725,6 +783,18 @@ pub fn simulate_circuit_project(
             .thermal
             .as_ref()
             .map(|t| t.over(k, s.window.0, s.window.1));
+        let peak = (peak.transpose().map_err(CircuitRunError::Solver)?).map(|r| r.max);
+        if let Some((_, r)) = &d.spec.resistor {
+            resistors.push(CircuitResistorResult {
+                name: d.spec.name.clone(),
+                symbol: d.symbol,
+                p: cond,
+                r: r.resistance(s.t_j[k]).map_err(CircuitRunError::Solver)?,
+                t: s.t_j[k],
+                t_peak: peak,
+            });
+            continue;
+        }
         results.push(CircuitDeviceResult {
             name: d.spec.name.clone(),
             symbol: d.symbol,
@@ -736,10 +806,7 @@ pub fn simulate_circuit_project(
             turn_on: s.turn_on[k],
             recovery_free: false,
             t_j: s.t_j[k],
-            t_j_peak: peak
-                .transpose()
-                .map_err(CircuitRunError::Solver)?
-                .map(|r| r.max),
+            t_j_peak: peak,
             t_j_max: None,
         });
     }
@@ -792,6 +859,7 @@ pub fn simulate_circuit_project(
     Ok(CircuitProjectRun {
         run,
         devices: results,
+        resistors,
         p_sources: s.p_sources,
         t_ambient,
         t_sink,

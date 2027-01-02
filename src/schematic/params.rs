@@ -57,7 +57,7 @@ pub fn symbol_parameters(symbol: &Symbol) -> Vec<&'static str> {
         }
     };
     match &symbol.data {
-        SymbolData::Resistor { .. } => vec!["r"],
+        SymbolData::Resistor { .. } => vec!["r", "tc", "t_ref"],
         SymbolData::Capacitor { bias, .. } => match bias {
             None | Some(CapacitorBias::Derating { .. }) => vec!["c", "v0"],
             Some(CapacitorBias::Incremental { .. } | CapacitorBias::Charge { .. }) => vec!["v0"],
@@ -178,7 +178,12 @@ fn waveform_field<'a>(w: &'a mut Waveform, key: &str) -> Option<&'a mut f64> {
 
 fn field<'a>(data: &'a mut SymbolData, key: &str) -> Option<&'a mut f64> {
     match data {
-        SymbolData::Resistor { r } => (key == "r").then_some(r),
+        SymbolData::Resistor { r, tc, t_ref } => match key {
+            "r" => Some(r),
+            "tc" => Some(tc),
+            "t_ref" => Some(t_ref),
+            _ => None,
+        },
         SymbolData::Capacitor { c, v0, .. } => match key {
             "c" => Some(c),
             "v0" => Some(v0),
@@ -341,7 +346,8 @@ pub fn symbol_parameter_unit(symbol: &Symbol, key: &str) -> &'static str {
         "r_th" => "K/W",
         "c_th" => "J/K",
         "p" => "W",
-        "t" => "°C",
+        "t" | "t_ref" => "°C",
+        "tc" => "1/K",
         "f_sw" | "sine_f_m" | "gbw" | "f_line" => "Hz",
         "t_dead" | "t_q" => "s",
         "sine_angle" | "natural" | "alpha" | "width" => "rad",
@@ -476,7 +482,7 @@ mod tests {
             v_f0: 0.7,
         });
         let all = [
-            SymbolData::Resistor { r: 1.0 },
+            SymbolData::resistor(1.0),
             SymbolData::capacitor(1e-6, 0.0),
             SymbolData::inductor(1e-6, 0.0),
             SymbolData::Inductor {
@@ -627,7 +633,7 @@ mod tests {
 
     #[test]
     fn unknown_key_and_part_owned_keys_are_rejected() {
-        let mut s = sym(SymbolData::Resistor { r: 1.0 });
+        let mut s = sym(SymbolData::resistor(1.0));
         assert!(set_symbol_parameter(&mut s, "c", 1.0).is_err());
         assert!(set_symbol_parameter(&mut s, "r", f64::NAN).is_err());
         let mut m = sym(SymbolData::Mosfet {

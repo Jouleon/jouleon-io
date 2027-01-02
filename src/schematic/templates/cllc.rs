@@ -135,7 +135,7 @@ pub(super) fn resonant_schematic(study: &Study, title: &str) -> Result<Schematic
     };
     let passive = |name: &str| match kind(&c, name)? {
         ElementKind::Capacitor { c, v0 } => Ok(SymbolData::capacitor(*c, *v0)),
-        ElementKind::Resistor { r } => Ok(SymbolData::Resistor { r: *r }),
+        ElementKind::Resistor { r } => Ok(SymbolData::resistor(*r)),
         _ => Err(missing(name)),
     };
     // Switch position k: a MOSFET (drain on top) on both bridges, gate-driven on the driving

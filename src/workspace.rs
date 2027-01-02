@@ -409,7 +409,7 @@ pub fn unit_of_key(key: &str) -> Option<&'static str> {
         "c" | "c_out" | "c_oss" | "c_s" | "c_r1" | "c_r2" | "c_supply" | "c_couple" | "c_par"
         | "c_case" => "F",
         "c_th" | "c_sink" => "J/K",
-        "t" | "t_ambient" | "t_j_max" | "t_j_ref" => "°C",
+        "t" | "t_ref" | "t_ambient" | "t_j_max" | "t_j_ref" => "°C",
         "t_dead" | "t_stop" | "h_max" | "tau" | "t_sample" | "t_offset" | "t_delay"
         | "update_interval" => "s",
         "e_on_ref" | "e_off_ref" | "e_rec_ref" | "e_ref" => "J",

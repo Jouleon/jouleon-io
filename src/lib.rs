@@ -5,7 +5,7 @@
 //! older versions are migrated on load, newer ones are rejected with a clear error.
 //!
 //! The schema of the 1.x format (version 7) is specified in `docs/project-format.md`; the
-//! current version ([`FORMAT_VERSION`] = 23) adds optional sections (8), the own-circuit
+//! current version ([`FORMAT_VERSION`] = 24) adds optional sections (8), the own-circuit
 //! study (9, [`Study::Circuit`], run by [`simulate_schematic`]), library parts in the
 //! schematic (10), the v2.3.0 converter templates with a stored schematic on every
 //! template study (11, [`registry`]) and the transformer, core-material and lifetime keys
@@ -17,7 +17,7 @@
 //! the radiated emission (18), its currents from the schematic (19) and non-linear inductors and
 //! capacitors, a drawn thermal network and temperatures over time (20) and further outputs and comparators of the
 //! controller, the thyristor and the frequency response (21, [`analyse_frequency`]) and data on the freewheeling
-//! device of the turn-on energy (23); the
+//! device of the turn-on energy (23) and resistors that heat the drawn thermal network (24); the
 //! migration history is in `SCHEMA.md`. This crate only stores data: it holds no
 //! physics and checks only structure (finite numbers, unique and resolvable ids), never
 //! physical validity, which `jouleon-core` checks when it calculates.
@@ -111,8 +111,8 @@ pub use circuit::{
 pub use circuit_project::{
     check_circuit_sweep, circuit_sweep_of, simulate_circuit_document, simulate_circuit_project,
     sweep_circuit_document, sweep_circuit_project, CircuitDeviceResult, CircuitNodeTemperature,
-    CircuitProjectRun, CircuitSweep, CircuitSweepPoint, CircuitSweepRun, CircuitSweepValues,
-    MAX_SWEEP_POINTS, SWEEP_T_AMBIENT, SWEEP_T_J,
+    CircuitProjectRun, CircuitResistorResult, CircuitSweep, CircuitSweepPoint, CircuitSweepRun,
+    CircuitSweepValues, MAX_SWEEP_POINTS, SWEEP_T_AMBIENT, SWEEP_T_J,
 };
 pub use controller::{
     controller_gates, controller_signals, controller_steps, new_controller, simulate_controlled,
@@ -195,7 +195,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Current project format version, written by [`ProjectFile::to_json`] and [`Project::to_json`].
-pub const FORMAT_VERSION: u32 = 23;
+pub const FORMAT_VERSION: u32 = 24;
 
 /// Oldest project format version that [`Project::from_json`] can still open (and migrate).
 pub const OLDEST_SUPPORTED_VERSION: u32 = 1;
@@ -1007,6 +1007,29 @@ pub(crate) fn write_json(
     })?)
 }
 
+/// The first version-24 feature the project uses, for messages; `None` if it uses none.
+fn v24_feature(p: &Project) -> Option<&'static str> {
+    use schematic::SymbolData as D;
+    let schematic = match &p.study {
+        Study::Circuit { schematic, .. } => schematic,
+        s => s.template_schematic()?,
+    };
+    if !schematic.heating_resistors().is_empty() {
+        return Some("resistor as \"device\" of \"device_heat\"");
+    }
+    let constant = D::resistor(1.0);
+    let depends = |s: &schematic::Symbol| match (&s.data, &constant) {
+        (
+            D::Resistor { tc, t_ref, .. },
+            D::Resistor {
+                tc: t, t_ref: u, ..
+            },
+        ) => tc != t || t_ref != u,
+        _ => false,
+    };
+    (schematic.symbols.iter().any(depends)).then_some("\"tc\" and \"t_ref\" of a resistor")
+}
+
 /// The first version-22 feature the project uses, for messages; `None` if it uses none.
 fn v22_feature(p: &Project) -> Option<&'static str> {
     match &p.study {
@@ -1422,9 +1445,19 @@ pub(crate) fn read_document(s: &str) -> Result<(Project, Library), IoError> {
         // nothing but the version).
         // Version 23 adds `freewheel` of an embedded MOSFET and `recovery_free` of an embedded diode (migration
         // v22 → v23: nothing but the version).
-        9..=23 => serde_json::from_value::<Project>(value)?,
+        // Version 24 adds `tc` and `t_ref` of a resistor and a resistor as the `device` of `device_heat`
+        // (migration v23 → v24: nothing but the version).
+        9..=24 => serde_json::from_value::<Project>(value)?,
         v => return Err(IoError::UnsupportedVersion(v)),
     };
+    if version < 24 {
+        if let Some(what) = v24_feature(&project) {
+            return Err(IoError::Invalid(format!(
+                "format version {version} has no {what} (added in version 24); set \
+                 format_version to 24 to keep it"
+            )));
+        }
+    }
     if version < 22 {
         if let Some(what) = v22_feature(&project) {
             return Err(IoError::Invalid(format!(
@@ -1922,7 +1955,7 @@ mod tests {
     fn round_trip_is_lossless() {
         let p = full_project();
         let s = p.to_json().unwrap();
-        assert!(s.trim_start().starts_with("{\n  \"format_version\": 23,"));
+        assert!(s.trim_start().starts_with("{\n  \"format_version\": 24,"));
         let q = Project::from_json(&s).unwrap();
         assert_eq!(q, p);
         // Writing again gives the identical text.
@@ -1957,9 +1990,9 @@ mod tests {
 
     #[test]
     fn newer_version_is_rejected_with_clear_message() {
-        let s = edit(|v| v["format_version"] = 24.into());
+        let s = edit(|v| v["format_version"] = 25.into());
         let e = Project::from_json(&s).unwrap_err();
-        assert!(matches!(e, IoError::UnsupportedVersion(24)));
+        assert!(matches!(e, IoError::UnsupportedVersion(25)));
         assert!(e.is_newer_version());
         assert!(e.to_string().contains("newer"), "{e}");
         assert!(e.to_string().contains("update Jouleon"), "{e}");

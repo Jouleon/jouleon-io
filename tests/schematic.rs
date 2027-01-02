@@ -206,7 +206,7 @@ fn sym(name: &str, data: SymbolData, x: i32, y: i32) -> Symbol {
 }
 
 fn r(v: f64) -> SymbolData {
-    SymbolData::Resistor { r: v }
+    SymbolData::resistor(v)
 }
 
 fn dc(v: f64) -> SymbolData {

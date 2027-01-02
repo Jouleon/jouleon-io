@@ -757,7 +757,7 @@ fn a_stored_v20_file_opens_and_is_written_as_the_current_version() {
     let text = p.to_json().unwrap();
     assert!(text.contains(&format!("\"format_version\": {FORMAT_VERSION},")));
     assert_eq!(Project::from_json(&text).unwrap(), p);
-    let current = V20.replacen("\"format_version\": 20,", "\"format_version\": 23,", 1);
+    let current = V20.replacen("\"format_version\": 20,", "\"format_version\": 24,", 1);
     assert_eq!(Project::from_json(&current).unwrap(), p);
 }
 
@@ -846,7 +846,7 @@ fn proposed_settings_of_a_thyristor_bridge() {
 fn version_21_keys_are_rejected_in_older_versions() {
     let rejected = |doc: &ProjectDocument, what: &str| {
         let text = doc.to_json().unwrap();
-        let old = text.replacen("\"format_version\": 23,", "\"format_version\": 20,", 1);
+        let old = text.replacen("\"format_version\": 24,", "\"format_version\": 20,", 1);
         assert_ne!(old, text);
         match ProjectDocument::from_json(&old).unwrap_err() {
             IoError::Invalid(m) => {

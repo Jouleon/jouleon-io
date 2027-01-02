@@ -42,7 +42,7 @@ pub(super) fn next_symbol(els: &[Element]) -> Result<(SymbolData, usize), Schema
         }
     };
     Ok(match &e.kind {
-        ElementKind::Resistor { r } => (SymbolData::Resistor { r: *r }, 1),
+        ElementKind::Resistor { r } => (SymbolData::resistor(*r), 1),
         ElementKind::Capacitor { c, v0 } => (SymbolData::capacitor(*c, *v0), 1),
         ElementKind::Inductor { l, i0 } => (SymbolData::inductor(*l, *i0), 1),
         ElementKind::NonlinearCapacitor { charge, v0 } => (

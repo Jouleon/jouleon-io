@@ -91,6 +91,7 @@ use jouleon_core::circuit::{
     Waveform,
 };
 use jouleon_core::emc::{ArtificialNetwork, CommonModeChoke, NetworkPort, PermeabilityPoint};
+use jouleon_core::losses::ResistorParams;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -216,10 +217,21 @@ pub struct ChokeCore {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "params", rename_all = "snake_case")]
 pub enum SymbolData {
-    /// Resistor `r` in Ω (finite, > 0).
+    /// Resistor `r` in Ω (finite, > 0). With a symbol for its heat ([`Self::DeviceHeat`]) its losses heat a
+    /// thermal net, and its resistance follows the temperature there:
+    /// R(T) = r·(1 + tc·(T − t_ref)) ([`jouleon_core::losses::ResistorParams`]). Without one, and in the EMC
+    /// analysis, it is `r`. The frequency response uses R(T) of the operating point.
     Resistor {
-        /// Resistance in Ω.
+        /// Resistance in Ω, at `t_ref`.
         r: f64,
+        /// Temperature coefficient of the resistance in 1/K (finite; since project format version 24);
+        /// default 0, a constant resistance.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        tc: f64,
+        /// Temperature in °C at which the resistance is `r` (finite, above −273.15; since project format
+        /// version 24); default 25.
+        #[serde(default = "t_ref_default", skip_serializing_if = "is_t_ref_default")]
+        t_ref: f64,
     },
     /// Capacitor `c` in F (finite, > 0), initial voltage `v0` = v_a − v_b in V (default 0).
     Capacitor {
@@ -446,9 +458,10 @@ pub enum SymbolData {
     },
     /// Ambient temperature of the thermal setup of the project.
     ThermalAmbient,
-    /// Place of a semiconductor of the circuit in the thermal network: its losses heat this net, and the
-    /// calculated junction temperature sets its on-state values and losses. The semiconductor needs a
-    /// library part; the drawn network replaces its entry in the thermal setup.
+    /// Place of a semiconductor or a resistor of the circuit in the thermal network: its losses heat this net,
+    /// and the calculated temperature sets its on-state values and losses. A semiconductor needs a
+    /// library part; the drawn network replaces its entry in the thermal setup. Of a resistor (since project
+    /// format version 24) the net is its body, whatever `at` says: it needs no library part.
     ///
     /// ```json
     /// { "name": "TQ1", "kind": "device_heat", "params": { "device": "Q1", "at": "case" },
@@ -463,7 +476,28 @@ pub enum SymbolData {
     },
 }
 
+fn is_zero(x: &f64) -> bool {
+    *x == 0.0
+}
+
+fn t_ref_default() -> f64 {
+    25.0
+}
+
+fn is_t_ref_default(x: &f64) -> bool {
+    *x == t_ref_default()
+}
+
 impl SymbolData {
+    /// A resistor of `r` in Ω whose resistance does not depend on its temperature.
+    pub fn resistor(r: f64) -> Self {
+        Self::Resistor {
+            r,
+            tc: 0.0,
+            t_ref: t_ref_default(),
+        }
+    }
+
     /// The kind without parameters.
     pub fn kind(&self) -> SymbolKind {
         match self {
@@ -636,7 +670,7 @@ impl SymbolData {
         };
         let one = |kind| vec![el(name, a, b, kind)];
         match self {
-            SymbolData::Resistor { r } => one(ElementKind::Resistor { r: *r }),
+            SymbolData::Resistor { r, .. } => one(ElementKind::Resistor { r: *r }),
             SymbolData::Capacitor { c, v0, .. } => one(match self.characteristic() {
                 Ok(Some(charge)) => ElementKind::NonlinearCapacitor { charge, v0: *v0 },
                 _ => ElementKind::Capacitor { c: *c, v0: *v0 },
@@ -1145,6 +1179,25 @@ impl Schematic {
     /// invalid schematic too (malformed wires still connect at their points).
     pub fn nets(&self) -> SchematicNets {
         netlist::analyse(self).nets
+    }
+
+    /// The resistors whose losses heat the drawn thermal network, each once: index of the symbol and its model.
+    pub(crate) fn heating_resistors(&self) -> Vec<(usize, ResistorParams)> {
+        let heats = |name: &str| {
+            (self.symbols.iter())
+                .any(|h| matches!(&h.data, SymbolData::DeviceHeat { device, .. } if device == name))
+        };
+        let resistor = |(k, s): (usize, &Symbol)| match s.data {
+            SymbolData::Resistor { r, tc, t_ref } if heats(&s.name) => {
+                Some((k, ResistorParams { r, tc, t_ref }))
+            }
+            _ => None,
+        };
+        self.symbols
+            .iter()
+            .enumerate()
+            .filter_map(resistor)
+            .collect()
     }
 
     /// Extracts the nets and builds the circuit (module docs for the rules).

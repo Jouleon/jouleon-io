@@ -7,8 +7,8 @@
 //! sources have a second pin `ref` that closes the circuit; open, it is the surroundings too. A heat source
 //! takes its heat from `ref`, which may be any net. A heat capacity stores heat against a given
 //! temperature, never between two nets: a body does not pass heat on without a temperature of its own. The
-//! link to the circuit is [`super::SymbolData::DeviceHeat`]. The
-//! network is solved in `jouleon-core` ([`jouleon_core::thermal::ThermalNetwork`]).
+//! link to the circuit is [`super::SymbolData::DeviceHeat`] of a semiconductor or, since format version 24
+//! (jouleon/jouleon#474), of a resistor. The network is solved in `jouleon-core` ([`jouleon_core::thermal::ThermalNetwork`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{Schematic, Severity, SymbolData, SymbolKind};
 
-/// Where the heat of a semiconductor enters the drawn network ([`SymbolData::DeviceHeat`]).
+/// Where the heat of a semiconductor enters the drawn network ([`SymbolData::DeviceHeat`]). A resistor has no
+/// junction: its net is its body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HeatEntry {
@@ -51,12 +52,12 @@ pub struct ThermalLink {
     pub r_th: f64,
 }
 
-/// A semiconductor at the drawn network.
+/// A semiconductor or resistor at the drawn network.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeviceMount {
     /// Device name: that of the symbol, or `<name>.diode` for the diode of an IGBT symbol.
     pub device: String,
-    /// Case or junction.
+    /// Case or junction. A resistor is always at its body, here [`HeatEntry::Junction`]: no Z_th,jc lies between.
     pub at: HeatEntry,
     /// Its net.
     pub place: ThermalPlace,
@@ -73,7 +74,7 @@ pub struct ThermalNetlist {
     pub capacities: Vec<(usize, f64)>,
     /// Heat sources: node index and W; negative where a source takes its heat from.
     pub sources: Vec<(usize, f64)>,
-    /// Semiconductors.
+    /// Semiconductors and resistors.
     pub devices: Vec<DeviceMount>,
     /// Probes on thermal nets: name and node index.
     pub probes: Vec<(String, usize)>,
@@ -239,7 +240,7 @@ pub(super) fn extract(s: &Schematic, nets: &Nets) -> (ThermalNetlist, Vec<Proble
                         k,
                         Some(j),
                         "this net connects a thermal part with the circuit; heat enters the \
-                         thermal network only through the symbol of a semiconductor"
+                         thermal network only through the symbol for the heat of a part"
                             .into(),
                     );
                 }
@@ -303,6 +304,7 @@ pub(super) fn extract(s: &Schematic, nets: &Nets) -> (ThermalNetlist, Vec<Proble
                 let kind = target.map(|t| &t.data);
                 let known = match kind {
                     Some(SymbolData::Igbt { diode: d, .. }) => !diode || d.is_some(),
+                    Some(SymbolData::Resistor { .. }) => !diode,
                     Some(
                         SymbolData::Mosfet { .. }
                         | SymbolData::Diode { .. }
@@ -310,13 +312,16 @@ pub(super) fn extract(s: &Schematic, nets: &Nets) -> (ThermalNetlist, Vec<Proble
                     ) => !diode,
                     _ => false,
                 };
+                let resistor = matches!(kind, Some(SymbolData::Resistor { .. }));
+                // The net of a resistor is its body.
+                let at = if resistor { &HeatEntry::Junction } else { at };
                 if !known {
                     error(
                         k,
                         None,
-                        format!("the circuit has no semiconductor \"{device}\""),
+                        format!("the circuit has no semiconductor or resistor \"{device}\""),
                     );
-                } else if target.is_some_and(|t| t.part.is_none()) {
+                } else if !resistor && target.is_some_and(|t| t.part.is_none()) {
                     error(
                         k,
                         None,
@@ -333,13 +338,9 @@ pub(super) fn extract(s: &Schematic, nets: &Nets) -> (ThermalNetlist, Vec<Proble
                 let whole_igbt = matches!(kind, Some(SymbolData::Igbt { diode: Some(_), .. }));
                 if *at == HeatEntry::Junction {
                     if !matches!(place, ThermalPlace::Node(_)) {
-                        error(
-                            k,
-                            None,
-                            "a junction cannot sit at a given temperature: draw its thermal \
-                             resistance"
-                                .into(),
-                        );
+                        let what = if resistor { "a resistor" } else { "a junction" };
+                        let m = "cannot sit at a given temperature: draw its thermal resistance";
+                        error(k, None, format!("{what} {m}"));
                     }
                     let other = format!("{name}.diode");
                     let has_own = symbols().any(|(_, o)| {
@@ -362,6 +363,35 @@ pub(super) fn extract(s: &Schematic, nets: &Nets) -> (ThermalNetlist, Vec<Proble
                 });
             }
             _ => {}
+        }
+    }
+
+    // --- The temperature coefficient of a resistor needs its temperature.
+    for (k, y) in symbols() {
+        let SymbolData::Resistor { tc, t_ref, .. } = y.data else {
+            continue;
+        };
+        let out_of_range = if !tc.is_finite() {
+            Some(format!("tc = {tc} 1/K must be finite"))
+        } else if !(t_ref.is_finite() && t_ref > -273.15) {
+            Some(format!(
+                "t_ref = {t_ref} °C must be finite and above −273.15 °C"
+            ))
+        } else {
+            None
+        };
+        if let Some(m) = out_of_range {
+            problems.push((Severity::Error, k, None, format!("{}: {m}", y.label())));
+        } else if tc != 0.0 && !mounted.contains_key(y.name.as_str()) {
+            problems.push((
+                Severity::Warning,
+                k,
+                None,
+                format!(
+                    "{}: the temperature coefficient has no effect without a symbol for the heat of this part",
+                    y.label()
+                ),
+            ));
         }
     }
 

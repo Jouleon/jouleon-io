@@ -59,7 +59,7 @@ fn drawn(parts: &[Part]) -> Schematic {
 fn project(schematic: &Schematic, analysis: Value) -> Project {
     let part = |id: &str| json!({ "id": id, "library_id": "example-si-100v", "kind": "mosfet" });
     let v = json!({
-        "format_version": 23, "name": "test", "units": "si", "parts": [part("p1"), part("p2")],
+        "format_version": 24, "name": "test", "units": "si", "parts": [part("p1"), part("p2")],
         "thermal": { "type": "per_device", "t_ambient": 25.0, "devices": [] },
         "study": { "type": "circuit", "schematic": schematic, "analysis": analysis },
         "simulation": { "mode": "analytic" },
@@ -444,7 +444,7 @@ fn wrong_thermal_networks_are_reported() {
     assert!(e.contains("a thermal net has no ground"), "{e}");
     // Heat of an unknown device and of one used twice.
     let e = message(&|p| p.push(("Q3", "device_heat", heat("M7", "case"), None, &["hs"])));
-    assert!(e.contains("no semiconductor \"M7\""), "{e}");
+    assert!(e.contains("no semiconductor or resistor \"M7\""), "{e}");
     let e = message(&|p| p.push(("Q3", "device_heat", heat("M1", "case"), None, &["hs"])));
     assert!(e.contains("M1 is already used by"), "{e}");
     // Without library part.
@@ -1072,7 +1072,7 @@ fn a_stored_v19_file_opens_and_is_written_as_the_current_version() {
     let text = p.to_json().unwrap();
     assert!(text.contains(&format!("\"format_version\": {FORMAT_VERSION},")));
     assert_eq!(Project::from_json(&text).unwrap(), p);
-    let current = V19.replacen("\"format_version\": 19,", "\"format_version\": 23,", 1);
+    let current = V19.replacen("\"format_version\": 19,", "\"format_version\": 24,", 1);
     assert_eq!(Project::from_json(&current).unwrap(), p);
 }
 
@@ -1080,7 +1080,7 @@ fn a_stored_v19_file_opens_and_is_written_as_the_current_version() {
 fn version_20_keys_are_rejected_in_older_versions() {
     let rejected = |p: &Project, what: &str| {
         let text = p.to_json().unwrap();
-        let old = text.replacen("\"format_version\": 23,", "\"format_version\": 19,", 1);
+        let old = text.replacen("\"format_version\": 24,", "\"format_version\": 19,", 1);
         assert_ne!(old, text);
         match Project::from_json(&old).unwrap_err() {
             IoError::Invalid(m) => {

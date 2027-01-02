@@ -771,7 +771,7 @@ impl Sets {
 fn default_data(kind: SymbolKind, windings: usize) -> Option<SymbolData> {
     let gate = Pwm::new(100e3, 0.5);
     Some(match kind {
-        SymbolKind::Resistor => SymbolData::Resistor { r: 1e3 },
+        SymbolKind::Resistor => SymbolData::resistor(1e3),
         SymbolKind::Capacitor => SymbolData::capacitor(1e-6, 0.0),
         SymbolKind::Inductor => SymbolData::inductor(10e-6, 0.0),
         SymbolKind::VoltageSource => SymbolData::VoltageSource {
@@ -892,7 +892,7 @@ fn data_of(
     let mut source = ValueSource::Default;
     let mut value = None;
     let slot = match data.as_mut() {
-        Some(SymbolData::Resistor { r }) => Some(r),
+        Some(SymbolData::Resistor { r, .. }) => Some(r),
         Some(SymbolData::Capacitor { c, .. }) => Some(c),
         Some(SymbolData::Inductor { l, .. }) => Some(l),
         Some(
