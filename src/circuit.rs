@@ -717,7 +717,8 @@ fn resistor_project(schematic: &Schematic, settings: &CircuitAnalysis, t_ambient
 /// Proposal for [`CircuitAnalysis::t_stop`] in s of a drawn thermal network that no semiconductor heats:
 /// at least five times the sum of its time constants
 /// ([`jouleon_core::thermal::ThermalNetwork::time_constant_sum`]), rounded up to 1, 2 or 5 times a power of
-/// ten, so that the run reaches the steady state. `None` for another schematic, for one with errors,
+/// ten, so that the run comes close to the steady state (within 1 % of the temperature rise for constant
+/// losses; losses that grow with the temperature make the network slower). `None` for another schematic, for one with errors,
 /// without a heat capacity, and next to an electrical circuit, whose time steps are far too short for it. The
 /// exception is a circuit of DC sources and resistors that heat the network: it has no time steps of its own.
 pub fn heating_end_time(schematic: &Schematic) -> Option<f64> {

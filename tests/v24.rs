@@ -8,9 +8,10 @@
 use jouleon_core::circuit::Control;
 use jouleon_io::schematic::{Schematic, Severity};
 use jouleon_io::{
-    controller_signals, evaluate_mission, heating_end_time, parse_load_profile_csv_for,
-    simulate_circuit_project, simulate_schematic_at, sweep_project, CircuitProjectRun, IoError,
-    Project, ProjectDocument, ProjectSweep, Study, SweepPointResult, FORMAT_VERSION,
+    analyse_frequency, controller_signals, evaluate_mission, heating_end_time,
+    parse_load_profile_csv_for, simulate_circuit_project, simulate_schematic_at, sweep_project,
+    CircuitProjectRun, IoError, Project, ProjectDocument, ProjectSweep, Study, SweepPointResult,
+    FORMAT_VERSION,
 };
 use serde_json::{json, Value};
 
@@ -232,6 +233,83 @@ fn a_load_profile_with_a_resistor_alone() {
     near(m.result.t_j[0][at(4.0)], 225.0, 0.05);
 }
 
+/// The current follows R(T) at every operating point: θ·(1 + α·θ) = 5·V²/10.
+#[test]
+fn a_load_profile_with_a_changing_resistance() {
+    let end = |tc: f64, v: f64| 25.0 + (-1.0 + (1.0 + 2.0 * tc * v * v).sqrt()) / (2.0 * tc);
+    near(end(0.004, 14.0), 100.31, 0.01);
+    near(end(-0.01, 5.0), 39.65, 0.01);
+    for (tc, v) in [(0.004, [14.0, 10.0, 6.0]), (-0.01, [5.0, 3.0, 4.0])] {
+        let mut p = project(&heater(tc, Some(0.02)), short());
+        let csv = format!(
+            "time [s];V1.value [V]\n0;{}\n3;{}\n6;{}\n9;{2}\n",
+            v[0], v[1], v[2]
+        );
+        let mut profile = parse_load_profile_csv_for(&csv, &p).unwrap();
+        profile.h_max = Some(5e-3);
+        p.load_profile = Some(profile);
+        let m = evaluate_mission(&p.into()).unwrap();
+        let at = |t: f64| m.result.time.iter().position(|x| *x > t - 1e-6).unwrap();
+        for (t, v) in [2.99, 5.99, 9.0].into_iter().zip(v) {
+            near(m.result.t_j[0][at(t)], end(tc, v), 0.1);
+        }
+    }
+}
+
+/// The course over time ends at the same temperature, with the loss there.
+#[test]
+fn the_body_warms_up_with_a_changing_resistance() {
+    let analysis = json!({ "t_stop": 100.0, "h_max": 0.2, "junction_over_time": {} });
+    let r = simulate(&project(&heater(0.004, Some(2.0)), analysis)).unwrap();
+    let last = |name: &str| *r.run.signal(name).unwrap().0.last().unwrap();
+    near(last("T(R1)"), warm(0.004), 0.05);
+    near(last("P(R1)"), 100.0 / (10.0 * 1.170_82), 0.01);
+}
+
+/// Z_in = R(T) + jωL at the temperature of the operating point, 10·(1 + 0.004·42.705) = 11.708 Ω.
+#[test]
+fn the_frequency_response_uses_the_warm_resistance() {
+    let l = 1e-3;
+    let mut parts = heater(0.004, None);
+    parts[1].4 = &["b", "0"];
+    parts.push(("L1", "inductor", json!({ "l": l }), None, &["a", "b"]));
+    let p = project(
+        &parts,
+        json!({ "t_stop": 1e-2, "h_max": 1e-5, "dc_start": true }),
+    );
+    let a = json!({ "f_min": 100.0, "f_max": 1e4, "points": 3,
+                    "quantity": { "type": "input_impedance", "source": "V1" } });
+    let a = serde_json::from_value(a).unwrap();
+    let r = analyse_frequency(&p, &Default::default(), &a, &mut |_| Control::Continue).unwrap();
+    for (f, z) in r.f.iter().zip(&r.curves[0].values) {
+        near(z.re, 11.708, 0.01);
+        let x = std::f64::consts::TAU * f * l;
+        near(z.im, x, 0.01 + 1e-3 * x);
+    }
+}
+
+/// A thermostat: the controller switches R1 off above 50 °C. Without it the body would reach 75 °C.
+#[test]
+fn a_controller_keeps_the_temperature() {
+    let mut parts = heater(0.0, Some(2e-3));
+    parts[1].4 = &["b", "0"];
+    let gate = json!({ "r_on": 1e-3, "r_off": 1e7, "gate": { "f_sw": 1e3, "duty": 0.5, "phase": 0.0,
+                       "t_dead": 0.0, "complementary": false } });
+    parts.push(("S1", "switch", gate, None, &["a", "b"]));
+    let analysis = json!({ "t_stop": 0.06, "h_max": 2e-5, "junction_over_time": {}, "controller": {
+        "inputs": [{ "name": "temp", "signal": "t(R1)" }],
+        "outputs": [{ "name": "duty", "gates": ["S1"], "initial": 1.0 }],
+        "script": "fn control(m, p) { if m.temp > 50.0 { 0.0 } else { 1.0 } }" } });
+    let r = simulate(&project(&parts, analysis)).unwrap();
+    let (t, _) = r.run.signal("T(R1)").unwrap();
+    let late = t.len() / 2;
+    let (low, high) =
+        (t[late..].iter()).fold((f64::MAX, 0.0f64), |(a, b), x| (a.min(*x), b.max(*x)));
+    // At 50 °C the body warms and cools by 5 W/2 mJ/K = 2.5 K/ms, and the controller answers within two periods.
+    assert!(high > 50.0 && high < 55.1, "{high}");
+    assert!(low < 50.0 && low > 44.9, "{low}");
+}
+
 #[test]
 fn a_sweep_has_the_loss_and_the_temperature_of_the_resistor() {
     let p = project(&heater(0.0, None), short());
@@ -248,6 +326,17 @@ fn a_sweep_has_the_loss_and_the_temperature_of_the_resistor() {
             Some(SweepPointResult::Circuit(c)) => assert_eq!(c.resistors.len(), 1),
             x => panic!("{x:?}"),
         }
+    }
+}
+
+#[test]
+fn a_sweep_with_a_changing_resistance() {
+    let p = project(&heater(0.004, None), short());
+    let sweep = ProjectSweep::circuit_values("V1", "value", vec![10.0]);
+    let r = sweep_project(&p.into(), &sweep, &mut |_| Control::Continue).unwrap();
+    for (key, want) in [("t:R1", 67.705), ("loss:R1", 8.541)] {
+        let k = r.outputs.iter().position(|o| o.key == key).unwrap();
+        near(r.points[0].values[k].unwrap(), want, 2e-3);
     }
 }
 
@@ -284,11 +373,11 @@ fn wrong_networks_are_errors() {
     p[1].2 = json!({ "r": 10.0, "tc": 0.004, "t_ref": -300.0 });
     let e = message(&p);
     assert!(e.contains("t_ref"), "{e}");
-    // 1 A through R(T) with more gain than the network carries away: 2.5²·10·5·0.004 > 1.
+    // 2.5 A through R(T) with more gain than the network carries away: 2.5²·10·5·0.004 > 1.
     let mut p = heater(0.004, None);
     p[0] = ("I1", "current_source", dc(2.5), None, &["0", "a"]);
     let e = message(&p);
-    assert!(!e.is_empty());
+    assert!(e.contains("runaway"), "{e}");
 
     // A coefficient without temperature has no effect, which the editor says.
     let mut p = heater(0.004, None);

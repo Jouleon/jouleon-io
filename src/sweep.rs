@@ -284,7 +284,8 @@ pub struct SweepOutput {
     /// Key: `total_loss` (W), `efficiency` (1), `p_out` (W, template studies), `p_sources`
     /// (W, own circuit: power delivered by the sources), `t_j_max` (highest junction
     /// temperature, °C), `t_sink` (°C), `loss:<device>` (W; also `loss:inductor` and `loss:capacitor`),
-    /// `t_j:<device>` (°C) and, with
+    /// `t_j:<device>` (°C), `t:<resistor>` (temperature of a resistor that heats the thermal network, °C;
+    /// its loss is `loss:<resistor>` and not part of `total_loss`) and, with
     /// optimizer settings, `objective` (unit of [`OptimizerObjective`]),
     /// `constraint:t_j_max` (K) and `constraint:b_peak_max` (T).
     pub key: String,

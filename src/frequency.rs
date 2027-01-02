@@ -520,7 +520,8 @@ fn period_of(c: &Circuit, study: &CircuitAnalysis, f_max: f64) -> Result<f64, Ci
 }
 
 /// The netlist of `schematic` with the on-state values at the junction temperatures of a run with
-/// `analysis`; `None` if no semiconductor has a library part.
+/// `analysis`, and the resistors that heat the thermal network at their R(T); `None` if nothing in it depends
+/// on the temperature (no library part, no heating resistor with a temperature coefficient).
 fn at_temperature(
     project: &Project,
     components: &Library,
@@ -528,7 +529,8 @@ fn at_temperature(
     analysis: CircuitAnalysis,
     observer: &mut dyn FnMut(Progress) -> Control,
 ) -> Result<Option<crate::schematic::SchematicNetlist>, CircuitRunError> {
-    if schematic.symbols.iter().all(|s| s.part.is_none()) {
+    let varies = (schematic.heating_resistors().iter()).any(|(_, r)| !r.is_constant());
+    if !varies && schematic.symbols.iter().all(|s| s.part.is_none()) {
         return Ok(None);
     }
     let mut p = project.clone();

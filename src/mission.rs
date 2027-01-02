@@ -813,7 +813,8 @@ pub fn evaluate_mission_observed(
 
 /// Largest distance in K of a junction temperature from that of a simulation whose waveforms are used
 /// for it. The device models always use the present temperature; the waveforms depend on it only through
-/// the on-state voltages.
+/// the on-state voltages. A resistor with a temperature coefficient has its own, finer measure
+/// ([`jouleon_core::circuit::operating_points`]).
 const REFRESH: f64 = 20.0;
 
 /// Largest number of simulations of a load profile of an own circuit.

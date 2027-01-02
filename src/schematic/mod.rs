@@ -220,7 +220,7 @@ pub enum SymbolData {
     /// Resistor `r` in Ω (finite, > 0). With a symbol for its heat ([`Self::DeviceHeat`]) its losses heat a
     /// thermal net, and its resistance follows the temperature there:
     /// R(T) = r·(1 + tc·(T − t_ref)) ([`jouleon_core::losses::ResistorParams`]). Without one, and in the EMC
-    /// analysis and the frequency response, it is `r`.
+    /// analysis, it is `r`. The frequency response uses R(T) of the operating point.
     Resistor {
         /// Resistance in Ω, at `t_ref`.
         r: f64,
